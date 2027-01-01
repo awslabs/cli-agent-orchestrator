@@ -544,15 +544,23 @@ byte. The terminal that sent the key does not wait. Input whose pane cannot be
 selected is dropped rather than sent to whichever pane is active, and a terminal
 whose pane cannot be found is not attached.
 
-**The mouse** works as it does in tmux: a click or the wheel acts on the pane
-under the pointer, even another agent's tile. A click makes that pane the
-active one; your next key goes to your own agent again. The wheel goes to the
-program in the pane under the pointer if that program uses the mouse or (since
-tmux 3.6) is in the alternate screen, as full-screen agent CLIs usually are.
-Otherwise it puts that pane into copy mode, where it reads keys as copy-mode
-commands, so an agent scrolled that way does not see what is typed to it until
-copy mode ends: press `q` in that agent's terminal (or scroll back to the
-bottom).
+**The browser terminal is locked to its own pane** (#1112). The tmux client a
+web terminal attaches with has no prefix key (`prefix` and `prefix2` are
+`None`), and its session starts in a `caoweb-locked` key table that binds only
+the wheel: tmux sends every other key to the agent's pane, so no prefix,
+command prompt, `run-shell` or `bind -n` binding is reachable from the
+browser. Mouse clicks, drags and the right-click menu belong to tmux's root
+table, which this client never uses: they are ignored and cannot make another
+pane the active one. Only the view's own session is locked, so a real terminal
+attached to the same session keeps its prefix and mouse.
+
+**The wheel** still acts on the pane under the pointer, as in tmux: it goes to
+the program in that pane if the program uses the mouse or (since tmux 3.6) is
+in the alternate screen, as full-screen agent CLIs usually are; otherwise it
+puts that pane into copy mode, where it reads keys as copy-mode commands, so
+an agent scrolled that way does not see what is typed to it until copy mode
+ends: press `q` in that agent's terminal (or scroll back to the bottom). Only
+the agent the web terminal belongs to receives your keys.
 
 One case is outside cao-server's reach: selecting another pane by hand, from a
 real terminal attached to the same window, in the instant between cao-server's

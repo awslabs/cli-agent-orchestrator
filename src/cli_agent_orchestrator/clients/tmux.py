@@ -444,6 +444,35 @@ def _tmux_server_liveness(socket_path: str) -> str:
 WEB_VIEW_PREFIX = "caoweb-"
 WEB_VIEW_OWNER_OPTION = "@cao_web_view_of"
 _WEB_VIEW_PLACEHOLDER = "_cao_view_placeholder"
+# The key table a browser view's client starts in (issue #1112).
+#
+# A view is a full tmux client of a session whose other windows can be agents
+# CAO refuses input to (an unverified Kiro worker, #1074). Without this, a
+# client attached to a trusted terminal can leave its own pane without ever
+# typing into it: the prefix opens the command prompt (``run-shell`` is a
+# shell), switches sessions or picks another pane, and a mouse click selects
+# the pane under the cursor. So the view is attached as a *locked* client:
+#
+#   * ``prefix`` and ``prefix2`` are ``None`` on the view's session: there is
+#     no prefix key, so none of the prefix table's commands - the command
+#     prompt, new-window, switch-client - can be reached from the browser;
+#   * the session's ``key-table`` is ``caoweb-locked``, which binds nothing
+#     but the wheel. A key a tmux.conf bound in the root table without a
+#     prefix (``bind -n``) is not in that table, and tmux sends an unbound
+#     key to the pane, so typing works while tmux runs no command;
+#   * the mouse's click, drag, double-click and right-click bindings live in
+#     the root table the client never uses, so a click cannot select another
+#     pane. The wheel stays bound, to what the root table does with it:
+#     forward the event to an app that asked for the mouse, else enter copy
+#     mode to scroll back.
+#
+# Every setting is per session, so an operator attached to the agent's own
+# session keeps their prefix and mouse. Both the option and the table are
+# tmux 3.3 features, the oldest CAO supports.
+WEB_VIEW_KEY_TABLE = "caoweb-locked"
+_WEB_VIEW_WHEEL_BINDING = (
+    'if-shell -F "#{||:#{pane_in_mode},#{mouse_any_flag}}"' " { send-keys -M } { copy-mode -e }"
+)
 
 
 def is_web_view_session(name: Optional[str]) -> bool:
@@ -465,13 +494,16 @@ def web_view_attach_argv(
     session exits with its ``sleep``.
 
     A view is a new session, so it starts from tmux's *global* options, not the
-    agent session's. Two of those matter here and are set on the view itself:
+    agent session's. Three of those matter here and are set on the view itself:
       * ``mouse on``: what ``create_session`` sets on agent sessions (#546).
         Without it xterm.js turns wheel ticks into Up/Down keys, which walk the
         agent's prompt history or move a permission menu's selection.
       * ``detach-on-destroy on``: when the view is destroyed (its window was
         killed) the client exits instead of switching to another session, so
         "self-closing" holds whatever the operator's tmux.conf says.
+      * ``prefix None``, ``prefix2 None`` and ``key-table caoweb-locked``: the
+        client is locked to its pane, so it cannot reach another pane or run
+        a tmux command from the browser (see ``WEB_VIEW_KEY_TABLE``, #1112).
 
     Pane spawn mode needs no pane selection here: the window holds every pane
     and tmux keeps one active pane per window, not per client, so the WebSocket
@@ -509,6 +541,30 @@ def web_view_attach_argv(
         view,
         "detach-on-destroy",
         "on",
+        ";",
+        "bind-key",
+        "-T",
+        WEB_VIEW_KEY_TABLE,
+        "WheelUpPane",
+        _WEB_VIEW_WHEEL_BINDING,
+        ";",
+        "set-option",
+        "-t",
+        view,
+        "key-table",
+        WEB_VIEW_KEY_TABLE,
+        ";",
+        "set-option",
+        "-t",
+        view,
+        "prefix",
+        "None",
+        ";",
+        "set-option",
+        "-t",
+        view,
+        "prefix2",
+        "None",
         ";",
         "link-window",
         "-s",
