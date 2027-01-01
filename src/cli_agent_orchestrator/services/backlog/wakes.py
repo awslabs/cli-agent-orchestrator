@@ -59,6 +59,8 @@ PROBE_MS = 3_600_000
 # An item that had all its wakes is named again this often, so that none is forgotten. It is as long
 # as the longest spacing a user can choose.
 REMIND_MS = 86_400_000
+# Something that came back is told once. A wake that never arrived is tried again, up to this often.
+MAX_TRIES = 3
 # Kept in the inbox row, so a crash after a withdrawal still reads as one.
 WITHDRAWN = "withdrawn by the backlog"
 WITHDRAWN_STALE = "withdrawn by the backlog: not typed in time"
@@ -130,6 +132,8 @@ class Candidate:
     title: str
     # Why it came back, for an item that waits for its pull request. None for ready work.
     returned: str | None = None
+    # Whether a wake for what came back arrived, or may still arrive.
+    told: bool = False
     count: int = 0
     last: int | None = None
     late: str | None = None
@@ -367,6 +371,7 @@ def candidates(
     """
     found = []
     returned = returned_work(connection, slug, now)
+    told = _told(connection, slug) if returned and not settings.simulated else set()
     came_back: dict[str, list[str]] = {}
     for item_id, episode_id in returned:
         came_back.setdefault(item_id, []).append(episode_id)
@@ -421,6 +426,7 @@ def candidates(
                 candidate.late = counts["late_reason"]
             if candidate.returned is not None:
                 candidate.ready_since = counts["ready_since"]
+                candidate.told = settings.simulated or (row["item_id"], episode_id) in told
         found.append(candidate)
     found.sort(
         key=lambda c: (
@@ -433,8 +439,25 @@ def candidates(
 
 
 def _limit(candidate: Candidate, settings: WakeSettings) -> int:
-    """How many wakes come at the normal pace. Something that came back is told once."""
-    return 1 if candidate.returned is not None else settings.max_per_episode
+    """How many wakes come at the normal pace, before the slow reminder."""
+    if candidate.returned is None:
+        return settings.max_per_episode
+    return 1 if candidate.told else MAX_TRIES
+
+
+def _told(connection: sqlite3.Connection, slug: str) -> set[tuple[str, str]]:
+    """The (item, episode) pairs with a real wake that isn't known to have failed."""
+    return {
+        (row["item_id"], row["episode_id"])
+        for row in connection.execute(
+            """SELECT DISTINCT i.item_id, i.episode_id
+               FROM backlog_wake_items i JOIN backlog_wakes w
+                 ON w.workplace=i.workplace AND w.wake_id=i.wake_id
+               WHERE i.workplace=? AND w.path!='dry_run'
+                 AND w.status NOT IN ('withdrawn','failed','orphaned','lost')""",
+            (slug,),
+        )
+    }
 
 
 def evaluate(

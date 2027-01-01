@@ -1,7 +1,8 @@
 """Work that comes back to the workplace, and work that stays undone, always wakes the conductor.
 
 A pull request comes back when a check of its own fails, when a reviewer asks for changes, or when
-it ends without passing the item's check. Each such event wakes once. After that, and after an item's last normal wake, a slow reminder follows.
+it ends without passing the item's check. Each such event wakes once, and a wake that never arrived
+is tried again. After that, and after an item's last normal wake, a slow reminder follows.
 """
 
 import json
@@ -35,7 +36,15 @@ from test.api.test_backlog_github import (
     status,
 )
 from test.api.test_backlog_late import bound_world, deliver
-from test.api.test_backlog_messages import box, inbox, outcomes, settle, typed  # noqa: F401
+from test.api.test_backlog_messages import (  # noqa: F401
+    box,
+    inbox,
+    mark,
+    outcomes,
+    rebind,
+    settle,
+    typed,
+)
 from test.api.test_backlog_wakes import (
     configure,
     decisions,
@@ -57,6 +66,7 @@ import pytest
 from pydantic import BaseModel, ConfigDict
 
 from cli_agent_orchestrator.hooks import stop_hook
+from cli_agent_orchestrator.models.inbox import MessageStatus
 from cli_agent_orchestrator.services.backlog import wakes as wake_rules
 from cli_agent_orchestrator.utils.sqlite_connection import closing_transaction
 
@@ -619,6 +629,113 @@ def test_a_message_goes_back_when_the_pull_request_is_answered(cao, box, tmp_pat
         assert outcomes(database) == ["withdrawn", "pasted"]
         read(api, clock, 1_800, pr(ci="red", head=NEXT))
         assert len(outcomes(database)) == 2
+
+
+def undelivered(database, how):
+    """The newest message fails in the inbox, or its row is gone before it was typed."""
+    if how == "failed":
+        mark(database, MessageStatus.FAILED)
+    else:
+        with closing_transaction(sqlite3.connect(database)) as connection:
+            connection.execute("DELETE FROM inbox WHERE id=(SELECT MAX(id) FROM inbox)")
+
+
+@pytest.mark.parametrize("how", ["failed", "lost"])
+def test_a_wake_that_never_arrived_is_tried_again_after_the_spacing(cao, box, tmp_path, clock, how):
+    database, settings, _ = cao
+    configure(settings, SENDING, mcp=True)
+    red = pr(ci="red")
+    with client() as api:
+        world(api, tmp_path, clock)
+        read(api, clock, 300, red)
+        undelivered(database, how)
+        read(api, clock, 60, red)
+        assert outcomes(database) == [how]
+        read(api, clock, 1_799, red)
+        assert outcomes(database) == [how]
+        read(api, clock, 1, red)
+        assert outcomes(database) == [how, "queued"]
+        typed(database)
+        settle(api, clock)
+        # This one arrived, so the event is told.
+        for _ in range(3):
+            read(api, clock, 1_800, red)
+        assert outcomes(database) == [how, "pasted"]
+        read(api, clock, DAY, red)
+        assert outcomes(database) == [how, "pasted", "queued"]
+        # A reminder that fails isn't a new event: the next one is a day later.
+        undelivered(database, how)
+        read(api, clock, 60, red)
+        read(api, clock, 3_600, red)
+        assert outcomes(database) == [how, "pasted", how]
+
+
+def test_an_event_has_three_tries_and_then_the_daily_reminder(cao, box, tmp_path, clock):
+    database, settings, _ = cao
+    # The setting is for ready work. It gives an event neither more tries nor fewer.
+    configure(settings, SENDING | {"max_per_episode": 5}, mcp=True)
+    red = pr(ci="red")
+    with client() as api:
+        world(api, tmp_path, clock)
+        read(api, clock, 300, red)
+        for _ in range(3):
+            undelivered(database, "failed")
+            read(api, clock, 60, red)
+            read(api, clock, 1_800, red)
+        for _ in range(3):
+            read(api, clock, 2 * HOUR, red)
+        assert outcomes(database) == ["failed"] * 3
+        assert decisions(api) == {"one": "episode_cap"}
+        read(api, clock, DAY, red)
+        assert outcomes(database) == ["failed"] * 3 + ["queued"]
+
+
+def test_one_wake_per_episode_still_leaves_an_event_its_tries(cao, box, tmp_path, clock):
+    database, settings, _ = cao
+    configure(settings, SENDING | {"max_per_episode": 1}, mcp=True)
+    with client() as api:
+        world(api, tmp_path, clock)
+        read(api, clock, 300, pr(ci="red"))
+        undelivered(database, "failed")
+        read(api, clock, 60, pr(ci="red"))
+        read(api, clock, 1_800, pr(ci="red"))
+        assert outcomes(database) == ["failed", "queued"]
+
+
+def test_the_hook_hands_over_what_a_failed_message_did_not(cao, box, tmp_path, clock):
+    database, settings, _ = cao
+    configure(settings, SENDING, mcp=True)
+    with client() as api:
+        world(api, tmp_path, clock)
+        read(api, clock, 300, pr(ci="red"))
+        undelivered(database, "failed")
+        read(api, clock, 60, pr(ci="red"))
+        assert keys(claimed(api)) == []
+        # Past the spacing the pass stores the second try, and the hook takes it over.
+        read(api, clock, 1_800, pr(ci="red"))
+        assert keys(claimed(api)) == ["one"]
+        assert sorted(outcomes(database)) == ["failed", "withdrawn"]
+        read(api, clock, 1_800, pr(ci="red"))
+        assert keys(claimed(api)) == [] and len(outcomes(database)) == 2
+
+
+def test_a_new_conductor_is_told_once_what_the_old_one_never_got(cao, box, tmp_path, clock):
+    database, settings, _ = cao
+    configure(settings, SENDING, mcp=True)
+    red = pr(ci="red")
+    with client() as api:
+        world(api, tmp_path, clock)
+        read(api, clock, 300, red)
+        undelivered(database, "failed")
+        read(api, clock, 60, red)
+        rebind(api, tmp_path)
+        read(api, clock, 1_800, red)
+        assert outcomes(database) == ["failed", "queued"]
+        typed(database)
+        settle(api, clock)
+        for _ in range(3):
+            read(api, clock, 1_800, red)
+        assert outcomes(database) == ["failed", "pasted"]
 
 
 def test_the_hook_takes_over_a_waiting_message(cao, box, tmp_path, clock):

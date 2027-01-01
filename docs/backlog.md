@@ -1042,7 +1042,9 @@ such as `--on none`, keeps the item quiet.
 Each event wakes once. A failed check is the same event while the head commit is the same, also
 after a rerun, and so is a closed or merged pull request. A request for changes is the same event
 while its time is the same. A new commit that fails and a new request are new events. While the
-event stands, a reminder follows every 24 hours. Gates 1, 3 and 6 don't apply, because nothing is started. The other gates and
+event stands, a reminder follows every 24 hours. A [message](#waking-an-idle-conductor) that ends as
+`failed`, `orphaned` or `lost` didn't tell the event: CAO tries again after `spacing_seconds`, up to
+three times in all, and then the reminder follows. Gates 1, 3 and 6 don't apply, because nothing is started. The other gates and
 limits do. An item that came back for two reasons gets a wake for each.
 
 CAO knows only what your feeder files:
@@ -1143,7 +1145,7 @@ know when the hook gives up. If a slow server finishes a claim after the hook's
 3 seconds, the conductor never sees the note, but the work counts as handed over.
 The ledger has its `stop_hook  claimed` row and `last_result` is `items`. The
 next note waits `min_interval_seconds`, and the item waits `spacing_seconds` and
-has used one of its `max_per_episode` wakes. Work that came back has only one, so it waits 24
+has used one of its `max_per_episode` wakes. Work that came back counts as told, so it waits 24
 hours for its reminder. The item stays `ready`, so
 `cao backlog list --state ready --workplace SLUG` still shows it.
 
@@ -1258,9 +1260,9 @@ message counts as a wake only for the launch it was sent to, so the new conducto
 offered the same items. If you later bind the old launch again, its failed messages
 don't count for it either.
 
-An item that reached `max_per_episode`, or that came back and was sent once, is sent again to the
-same launch only as the reminder every 24 hours, because a failed message may have been typed. A
-ready one shows as [`late`](#late-items). If no item is below its limit or due for a reminder, no
+An item that reached `max_per_episode`, or that came back and had three failed messages, is sent
+again to the same launch only as the reminder every 24 hours, because a failed message may have
+been typed. A ready one shows as [`late`](#late-items). If no item is below its limit or due for a reminder, no
 try goes out.
 Then start the conductor again and bind the new launch, or start the items yourself.
 With `max_per_episode` below 3, or after earlier wakes, an item can reach the limit
@@ -1319,7 +1321,7 @@ its status follows what became of it:
 | `withdrawn` | Taken back before it was typed; its wake count is given back |
 | `failed` | The inbox gave up on it. It may have been typed, so it still counts as a wake for that conductor launch |
 | `orphaned` | The conductor's terminal was gone. It doesn't count for the next launch |
-| `lost` | There is no message in the inbox: the server stopped before it was stored, storing it failed, or the inbox no longer has it. It still counts as a wake for that conductor launch, so an item whose message can't be stored ends at `max_per_episode` and shows as [`late`](#late-items) |
+| `lost` | There is no message in the inbox: the server stopped before it was stored, storing it failed, or the inbox no longer has it. It still counts as a wake for that conductor launch, so a ready item whose message can't be stored ends at `max_per_episode` and shows as [`late`](#late-items) |
 
 Statuses are updated by a refresh, a hook call or `--withdraw`. In a dry run, each pass
 that picks items writes one with path and status
