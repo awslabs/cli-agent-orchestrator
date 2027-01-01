@@ -1163,7 +1163,8 @@ def test_renamed_baseline_is_refused(schema_db):
         database_module.init_db()
 
 
-def test_started_baseline_reuses_backup(schema_db, monkeypatch):
+@pytest.mark.parametrize("dated", [True, False], ids=["dated", "undated"])
+def test_started_baseline_reuses_backup(schema_db, monkeypatch, dated):
     with closing_transaction(sqlite3.connect(schema_db)) as connection:
         connection.executescript((SCHEMAS / "v2.7.0.sql").read_text())
     original = migrations.MIGRATIONS[0]
@@ -1176,12 +1177,17 @@ def test_started_baseline_reuses_backup(schema_db, monkeypatch):
         database_module.init_db()
     (backup,) = (schema_db.parent / "backups").glob("*.db")
     with closing_transaction(sqlite3.connect(schema_db)) as connection:
+        if not dated:
+            backup = backup.rename(backup.with_name("pre-upgrade.db"))
+            connection.execute("UPDATE cao_schema_migrations SET backup_path=?", (str(backup),))
         rows = [(event_store._insert(connection, "store.gap", {"dropped": n}),) for n in (1, 2)]
     with closing_transaction(sqlite3.connect(backup)) as connection:
         assert connection.execute("SELECT seq FROM cao_events").fetchall() == []
 
-    stamp = datetime.strptime(backup.stem.rsplit(".", 1)[-1], "%Y%m%dT%H%M%S%fZ")
-    warning = f"retry first; the backup is from {stamp:%Y-%m-%d %H:%M:%S} UTC"
+    warning = "retry first; the backup lacks everything written after it"
+    if dated:
+        stamp = datetime.strptime(backup.stem.rsplit(".", 1)[-1], "%Y%m%dT%H%M%S%fZ")
+        warning = f"retry first; the backup is from {stamp:%Y-%m-%d %H:%M:%S} UTC"
     with pytest.raises(migrations.MigrationFailedError, match=warning) as failure:
         database_module.init_db()
     assert "lacks everything written after it" in str(failure.value)
