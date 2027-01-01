@@ -11,6 +11,7 @@ import subprocess
 import tempfile
 import threading
 import time
+from contextlib import contextmanager
 from pathlib import Path
 from test.runner.test_remote_backend import TOKEN, FakeLocalBackend, RunnerThread, _try, wait_for
 
@@ -94,22 +95,28 @@ def _row(terminal_id, session="s1", window="w", runner_id=None):
     )
 
 
-def _hold_cleanup(h: RunnerHub) -> threading.Event:
-    """Keep the hub's reaps from reaching a runner until the returned event is set.
+@contextmanager
+def _cleanup_held(h: RunnerHub):
+    """Inside the block, no reap of the hub reaches a runner.
 
     A reap runs on its own thread and a quick runner answers at once, so a test
-    that looks at the state before the reap must hold it.
+    that looks at the state before the reap must hold it. Leaving the block lets
+    the held reaps go on and waits for them, also when the test failed.
     """
     release = threading.Event()
     real_call = h.call
 
     def held(runner_id, op, args):
         if op == "cleanup_terminal_exact":
-            release.wait(30)
+            release.wait()
         return real_call(runner_id, op, args)
 
     h.call = held
-    return release
+    try:
+        yield
+    finally:
+        release.set()
+        wait_for(lambda: not h._reaping, timeout=10)
 
 
 # --- A1: durable placement --------------------------------------------------
@@ -307,11 +314,10 @@ class TestPlacementReconciliation:
 
         a.local.restore_session_env = refuse
         a.local.kill_session = lambda session: False  # the runner's own undo is not confirmed
-        release = _hold_cleanup(h)
-        with pytest.raises(Exception, match="another value"):
-            backend.create_session("s1", "w", "eeeeeeee")
-        assert a.runner._terminals == {("s1", "w"): "eeeeeeee"}  # still reported
-        release.set()
+        with _cleanup_held(h):
+            with pytest.raises(Exception, match="another value"):
+                backend.create_session("s1", "w", "eeeeeeee")
+            assert a.runner._terminals == {("s1", "w"): "eeeeeeee"}  # still reported
         # No row for it on the server: the hub reaps it as unowned.
         wait_for(lambda: a.local.windows == {}, timeout=10)
         wait_for(lambda: not h.is_reaping("eeeeeeee"))
@@ -517,7 +523,8 @@ class TestTerminalGuard:
             def send_keys(self, session, window, keys, **kwargs):
                 events.append("send-start")
                 sending.set()
-                time.sleep(0.4)
+                # Until the kill waits for the window, or got past the lock.
+                wait_for(lambda: kill_waits() or "kill" in events, timeout=30)
                 super().send_keys(session, window, keys, **kwargs)
                 events.append("send-end")
 
@@ -529,14 +536,21 @@ class TestTerminalGuard:
         local.windows = {"s1": {"w": "aaaaaaaa"}}
         runner = Runner("ws://unused", TOKEN, "a", backend=local, tmp_dir=str(tmp_path))
         runner._record("s1", "w", "aaaaaaaa")
+
+        def kill_waits():
+            _lock, users = runner._window_locks._entries.get(("s1", "w"), (None, [0]))
+            return users[0] == 2  # the send holds it, the kill is next
+
         guard = {"session_name": "s1", "window_name": "w", "expected_terminal_id": "aaaaaaaa"}
         sender = threading.Thread(
             target=runner.dispatch, args=("send_keys", {**guard, "keys": "x"})
         )
         sender.start()
-        assert sending.wait(5)  # the send is inside the backend call
-        runner.dispatch("kill_window", dict(guard))
-        sender.join(5)
+        try:
+            assert sending.wait(5)  # the send is inside the backend call
+            runner.dispatch("kill_window", dict(guard))
+        finally:
+            sender.join()
         assert events == ["send-start", "send-end", "kill"]
 
     def test_a_slow_window_does_not_starve_the_runner(self, make_hub, runners, tmp_path):
@@ -602,16 +616,17 @@ class TestTerminalGuard:
         assert local.windows == {"s1": {"w": "aaaaaaaa"}}
 
     def test_a_create_whose_window_was_re_reported_is_unconfirmed(
-        self, make_hub, runners, tmp_path
+        self, make_hub, runners, tmp_path, monkeypatch
     ):
         from cli_agent_orchestrator.runner.protocol import RunnerOutcomeUnknown
 
+        # The report below is made up: a real one would take its route away again.
+        monkeypatch.setattr(agent_mod, "_INVENTORY_INTERVAL", 3600)
         h = make_hub()
         backend = RemoteBackend(hub=h)
         h.start()
         a = runners(h, "a", tmp_path / "a")
         wait_for(lambda: "a" in h.connected_runners())
-        release = _hold_cleanup(h)
         real_call = h.call
 
         def racing(runner_id, op, args):
@@ -622,12 +637,12 @@ class TestTerminalGuard:
             return value
 
         h.call = racing
-        with pytest.raises(RunnerOutcomeUnknown):
-            backend.create_session("s1", "w", "aaaaaaaa")
-        assert h.route("s1", "w") == ("a", "bbbbbbbb")  # the report wins
-        assert h.is_reaping("aaaaaaaa")
-        release.set()
-        wait_for(lambda: not h.is_reaping("aaaaaaaa"))
+        with _cleanup_held(h):
+            with pytest.raises(RunnerOutcomeUnknown):
+                backend.create_session("s1", "w", "aaaaaaaa")
+            assert h.route("s1", "w") == ("a", "bbbbbbbb")  # the report wins
+            assert h.is_reaping("aaaaaaaa")
+        assert not h.is_reaping("aaaaaaaa")
         assert a.local.windows == {}  # the unconfirmed pane is gone
         assert h.route("s1", "w") == ("a", "bbbbbbbb")
 
@@ -659,7 +674,7 @@ class TestTerminalGuard:
         class Slow(FakeLocalBackend):
             def create_session(self, *args, **kwargs):
                 inside.set()
-                gate.wait(5)
+                gate.wait()
                 return super().create_session(*args, **kwargs)
 
         runner = Runner("ws://unused", TOKEN, "a", backend=Slow(), tmp_dir=str(tmp_path))
@@ -675,18 +690,17 @@ class TestTerminalGuard:
                 '{"session_name": "s1", "window_name": "w", "terminal_id": "aaaaaaaa"}}'
             )
             task = asyncio.ensure_future(runner._serve_call(WS(), frame))
-            # The worker thread is inside the create.
-            assert await asyncio.to_thread(inside.wait, 5)
-            task.cancel()  # the connection dropped
-            await asyncio.sleep(0.05)
-            with runner._lock:
-                seen["during"] = sorted(runner._creating)
-            gate.set()
-            for _ in range(100):
-                await asyncio.sleep(0.02)
+            try:
+                # The worker thread is inside the create.
+                assert await asyncio.to_thread(inside.wait, 5)
+                task.cancel()  # the connection dropped
+                with pytest.raises(asyncio.CancelledError):
+                    await task
                 with runner._lock:
-                    if not runner._creating:
-                        break
+                    seen["during"] = sorted(runner._creating)
+            finally:
+                gate.set()
+            await asyncio.get_running_loop().shutdown_default_executor()  # the create ends
             seen["after"] = sorted(runner._creating)
 
         asyncio.run(scenario())
