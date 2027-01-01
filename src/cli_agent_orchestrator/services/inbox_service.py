@@ -647,7 +647,7 @@ class InboxService:
             # None: the box can't be read, so the message goes alone. A second look could show
             # a draft, and the message would go into it all the same.
             if confirm and waits is not None:
-                batch = self._next_batch(terminal_id, batch[0], now, tag)
+                batch = self._next_batch(terminal_id, provider, batch[0], now, tag)
         except Exception as exc:  # noqa: BLE001 - the stored text is still deliverable
             logger.warning(f"Could not prepare what waits for {terminal_id}: {exc}")
         if len(batch) > 1:
@@ -901,9 +901,14 @@ class InboxService:
         return time.monotonic() < sent_at + INBOX_SUBMIT_CONFIRM_TIMEOUT
 
     def _next_batch(
-        self, terminal_id: str, first: InboxMessage, now: datetime, tag: str
+        self,
+        terminal_id: str,
+        provider: BaseProvider | None,
+        first: InboxMessage,
+        now: datetime,
+        tag: str,
     ) -> List[InboxMessage]:
-        """The oldest waiting messages that may share one paste; ``first`` alone if none may.
+        """Choose the oldest waiting messages that may share one paste.
 
         In order, without a gap: the batch ends before the first message that
         has to go alone (``_can_share_a_turn``) or that would take the text past
@@ -915,10 +920,17 @@ class InboxService:
         a lost Enter can be told from a draft that was there before. A draft also
         starts the time of a held message again (``_person_is_typing``), because
         this send can still fail, and the message then waits again.
+
+        :param terminal_id: Inbox recipient.
+        :param provider: Provider already resolved for this attempt, if available.
+        :param first: Oldest message seen at the start of delivery.
+        :param now: Reference time for message ages.
+        :param tag: Label for this batch.
+        :returns: The batch, ``first`` alone if it cannot share, or an empty list to retry.
         """
         if not _can_share_a_turn(first, now) or get_backend().batches_inbox_messages() is not True:
             return [first]
-        if not getattr(provider_manager.get_provider(terminal_id), "batches_inbox_messages", False):
+        if not getattr(provider, "batches_inbox_messages", False):
             return [first]
         waiting = get_pending_messages(terminal_id, limit=100)
         if [m.id for m in waiting[:1]] != [first.id]:
