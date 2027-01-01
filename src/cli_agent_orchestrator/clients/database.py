@@ -421,7 +421,7 @@ class MemoryUsageEventModel(OwnerColumns, Base):
     """One content-free receipt that an agent used memory, or a count of lost receipts.
 
     Written and pruned only by ``services/memory_usage_receipt.py``, over its own
-    short-wait connection; declared here so ``create_all`` makes the table.
+    short-wait connection. The version 1 SQL creates the table.
     """
 
     __tablename__ = "memory_usage_events"
@@ -468,8 +468,8 @@ class KeptTerminalModel(TenantColumns, Base):
     Only written while ``terminal.keep_finished.enabled`` is on, so with the setting
     off this table stays empty and no ``terminals`` row changes. Content-free on
     purpose: ids, the session, two times and a reason label. A separate table rather
-    than columns on ``terminals`` so the migration is additive (``create_all`` makes
-    it) and the terminal rows themselves stay byte-identical.
+    than columns on ``terminals``, so the migration is additive and leaves terminal
+    rows byte-identical. The version 1 SQL creates this table.
 
     The row is deleted in the same transaction as its terminal row by every
     database teardown function below, so a reused terminal id can never inherit a
@@ -2050,7 +2050,7 @@ def _apply_legacy_schema() -> None:
     # columns with anything above, so registry order is immaterial here too.
     run_step(_migrate_add_handoff_results)
     # Appended LAST (issue #1067). One nullable column on decision_records, which
-    # create_all made above; no backfill, so registry order is immaterial here too.
+    # the version 1 SQL creates above. There is no backfill.
     run_step(_migrate_decision_records_target_kind)
     # Appended LAST (issue #1099). Three nullable decision_records columns, no backfill.
     run_step(_migrate_decision_records_provider_route)
@@ -2244,7 +2244,7 @@ def _closed_event(edge_id: int, state: EdgeState) -> None:
 def _migrate_add_spawn_edges() -> None:
     """Create ``spawn_edges`` and its indexes on existing databases (Data Foundation P0).
 
-    Fresh databases get it from ``create_all``. Idempotent and never raises, in
+    Fresh databases get it from ``schema_v1.sql``. Idempotent and never raises, in
     the shape of ``_migrate_add_handoff_results``.
     """
     import sqlite3
@@ -2293,7 +2293,7 @@ def _restrict_db_file_permissions() -> None:
 
     The DB persists sensitive data (workflow spec_snapshot prompt bodies,
     inputs_json), matching the owner-only posture of prompt files and the audit
-    log. Called after ``create_all`` so the file exists. Best-effort: a chmod
+    log. Called after the version 1 tables are created. Best-effort: a chmod
     failure (exotic filesystems) degrades permissions only, never blocks startup.
     """
     from cli_agent_orchestrator.constants import DATABASE_FILE
@@ -2314,7 +2314,7 @@ def _restrict_db_file_permissions() -> None:
 def _migrate_add_handoff_results() -> None:
     """Create the handoff_results table on existing databases (issue #447).
 
-    ``Base.metadata.create_all`` already handles fresh databases; this
+    ``schema_v1.sql`` already handles fresh databases. This
     idempotent migration handles existing ones where the table does not
     exist yet.  SQLite supports ``CREATE TABLE IF NOT EXISTS``, so we
     delegate to raw SQL rather than a full schema rebuild.
@@ -2355,7 +2355,7 @@ def _migrate_decision_records_target_kind() -> None:
     """Add the nullable target_kind column to decision_records if missing (issue #1067).
 
     Idempotent: PRAGMA table_info gate, ALTER TABLE ADD COLUMN only when missing. Fresh
-    DBs already have the column from ``Base.metadata.create_all``. Existing rows keep
+    DBs already have the column from ``schema_v1.sql``. Existing rows keep
     NULL: their target kind was never recorded, and deriving it now from a profile name
     could mislabel them, so they are not backfilled.
     """
@@ -2401,8 +2401,8 @@ def _migrate_delivery_failure_columns() -> None:
     """Add the reply-delivery-failure columns to existing tables (idempotent).
 
     PRAGMA table_info gate per table, ALTER TABLE ADD COLUMN only for a missing
-    column. A table that does not exist yet is skipped: create_all makes it with
-    the columns. Existing rows read as "no reply in flight", "no failures" and
+    column. A table that does not exist yet is skipped because the version 1 SQL
+    creates it with the columns. Existing rows read as "no reply in flight", "no failures" and
     "not a CAO notice".
     """
     import sqlite3
@@ -2443,7 +2443,7 @@ def _migrate_decision_records_provider_route() -> None:
 
     Idempotent, like ``_migrate_decision_records_target_kind``: PRAGMA table_info gate, one
     ALTER TABLE ADD COLUMN per missing column. Fresh DBs already have them from
-    ``Base.metadata.create_all``. Existing rows keep NULL: they are not provider.route rows.
+    ``schema_v1.sql``. Existing rows keep NULL: they are not provider.route rows.
     """
     import sqlite3
 
@@ -2506,7 +2506,7 @@ def _migrate_decision_records_match() -> None:
 
     Idempotent, like ``_migrate_decision_records_provider_route``: PRAGMA table_info gate, one
     ALTER TABLE ADD COLUMN per missing column, nothing without the table. Fresh DBs already
-    have them from ``Base.metadata.create_all``. Existing rows keep NULL: no match touched
+    have them from ``schema_v1.sql``. Existing rows keep NULL: no match touched
     them. There is no down migration, as for every decision_records column: older code
     selects only its own columns.
     """
@@ -2541,8 +2541,8 @@ def _migrate_project_aliases_schema() -> None:
     nondeterministic. The new schema keys on ``alias`` alone. SQLite cannot
     alter a primary key in place, so drop and recreate. The table is an
     opportunistic identity cache rebuilt by ``resolve_project_id`` on demand,
-    so dropping rows is safe. Runs before ``create_all`` so the fresh schema
-    is created with the new PK.
+    so dropping rows is safe. Runs before the version 1 SQL creates missing tables
+    with the current primary key.
     """
     import sqlite3
 
@@ -2554,7 +2554,7 @@ def _migrate_project_aliases_schema() -> None:
                 "SELECT name FROM sqlite_master " "WHERE type='table' AND name='project_aliases'"
             ).fetchone()
             if row is None:
-                return  # table doesn't exist yet — create_all builds it fresh
+                return  # The version 1 SQL creates the missing table.
             cols = conn.execute("PRAGMA table_info(project_aliases)").fetchall()
             # PRAGMA returns rows: (cid, name, type, notnull, dflt_value, pk).
             # In the legacy schema both project_id and alias have pk>0; in the
@@ -2698,7 +2698,7 @@ def _migrate_add_access_count() -> None:
 
     Idempotent: PRAGMA table_info gate, ALTER TABLE ADD COLUMN only
     when missing. Fresh DBs already have the columns from
-    ``Base.metadata.create_all``. Existing rows get ``0`` / ``NULL`` — the
+    ``schema_v1.sql``. Existing rows get ``0`` / ``NULL`` — the
     correct values for "never recalled".
     """
     import sqlite3
@@ -2782,9 +2782,8 @@ def _migrate_memory_relationships() -> None:
     Idempotent, zero-arg, self-connecting — mirrors the existing migrators.
     Failure is logged at debug outside the ordered runner (a missing table is
     recoverable; the service degrades). Under the runner it propagates. ``CREATE TABLE IF NOT EXISTS`` covers
-    existing DBs where ``Base.metadata.create_all`` (which builds the model with
-    its CHECK constraints on fresh DBs) has already run or will run — the same
-    fresh-vs-existing split the codebase uses for ``related_keys``.
+    existing DBs whether or not the version 1 SQL has already run. On fresh
+    databases, that SQL creates the table with its CHECK constraints.
 
     Disjoint from the ``workflow_run*`` tables (#504); registry order is
     immaterial.
@@ -2821,7 +2820,7 @@ def _migrate_memory_relationships() -> None:
             # so ON CONFLICT fires for all scopes including global.
             #
             # ACCEPTED REDUNDANCY on a FRESH db (human review, PR #524): there,
-            # create_all() has already satisfied the model's UniqueConstraint via
+            # the version 1 SQL has already created the unique constraint via
             # an unnamed sqlite_autoindex, so this statement adds a SECOND index
             # over identical columns (the name matches the constraint, but SQLite
             # does not treat a table-level UNIQUE as a named index, so
@@ -3691,8 +3690,8 @@ def _migrate_workflow_run_step() -> None:
 def _migrate_workflow_outcome_indexes() -> None:
     """Add indexes on workflow_outcomes for retrospector queries.
 
-    The table itself is created by ``Base.metadata.create_all`` (it ships in
-    the model, so fresh and existing DBs both get it). Retrospection filters
+    The version 1 SQL creates the table for fresh and existing databases.
+    Retrospection filters
     by session and by agent profile over a recency window — index both.
     Idempotent and self-connecting — mirrors ``_migrate_memory_indexes``.
     Failure is logged at debug for lazy callers but propagates under the
