@@ -250,6 +250,13 @@ a marker takes the place of that line break the rest of the value's line becomes
 part of the heading line and is removed with it, so recall can show less of the
 note than it holds. Accepting the printed fingerprint puts the line break back.
 
+A value can itself end in a key word, as in a list of names that each end in
+`api_token`. Then the next line is its value, and so on. One marker hides all of these
+lines, but the scan prints a fingerprint for each match, and two matches share the key
+word between them. To serve the lines, accept every fingerprint that is printed for
+them. A fingerprint that you accepted before stays valid, but it can now need others
+beside it. Until those are accepted too, it is reported as `secret_acceptance_unmatched`.
+
 Pattern matching is deliberately conservative. A note about credential
 handling can legitimately match a credential-shaped pattern, for example a
 runbook quoting `password: example-value`. To let one specific match through

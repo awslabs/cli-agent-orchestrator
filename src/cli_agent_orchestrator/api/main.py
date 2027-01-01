@@ -2292,11 +2292,18 @@ async def lifespan(app: FastAPI):
     herdr_inbox_task: Optional[asyncio.Task] = None
     backend = get_backend()
     if isinstance(backend, HerdrBackend):
+        svc: HerdrInboxService
 
         def deliver_inbox(terminal_id: str, source: str = "herdr") -> int:
-            # Runs on the event loop too, and a teardown can hold the lock for seconds.
+            # Runs on the event loop too, where a wait blocks events for every terminal.
+            # So do not wait for the delivery lock, and when the readiness gate is
+            # closed, schedule the read of a held pane instead of doing it here.
             return inbox_service.deliver_pending(
-                terminal_id, registry=registry, source=source, wait_for_lock=False
+                terminal_id,
+                registry=registry,
+                source=source,
+                wait_for_lock=False,
+                deferred_pane_hold_check=svc.schedule_pane_hold_check,
             )
 
         svc = HerdrInboxService(
@@ -6859,6 +6866,7 @@ async def send_terminal_input(
     sender_id: Optional[str] = None,
     orchestration_type: Optional[OrchestrationType] = None,
     refuse_if_waiting: bool = False,
+    allow_failed_turn: bool = False,
     _scopes: List[str] = Depends(require_any_scope(SCOPE_WRITE, SCOPE_ADMIN)),
 ) -> Dict:
     """Paste a message into a terminal and name the turn it starts.
@@ -6876,6 +6884,11 @@ async def send_terminal_input(
 
     ``success`` is unchanged and still first in the body, so existing clients that
     read only that key are unaffected.
+
+    ``allow_failed_turn`` is for a person's direct send, such as the web dashboard's:
+    a terminal in ERROR then takes the message if its CLI reported a failed turn and
+    still runs. An agent-side caller must not set it. It has no effect together with
+    ``orchestration_type`` or ``sender_id``.
     """
     try:
         # dispatch_input is blocking tmux I/O (bracketed paste + key sends). Run it
@@ -6885,6 +6898,11 @@ async def send_terminal_input(
         #
         # Called instead of the ``send_input`` bool wrapper purely to keep the
         # boundary it computes; the behaviour is identical.
+        #
+        # No orchestration type does not mean a person: agent-side clients post untagged
+        # too, so the caller must also ask. A sender is an agent (answer_user_prompt sends
+        # one without a type). Assign and handoff stay refused (#2132).
+        allow_failed_turn = allow_failed_turn and orchestration_type is None and sender_id is None
         if refuse_if_waiting:
             boundary: Optional[int] = await asyncio.to_thread(
                 terminal_service.dispatch_input,
@@ -6894,6 +6912,7 @@ async def send_terminal_input(
                 sender_id=sender_id,
                 orchestration_type=orchestration_type,
                 refuse_if_waiting=True,
+                allow_failed_turn=allow_failed_turn,
             )
         else:
             boundary = await asyncio.to_thread(
@@ -6903,6 +6922,7 @@ async def send_terminal_input(
                 registry=get_plugin_registry(request),
                 sender_id=sender_id,
                 orchestration_type=orchestration_type,
+                allow_failed_turn=allow_failed_turn,
             )
         # Event-inbox backends (herdr) never advance the output generation, so
         # dispatch_input's boundary is always the meaningless int 0 for them —
@@ -12797,6 +12817,8 @@ async def run_flow(
     try:
         executed = await flow_service.execute_flow(name)
         return {"executed": executed}
+    except KiroAgentIdentityError as e:  # a refused launch; the flow exists
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
     except Exception as e:
