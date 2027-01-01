@@ -1324,11 +1324,12 @@ class _SequencedMonitor:
     assert latched status + published transitions.
     """
 
-    def __init__(self):
+    def __init__(self, waiting_release_on_processing=None):
         self.sm = StatusMonitor()
         self.published = []
+        self.waiting_release_on_processing = waiting_release_on_processing
 
-    def feed(self, status):
+    def _drive(self, status, action):
         provider = MagicMock()
         provider.get_status.return_value = status
         # These tests exercise the RAW detection path's latch logic. Pin
@@ -1336,6 +1337,8 @@ class _SequencedMonitor:
         # CAO_PYTE_STATUS default (a bare MagicMock would be truthy and route
         # through the pyte screen path).
         provider.supports_screen_detection = False
+        if self.waiting_release_on_processing is not None:
+            provider.waiting_release_on_processing = self.waiting_release_on_processing
         bus = MagicMock()
         bus.publish.side_effect = lambda topic, data: self.published.append(data["status"])
         with (
@@ -1343,7 +1346,15 @@ class _SequencedMonitor:
             patch("cli_agent_orchestrator.services.status_monitor.bus", bus),
         ):
             mock_pm.get_provider.return_value = provider
-            self.sm._process_chunk("t1", "x")
+            action()
+
+    def feed(self, status):
+        """One per-chunk read. The chunk has no frame markers, so it is not a settled read."""
+        self._drive(status, lambda: self.sm._process_chunk("t1", "x"))
+
+    def settle(self, status):
+        """The quiescence re-detect (a settled read) of the current buffer."""
+        self._drive(status, lambda: self.sm._on_raw_quiescent("t1"))
 
     def status(self):
         return self.sm._last_status.get("t1")
@@ -1425,6 +1436,117 @@ class TestStickyLatching:
         m.feed(TerminalStatus.IDLE)  # prompt cleared, redraw flap
         m.feed(TerminalStatus.PROCESSING)  # agent resumes the task
         assert m.status() == TerminalStatus.PROCESSING
+
+    def test_opted_in_provider_releases_waiting_when_answered_in_the_pane(self):
+        """The prompt was answered outside CAO (no notify_input_sent), and the agent resumed."""
+        m = _SequencedMonitor(waiting_release_on_processing=True)
+        m.feed(TerminalStatus.WAITING_USER_ANSWER)
+        m.feed(TerminalStatus.PROCESSING)  # a per-chunk read may be mid-redraw: held
+        assert m.status() == TerminalStatus.WAITING_USER_ANSWER
+        m.settle(TerminalStatus.PROCESSING)  # the quiescence re-detect releases
+        assert m.status() == TerminalStatus.PROCESSING
+        assert m.published == ["waiting_user_answer", "processing"]
+        m.feed(TerminalStatus.COMPLETED)
+        m.feed(TerminalStatus.PROCESSING)  # post-completion flap still blocked
+        assert m.status() == TerminalStatus.COMPLETED
+
+    @pytest.mark.parametrize("opt_in", [None, False], ids=["unset", "false"])
+    def test_provider_without_the_opt_in_keeps_waiting(self, opt_in):
+        """Default: an unarmed PROCESSING may be an evicted dialog misread, so WAITING holds."""
+        m = _SequencedMonitor(waiting_release_on_processing=opt_in)
+        m.feed(TerminalStatus.WAITING_USER_ANSWER)
+        m.feed(TerminalStatus.PROCESSING)
+        assert m.status() == TerminalStatus.WAITING_USER_ANSWER
+
+    def test_opted_in_release_ignores_unknown_and_is_one_shot(self):
+        """UNKNOWN never overwrites WAITING; after an IDLE, an unarmed PROCESSING is blocked again."""
+        m = _SequencedMonitor(waiting_release_on_processing=True)
+        m.feed(TerminalStatus.WAITING_USER_ANSWER)
+        m.feed(TerminalStatus.UNKNOWN)
+        assert m.status() == TerminalStatus.WAITING_USER_ANSWER
+        m.feed(TerminalStatus.IDLE)
+        m.settle(TerminalStatus.PROCESSING)
+        assert m.status() == TerminalStatus.IDLE
+
+    def test_release_needs_a_settled_read(self):
+        """A per-chunk PROCESSING that is not a complete frame is held; a settled one releases."""
+        m = _SequencedMonitor(waiting_release_on_processing=True)
+        m.feed(TerminalStatus.WAITING_USER_ANSWER)
+        m.feed(TerminalStatus.PROCESSING)
+        m.feed(TerminalStatus.PROCESSING)
+        assert m.status() == TerminalStatus.WAITING_USER_ANSWER
+        assert m.published == ["waiting_user_answer"]
+        m.settle(TerminalStatus.PROCESSING)
+        assert m.status() == TerminalStatus.PROCESSING
+
+    @pytest.mark.parametrize(
+        "text, expected",
+        [
+            ("", False),
+            ("plain text, no markers", False),
+            ("\x1b[?2026hdraw\x1b[?2026l", True),
+            ("\x1b[?2026hdraw\x1b[?2026l\x1b[3G\x1b[?25h", True),
+            ("\x1b[?2026hdraw\x1b[?2026l\x1b[?2026hhalf a redraw", False),
+            ("\x1b[?2026hhalf a redraw", False),
+            ("tail of a frame\x1b[?2026l", True),
+        ],
+    )
+    def test_ends_on_complete_frame(self, text, expected):
+        from cli_agent_orchestrator.services.status_monitor import _ends_on_complete_frame
+
+        assert _ends_on_complete_frame(text) is expected
+
+    @pytest.mark.parametrize(
+        "ready", [TerminalStatus.IDLE, TerminalStatus.COMPLETED, TerminalStatus.ERROR]
+    )
+    def test_opt_in_does_not_release_other_ready_statuses(self, ready):
+        m = _SequencedMonitor(waiting_release_on_processing=True)
+        m.feed(ready)
+        m.settle(TerminalStatus.PROCESSING)
+        assert m.status() == ready
+
+    def test_opted_in_release_ignores_a_waiting_nothing_observed(self):
+        """A WAITING with no pane stamp (published without evidence) is not released."""
+        sm = StatusMonitor()
+        sm._last_status["t1"] = TerminalStatus.WAITING_USER_ANSWER
+        provider = MagicMock()
+        provider.waiting_release_on_processing = True
+        with patch("cli_agent_orchestrator.services.status_monitor.provider_manager") as mock_pm:
+            mock_pm.get_provider.return_value = provider
+            assert (
+                sm._apply_detection_locked("t1", TerminalStatus.PROCESSING, settled=True) is False
+            )
+        assert sm._last_status["t1"] == TerminalStatus.WAITING_USER_ANSWER
+
+    def test_opted_in_release_needs_a_waiting_newer_than_the_dispatch(self):
+        """A WAITING read before the turn's dispatch does not count as this turn's dialog."""
+        m = _SequencedMonitor(waiting_release_on_processing=True)
+        m.feed(TerminalStatus.WAITING_USER_ANSWER)
+        stamp = m.sm._waiting_generation["t1"]
+        m.sm._dispatch_generation["t1"] = stamp
+        m.settle(TerminalStatus.PROCESSING)
+        assert m.status() == TerminalStatus.WAITING_USER_ANSWER
+        m.sm._dispatch_generation["t1"] = stamp - 1
+        assert m.sm._waiting_observed_this_turn_locked("t1") is True
+
+    def test_provider_lookup_failure_keeps_waiting(self):
+        sm = StatusMonitor()
+        sm._last_status["t1"] = TerminalStatus.WAITING_USER_ANSWER
+        with patch("cli_agent_orchestrator.services.status_monitor.provider_manager") as mock_pm:
+            mock_pm.get_provider.side_effect = ValueError("terminal not found")
+            assert (
+                sm._apply_detection_locked("t1", TerminalStatus.PROCESSING, settled=True) is False
+            )
+        assert sm._last_status["t1"] == TerminalStatus.WAITING_USER_ANSWER
+
+    def test_only_kiro_cli_opts_in(self):
+        from cli_agent_orchestrator.providers.base import BaseProvider
+        from cli_agent_orchestrator.providers.copilot_cli import CopilotCliProvider
+        from cli_agent_orchestrator.providers.kiro_cli import KiroCliProvider
+
+        assert BaseProvider.waiting_release_on_processing is False
+        assert CopilotCliProvider.waiting_release_on_processing is False
+        assert KiroCliProvider.waiting_release_on_processing is True
 
     def test_arm_consumed_by_init_style_upgrade(self):
         """non-ready → ready latch consumes the arm (CLI launch reaching its

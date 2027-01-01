@@ -12,6 +12,7 @@ from asyncio.subprocess import DEVNULL, PIPE, Process
 from collections.abc import AsyncIterator, Iterable
 from contextlib import asynccontextmanager, suppress
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
 
 import anyio
@@ -246,7 +247,7 @@ COPILOT_WINDOWS = {
 
 
 class CopilotMeter(BaseModel):
-    """Fields of a Copilot premium allowance, including the older monthly projection."""
+    """Fields of a Copilot premium allowance."""
 
     unlimited: StrictBool
     percent: float | None = Field(None, strict=True, ge=0, le=100, alias="percentRemaining")
@@ -270,6 +271,15 @@ class CopilotMeter(BaseModel):
         return _quota(window, PREMIUM, self.percent, reset)
 
 
+class CopilotSnapshot(CopilotMeter):
+    """Validate older monthly allowances under their original field names."""
+
+    unlimited: StrictBool = Field(alias="isUnlimitedEntitlement")
+    percent: float | None = Field(None, strict=True, ge=0, le=100, alias="remainingPercentage")
+    reset: str | None = Field(None, alias="resetDate")
+    duration: str | None = "P1M"
+
+
 def _copilot_quotas(result: dict[str, Any]) -> list[Quota]:
     """Use monthly snapshots only on CLIs that omit the meters field.
 
@@ -277,27 +287,21 @@ def _copilot_quotas(result: dict[str, Any]) -> list[Quota]:
     :returns: All finite premium limits, including exhausted ones.
     :raises ReadError: If the allowance is uncapped or a reading is unavailable.
     """
+    missing = "Copilot CLI reported no premium allowance"
     if "meters" in result:
         meters = result["meters"]
         if not isinstance(meters, list):
             raise ReadError("Copilot CLI returned invalid meters")
         premium = [m for m in meters if isinstance(m, dict) and m.get("id") == PREMIUM]
+        if not premium:
+            raise ReadError(missing)
+        validated: Iterable[CopilotMeter] = (CopilotMeter.model_validate(m) for m in premium)
     else:
         snapshots = result.get("quotaSnapshots")
         snapshot = snapshots.get(PREMIUM) if isinstance(snapshots, dict) else None
-        premium = []
-        if isinstance(snapshot, dict):
-            premium.append(
-                {
-                    "unlimited": snapshot.get("isUnlimitedEntitlement"),
-                    "percentRemaining": snapshot.get("remainingPercentage"),
-                    "resetsAt": snapshot.get("resetDate"),
-                    "windowDuration": "P1M",
-                }
-            )
-    if not premium:
-        raise ReadError("Copilot CLI reported no premium allowance")
-    validated = (CopilotMeter.model_validate(meter) for meter in premium)
+        if not isinstance(snapshot, dict):
+            raise ReadError(missing)
+        validated = [CopilotSnapshot.model_validate(snapshot)]
     quotas = [meter.quota() for meter in validated if not meter.unlimited]
     if not quotas:
         raise ReadError(UNLIMITED_NOTICE)
@@ -349,7 +353,7 @@ async def _copilot_result(program: Process) -> dict[str, Any]:
         if problem.expected is None and not problem.partial:
             raise ReadError("the program ended without an answer") from problem
         raise ReadError(invalid) from problem
-    except (ConnectionError, asyncio.LimitOverrunError, ValueError) as problem:
+    except (asyncio.LimitOverrunError, ValueError) as problem:
         raise ReadError(invalid) from problem
 
 
@@ -359,7 +363,10 @@ async def _copilot_cli() -> Account:
     :returns: The default account's finite premium limits.
     :raises ReadError: If Copilot refuses the request or has no finite reading.
     """
-    async with _program("copilot", "--headless", "--no-auto-update", "--stdio") as copilot:
+    config_dir = Path.home() / ".copilot"
+    async with _program(
+        "copilot", "--headless", "--no-auto-update", "--stdio", "--config-dir", str(config_dir)
+    ) as copilot:
         result = await _copilot_result(copilot)
     return Account(provider="copilot_cli", quotas=_copilot_quotas(result))
 
