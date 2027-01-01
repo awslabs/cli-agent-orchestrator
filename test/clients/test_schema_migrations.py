@@ -932,6 +932,39 @@ def records(path):
         ).fetchall()
 
 
+@pytest.mark.parametrize("table", ["cao_events", "session_incarnations"])
+def test_writer_blocks_a_competing_upgrade_during_shape_lookup(schema_db, monkeypatch, table):
+    monkeypatch.setattr(event_store, "DATABASE_FILE", schema_db)
+    database_module.init_db()
+    lookup = migrations.has_column
+    checked = []
+
+    def check_locked(connection, name, column):
+        with closing_transaction(sqlite3.connect(schema_db, timeout=0)) as contender:
+            with pytest.raises(sqlite3.OperationalError, match="database is locked"):
+                contender.execute("BEGIN IMMEDIATE")
+        checked.append(name)
+        return lookup(connection, name, column)
+
+    if table == "cao_events":
+        monkeypatch.setattr(event_store, "has_column", check_locked)
+        monkeypatch.setattr(event_store, "get_event_settings", lambda: {"enabled": True})
+        assert event_store.append(
+            "store.pruned", payload={"deleted": 1, "first_seq": 1, "last_seq": 1}
+        )
+    else:
+        monkeypatch.setattr(migrations, "has_column", check_locked)
+        database_module.create_terminal(
+            "abcdef01",
+            "session",
+            "0",
+            "kiro_cli",
+            new_session_incarnation=True,
+            session_incarnation_id="initial",
+        )
+    assert checked == [table]
+
+
 def _leave_hot_journal(path):
     connection = sqlite3.connect(path, isolation_level=None)
     connection.execute("PRAGMA cache_size=2")
