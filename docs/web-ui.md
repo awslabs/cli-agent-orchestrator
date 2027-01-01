@@ -274,8 +274,9 @@ and the condition. A step skipped by its condition says so, with the condition, 
 a completed run counts it in "Steps · 3 of 3". A step skipped because its prompt uses
 the answer of a skipped step says that instead. A failed step shows its error kind
 and the first line of its error. If your system asks for reduced motion, the icons stay still,
-and the text still says what each step is doing. Once the run has ended, a last
-node, Result, shows the run's result, its report files and the run comparison.
+and the text still says what each step is doing. Once the run has ended or waits at a
+gate, a last node, Result, shows the run's result, its report files and the run
+comparison. For a run that waits, it says "State: awaiting_approval".
 Under the steps are when the run started, how long it ran, its run id and its
 tier.
 
