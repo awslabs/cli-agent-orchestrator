@@ -189,4 +189,7 @@ the removed history** — so it must not be used.
   mapping indexes a secret-bearing note but serves `[REDACTED:<pattern>]` on
   recall and injection unless the note carries a per-finding `cao.secret_ok`
   acceptance (pattern name plus SHA-256 of the matched span). See
-  [obsidian-vault.md](obsidian-vault.md#secret-handling).
+  [obsidian-vault.md](obsidian-vault.md#secret-handling). A keyword such as
+  `api_token` also covers a value on the next line. If that value itself ends in a
+  keyword, as in a list of secret names, the line after it is covered too, so one
+  marker can stand for several lines.
