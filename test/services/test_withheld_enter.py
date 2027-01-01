@@ -5,6 +5,7 @@ list run on the pane, clock and status monitor of ``test_late_message_time``.
 The Claude Code provider reads the input box.
 """
 
+import threading
 from datetime import timedelta
 from test.services.test_late_message_time import FIXTURES, _make_provider, rig  # noqa: F401
 from test.services.test_native_status_dialog_backstop import ASK_USER_QUESTION, DIALOG_PANES
@@ -16,12 +17,14 @@ from cli_agent_orchestrator.backends import registry
 from cli_agent_orchestrator.clients import database
 from cli_agent_orchestrator.models.delegation import EdgeSource
 from cli_agent_orchestrator.models.inbox import MessageStatus
+from cli_agent_orchestrator.models.provider import ProviderType
 from cli_agent_orchestrator.models.terminal import (
     TerminalInputBlockedError,
     TerminalInputBlockedReason,
     TerminalStatus,
 )
 from cli_agent_orchestrator.providers.base import BaseProvider, ComposerPasteToken
+from cli_agent_orchestrator.providers.manager import ProviderManager
 from cli_agent_orchestrator.services import delegation_callback_service as callbacks
 from cli_agent_orchestrator.services import inbox_service as inbox_module
 from cli_agent_orchestrator.services import needs_you
@@ -126,6 +129,37 @@ def test_the_sweep_ends_the_item_without_a_next_message(desk):
     desk.pane.press_enter()
     desk.sweep()
     assert needs_you.collect() == []
+
+
+@pytest.mark.parametrize("queued", [False, True], ids=["empty-queue", "queued-message"])
+def test_a_ready_event_does_not_read_the_box_on_the_event_loop(desk, queued):
+    """The herdr reader serves every terminal, and a hung pane read lasts until its timeout."""
+    _leave_first_message_unsubmitted(desk)
+    if queued:
+        desk.queue("two")
+    else:
+        desk.pane.press_enter()
+    service, readers, looks = inbox_module.inbox_service, [], []
+    look, background = ts.input_box_may_hold, service.deliver_pending_in_background
+
+    def may_hold(*args):
+        readers.append(threading.current_thread())
+        return look(*args)
+
+    with (
+        patch.object(ts, "input_box_may_hold", may_hold),
+        patch.object(
+            service, "deliver_pending_in_background", lambda *args: looks.append(background(*args))
+        ),
+    ):
+        result = service.deliver_pending(T, wait_for_lock=False)
+        assert threading.current_thread() not in readers
+        assert result == (DELIVERY_DEFERRED if queued else 0)
+        (done,) = looks
+        done.result(timeout=20)
+    assert readers
+    assert desk.pane.pastes == ["one"]  # "two" still waits
+    assert [item["id"] for item in needs_you.collect()] == ([T] if queued else [])
 
 
 def _to_the_shell(desk):
@@ -286,6 +320,10 @@ SCREENS = {
         "kimi_code_composer_collapsed": PASTE,
         "kimi_code_composer_transcript_only": None,
     },
+    "cursor_cli": {
+        "cursor_cli_composer_collapsed": PASTE,
+        "cursor_cli_composer_collapsed_with_text": PASTE,
+    },
     "omp": {
         "omp_composer_band_draft": MSG1,
         "omp_composer_box_draft": MSG1,
@@ -325,6 +363,26 @@ def test_saved_screens_of_every_cli_whose_box_can_be_read(desk, provider, screen
     assert ts.input_box_may_hold(T, text) is True
     # Another text is in the box. A collapsed paste hides whose it is.
     assert ts.input_box_may_hold(T, "zebra quilts, please") is (text == PASTE)
+
+
+# Qwen Code's large-paste placeholder, from its source: no saved screen shows one.
+QWEN_PASTE = "[Pasted Content 1500 chars]"
+# How Antigravity shows a large paste is not known.
+NO_PASTE_SAMPLE = {"antigravity_cli"}
+
+
+def test_every_cli_whose_box_can_be_read_has_a_collapsed_paste_above(desk):
+    """A new one needs a screen with ``PASTE``, and with it a marker in ``_PASTE_MARKERS``."""
+    classes = {cli.value: ProviderManager.provider_class(cli.value) for cli in ProviderType}
+    readable = {
+        cli
+        for cli, cls in classes.items()
+        if cls.extract_current_composer is not BaseProvider.extract_current_composer
+    }
+    shown = {cli for cli, screens in SCREENS.items() if PASTE in screens.values()}
+    assert readable == shown | {"qwen_cli"} | NO_PASTE_SAMPLE
+    desk.provider.extract_current_composer = lambda _view: QWEN_PASTE
+    assert ts.input_box_may_hold(T, PASTE) is True
 
 
 def test_a_deleted_terminal_is_forgotten(desk, monkeypatch):

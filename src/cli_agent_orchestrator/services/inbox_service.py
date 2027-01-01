@@ -400,6 +400,8 @@ class InboxService:
         With ``wait_for_lock=False``, for a caller on the event loop, a delivery lock
         that is not free also gives DELIVERY_DEFERRED, at once. Nothing is read then,
         so this result does not say that a message waits.
+        For a terminal whose input box may hold a text that got no Enter, such a caller
+        only starts the delivery in the background, because that reads the pane (#1523).
 
         ``deferred_pane_hold_check`` replaces the blocking clear-pane check when the
         readiness gate is closed. The herdr TUI event reader uses it to schedule that
@@ -471,6 +473,7 @@ class InboxService:
                     report_to_sender=report_to_sender,
                     hand_off=hand_off,
                     deferred_pane_hold_check=deferred_pane_hold_check,
+                    on_event_loop=not wait_for_lock,
                 )
             finally:
                 # Only the attempt that got the lock may end the retry it marked.
@@ -491,6 +494,7 @@ class InboxService:
         report_to_sender: Optional[int] = None,
         hand_off: Optional[DeliveryHandOff] = None,
         deferred_pane_hold_check: Optional[Callable[[str], None]] = None,
+        on_event_loop: bool = False,
     ) -> int:
         """Return 0 if empty or failed, DELIVERY_DEFERRED if deferred, or the delivered count.
 
@@ -515,6 +519,10 @@ class InboxService:
                 logger.warning(f"Delivery outcome callback failed for message {message_id}: {exc}")
 
         messages = get_pending_messages(terminal_id, limit=1)
+        if on_event_loop and terminal_id in self._unsubmitted:
+            # A hung pane read would hold up the events of every other terminal.
+            self.deliver_pending_in_background(terminal_id, registry)
+            return DELIVERY_DEFERRED if messages else 0
         if not messages:
             # A ready event or the sweep, after a person submitted the text: ends its item.
             self.unsubmitted_text_waits(terminal_id)
