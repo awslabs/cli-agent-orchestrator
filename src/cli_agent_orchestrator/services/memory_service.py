@@ -62,8 +62,10 @@ from cli_agent_orchestrator.services.memory_kind import (
 from cli_agent_orchestrator.services.memory_state import (
     StateTopic,
     archive_hint,
+    archive_line_number,
     current_wiki,
     has_state_archive,
+    history_gap_hint,
     is_unreadable_archive,
     read_state_topic,
     read_topic,
@@ -1712,7 +1714,13 @@ class MemoryService:
                     markers = [
                         match.group(0).strip() for _, match in _version_header_metadata(header)
                     ]
-                    header = set_kind(f"# {key}\n{new_header}\n", kind).rstrip()
+                    # Titles typed by hand aren't part of an entry, so they stay up here.
+                    lines = _strip_version_preamble(existing_content).splitlines()
+                    titles = [
+                        line for line in lines[: _version_header_end(lines)] if line[:2] == "# "
+                    ]
+                    title = "\n".join(titles) or f"# {key}"
+                    header = set_kind(f"{title}\n{new_header}\n", kind).rstrip()
                     header += "".join("\n" + marker for marker in markers)
                 elif not is_update:
                     state_topic.first = appended.section_at.strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -4867,6 +4875,10 @@ class MemoryService:
             if len(visible_history) < len(history):
                 truncated = True
             result["history"] = visible_history
+            source = memory._history_source if memory.source_kind == "native" else None
+            if source is not None and is_unreadable_archive(source):
+                result["history_incomplete"] = True
+                result["history_hint"] = history_gap_hint(archive_line_number(source))
             result["content_truncated"] = truncated
         return result
 
@@ -4886,7 +4898,13 @@ class MemoryService:
 
         state = read_state_topic(file_content)
         if state is not None:
-            return [{"date": stamp, "content": body} for stamp, body in reversed(state.sections())]
+            # get_memory tells the reader about the gap.
+            sections = (
+                [section_text(section) for section in state.live]
+                if is_unreadable_archive(file_content)
+                else state.sections()
+            )
+            return [{"date": stamp, "content": body} for stamp, body in reversed(sections)]
         boundaries = _parseable_entry_boundaries(file_content, lenient=is_memory_parser_lenient())
         if not boundaries:
             return [

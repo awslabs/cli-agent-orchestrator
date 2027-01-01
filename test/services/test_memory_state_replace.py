@@ -468,8 +468,7 @@ def test_damaged_state_archive_does_not_break_history_export(service, monkeypatc
     path = Path(saved.file_path)
     damaged = re.sub(rb"(cao-state-history: [^\n]+ )[^ ]+ -->", rb"\1! -->", path.read_bytes())
     path.write_bytes(damaged)
-    with pytest.raises(ValueError):
-        history(service)
+    assert [entry["content"] for entry in history(service)["history"]] == ["Current findme."]
     current = asyncio.run(service.recall("findme", scope="global"))
     assert {record.key for record in current} == {"other", "status"}
     monkeypatch.setattr(memory_command, "_get_memory_service", lambda: service)
@@ -481,6 +480,48 @@ def test_damaged_state_archive_does_not_break_history_export(service, monkeypatc
     assert result.exit_code == 0, result.output
     assert list(out.rglob("other.md"))
     assert path.read_bytes() == damaged
+
+
+@pytest.mark.parametrize("remote", [False, True])
+@pytest.mark.parametrize("damage", ["archive", "space", "count", "indent", "heading"])
+def test_get_with_history_says_that_a_damaged_archive_leaves_a_gap(
+    service, monkeypatch, damage, remote
+):
+    store(service, "Archived.", kind="state")
+    store(service, "Visible.")
+    settings_service.set_memory_setting("state.replace", False)
+    path = Path(store(service, "Current.", _background_compile=False).file_path)
+    tool = mcp_tool(service, monkeypatch, remote, "memory_get")
+
+    def get(include_history):
+        reply = asyncio.run(
+            tool(key="status", scope="global", include_history=include_history, max_chars=8000)
+        )
+        assert reply["success"], reply
+        return reply["memory"]
+
+    whole = get(True)
+    assert [entry["content"] for entry in whole["history"]] == ["Current.", "Visible.", "Archived."]
+    assert "history_incomplete" not in whole and "history_hint" not in whole
+
+    if damage == "archive":
+        text = path.read_text()
+        path.write_text(re.sub(r"(history: [^\n]+ )[^ ]+ -->", r"\1! -->", text))
+    else:
+        damage_marker(path, damage)
+    before = path.read_bytes()
+    lines = path.read_text().splitlines()
+    number = next(i for i, line in enumerate(lines, 1) if "cao-state-history:" in line)
+
+    partial = get(True)
+    assert [entry["content"] for entry in partial["history"]] == ["Current.", "Visible."]
+    assert partial["history_incomplete"] is True
+    assert partial["history_hint"] == (
+        f"line {number} looks like earlier texts that CAO can't read, so the history may be "
+        "incomplete. If the line is only an example, put it inside a sentence."
+    )
+    assert "history_incomplete" not in get(False)
+    assert path.read_bytes() == before
 
 
 def export(service, monkeypatch, out, *flags, exit_code=0):
@@ -1028,8 +1069,8 @@ def test_the_command_says_whether_it_replaced_the_text(service, monkeypatch):
     assert save("known", "Running.", *state) == f"Stored global/known\n{message}\n"
 
 
-@pytest.mark.parametrize("remote", [False, True])
-def test_the_tool_says_why_a_note_was_not_replaced(service, monkeypatch, remote):
+def mcp_tool(service, monkeypatch, remote, name):
+    """An MCP memory tool that works on ``service``, directly or through a remote owner."""
     from fastapi.testclient import TestClient
 
     from cli_agent_orchestrator.api import main
@@ -1055,8 +1096,14 @@ def test_the_tool_says_why_a_note_was_not_replaced(service, monkeypatch, remote)
                 return service
 
         monkeypatch.setattr(memory_service, "MemoryService", LocalMemoryService)
+    tool = getattr(server, name)
+    return getattr(tool, "fn", tool)
+
+
+@pytest.mark.parametrize("remote", [False, True])
+def test_the_tool_says_why_a_note_was_not_replaced(service, monkeypatch, remote):
     store(service, "Known.", kind="fact")
-    tool = getattr(server.memory_store, "fn", server.memory_store)
+    tool = mcp_tool(service, monkeypatch, remote, "memory_store")
     reply = asyncio.run(
         tool(
             content="Running.",
@@ -1215,6 +1262,33 @@ def test_first_replacement_archives_each_entry_of_a_windows_file(service):
     ]
     asyncio.run(service.restore("status", scope="global", version=version_from(update)))
     assert history(service)["history"][0]["content"] == "Second 雪\r\n\r\nline"
+
+
+@pytest.mark.parametrize("line_end", ["\n", "\r\n"])
+@pytest.mark.parametrize(
+    "above, below",
+    [(["# Deploy status"], []), (["# status", "# Second title"], []), (["# status"], ["# Notes"])],
+)
+def test_first_replacement_keeps_titles_typed_by_hand(service, above, below, line_end):
+    settings_service.set_memory_setting("state.replace", False)
+    first = store(service, "First.", kind="state", _background_compile=False)
+    path = Path(first.file_path)
+    [title, *header], entry = (
+        part.splitlines() for part in path.read_text().rstrip().split("\n\n", 1)
+    )
+    assert title == "# status"
+    path.write_bytes(line_end.join([*above, *header, *below, "", *entry, ""]).encode())
+
+    settings_service.set_memory_setting("state.replace", True)
+    update = store(service, "Current.")
+    titles = [line for line in path.read_text().splitlines() if line.startswith("# ")]
+    assert titles == above + below
+    assert [entry["content"] for entry in history(service)["history"]] == ["Current.", "First."]
+    store(service, "Next.")
+    asyncio.run(service.restore("status", scope="global", version=version_from(update)))
+    text = path.read_text()
+    assert [line for line in text.splitlines() if line.startswith("# ")] == above + below
+    assert text.count("<!-- id: ") == text.count("<!-- cao-kind: state -->") == 1
 
 
 @pytest.mark.parametrize("form", ["version", "compiled"])

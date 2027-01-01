@@ -553,7 +553,9 @@ unscoped key exists in more than one visible scope it returns
 invalid scope returns `invalid_argument` with the allowed scopes. Like an
 explicit MCP recall, a successful get counts as access. Pass
 `include_history=True` to return all available entries last-written first
-(reverse file order; an earlier-dated entry can still sit later in the file). The
+(reverse file order; an earlier-dated entry can still sit later in the file). If CAO
+can't read the archive line of a state note, the reply has the entries that it can read,
+`history_incomplete: true` and a `history_hint` that names the line. The
 `max_chars` cap applies independently to the latest-entry `content` and the
 combined `history` body. `links_out` and `links_in` each return at most five
 links the caller can read. At most 64 distinct neighbours are checked per get,

@@ -103,11 +103,10 @@ class _Topic:
 
     def history_hint(self, kept: bool = False) -> str:
         """What to tell the user about ``history_gap``."""
-        return (
-            f"line {self.history_gap} looks like earlier texts that CAO can't read, so "
-            f"the history may be incomplete{'; the older file was kept' * kept}. "
-            "If the line is only an example, put it inside a sentence and export again."
-        )
+        from cli_agent_orchestrator.services.memory_state import history_gap_hint
+
+        older = "; the older file was kept" if kept else ""
+        return history_gap_hint(self.history_gap, older, " and export again")
 
 
 @dataclass

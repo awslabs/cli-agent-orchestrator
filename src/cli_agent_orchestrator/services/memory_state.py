@@ -139,6 +139,14 @@ def archive_hint(text: str) -> str:
     )
 
 
+def history_gap_hint(line: int, kept: str = "", again: str = "") -> str:
+    """Tell a reader that the line of an unreadable archive can leave the history incomplete."""
+    return (
+        f"line {line} looks like earlier texts that CAO can't read, so the history may be "
+        f"incomplete{kept}. If the line is only an example, put it inside a sentence{again}."
+    )
+
+
 def is_unreadable_archive(text: str) -> bool:
     """True when the topic has an archive, but its earlier texts can't be read."""
     if not has_state_archive(text):
