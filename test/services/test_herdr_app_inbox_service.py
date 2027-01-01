@@ -154,16 +154,28 @@ class TestSettleRetry:
         self.run_and_wait(svc, status(1, "t1", "idle"), ev(2, "finished", "t1"))
         assert deliver.call_count == 1
 
-    def test_repeated_idle_keeps_one_retry(self, env):
+    def test_repeated_idle_keeps_one_retry(self, env, monkeypatch):
         svc, _, deliver, *_ = env
+        waits = []
+
+        async def held_sleep(delay):
+            # No real clock: on a slow machine the first wait could end before "done".
+            waits.append((delay, asyncio.Event()))
+            await waits[-1][1].wait()
+
+        monkeypatch.setattr(mod.asyncio, "sleep", held_sleep)
 
         async def go():
             await svc.handle(status(1, "t1", "idle"))
             await svc.drain()
             await svc.handle(status(2, "t1", "done"))
             await svc.drain()
-            assert len(svc._settling) == 1
-            await asyncio.sleep(0.3)
+            [retry] = svc._settling.values()
+            assert [delay for delay, _ in waits] == [mod.SETTLE_RETRY_S] * 2
+            assert deliver.call_count == 2
+            for _, over in waits:  # the replaced wait too: it must not deliver
+                over.set()
+            await asyncio.wait_for(retry, 5)
             await svc.drain()
 
         asyncio.run(go())
