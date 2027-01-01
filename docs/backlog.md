@@ -296,7 +296,9 @@ before approving the item, then use `cao backlog accept` to finish by hand.
 On a binary that predates GitHub checks, open items using either check read
 `unknown / invalid_check`, and pending fact requests are rejected as
 `invalid_intent`. A binary that doesn't know `changes_requested_at` rejects a
-record that has it, so update CAO before the feeder. A binary that predates GitHub waits rejects queued GitHub
+record that has it, so update CAO before the feeder. It can't read stored facts that have
+it either. Before you go back to such a binary, stop sending the field and let a full record
+without it be applied for each repository. A binary that predates GitHub waits rejects queued GitHub
 holds as `invalid_intent`. It keeps already applied holds until their return
 time or a release. Holds on `user` still require a release.
 
@@ -1012,10 +1014,15 @@ and comes back starts a new episode with a count of zero.
 An approved item that waits for its pull request isn't `ready`, and most of the time the next
 step is someone else's. CAO wakes the conductor when the next step is yours:
 
-| The last reading of an open pull request in the item's check says | The note says |
+| The last reading of a pull request in the item's check says | The note says |
 |---|---|
-| `ci` is `red`: a check fails on this pull request and not everywhere | `a check failed` |
-| `changes_requested_at` has a time: a request for changes stands on the newest commit | `changes requested` |
+| It is open and `ci` is `red`: a check fails on this pull request and not everywhere | `a check failed` |
+| It is open and `changes_requested_at` has a time: a request for changes stands on the newest commit | `changes requested` |
+| It is closed without a merge | `closed without a merge` |
+| It is merged, but into another branch than the check names, or with CI that isn't green or still running | `merged, but the check doesn't pass` |
+
+The last two wake only when they keep the whole check from passing. In an `any` of two pull
+requests, a closed one is quiet while the other can still pass.
 
 The item keeps its state and rule, such as `waiting / github_pending`. An item whose worker has
 delivered counts too. An item that waits for a dependency, is parked, has a worker on it or
@@ -1023,8 +1030,8 @@ has no approval stays quiet. So does an item with a hold, unless each of its hol
 same pull request (`pr:owner/name:N:...`) and for somebody other than `user`.
 
 Each event wakes once. A failed check is the same event while the head commit is the same, also
-after a rerun. A request for changes is the same event while its time is the same. A new
-commit that fails and a new request are new events. While the event stands, a reminder follows
+after a rerun, and so is a closed or merged pull request. A request for changes is the same event
+while its time is the same. A new commit that fails and a new request are new events. While the event stands, a reminder follows
 every 24 hours. Gates 1, 3 and 6 don't apply, because nothing is started. The other gates and
 limits do. An item that came back for two reasons gets a wake for each.
 
@@ -1032,9 +1039,8 @@ CAO knows only what your feeder files:
 
 - A feeder that doesn't send `changes_requested_at` leaves requests for changes unknown, and
   no review wakes the conductor. `review_at` says that somebody reviewed, not what they asked for.
-- `red_shared`, `pending` and `incomplete` don't wake, nor does a comment.
-- A pull request that closed, or merged without passing the check, doesn't wake either. It's listed
-  in `stuck` at `GET /backlog/workplaces/{workplace}/github`.
+- `red_shared`, `pending` and `incomplete` don't wake while the pull request is open, nor does a
+  comment.
 - When the readings stop, the item reads `unknown / source_unavailable` and nothing wakes for it.
   The same event isn't told again when they come back.
 

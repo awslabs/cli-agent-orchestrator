@@ -1,12 +1,13 @@
 """Work that comes back to the workplace, and work that stays undone, always wakes the conductor.
 
-A pull request comes back when a check of its own fails, or when a reviewer asks for changes. Each
-such event wakes once. After that, and after an item's last normal wake, a slow reminder follows.
+A pull request comes back when a check of its own fails, when a reviewer asks for changes, or when
+it ends without passing the item's check. Each such event wakes once. After that, and after an item's last normal wake, a slow reminder follows.
 """
 
 import re
 from test.api.test_backlog import (  # noqa: F401
     ARTIFACT,
+    PERSON,
     client,
     isolated,
     refresh,
@@ -177,13 +178,57 @@ def test_readings_that_stop_neither_wake_nor_forget_the_event(dry, tmp_path, clo
         assert len(ledger(database)) == 1
 
 
-@pytest.mark.parametrize("state", ["closed", "merged"])
-def test_a_pull_request_that_is_no_longer_open_asks_for_nothing(dry, tmp_path, clock, state):
+CI = pr_check(kind="ci_green@1")
+ELSEWHERE = "fedcba9876543210"
+
+
+@pytest.mark.parametrize(
+    ("check", "fields", "why"),
+    [
+        (pr_check(), {"state": "closed", "ci": "green"}, "closed without a merge"),
+        (CI, {"state": "closed", "ci": "pending"}, "closed without a merge"),
+        ({"any": [pr_check(), PERSON]}, {"state": "closed"}, "closed without a merge"),
+        ({"all": [CI, pr_check()]}, {"state": "merged", "ci": "red"}, "merged, but the check"),
+        (CI, {"state": "merged", "ci": "red_shared"}, "merged, but the check"),
+        (CI, {"state": "merged", "ci": "incomplete"}, "merged, but the check"),
+        (pr_check(), {"state": "merged", "base": ELSEWHERE}, "merged, but the check"),
+    ],
+)
+def test_a_pull_request_that_ended_without_passing_wakes_once_and_is_remembered(
+    dry, tmp_path, clock, check, fields, why
+):
     database, _ = dry
     with client() as api:
-        world(api, tmp_path, clock, pr_check(kind="ci_green@1"))
-        read(api, clock, 300, asked(clock, ci="red", state=state))
+        world(api, tmp_path, clock, check)
+        read(api, clock, 300, pr(**fields))
+        assert last_woken(database) == ["one"]
+        (entry,) = preview(api)["items"]
+        assert entry["returned"].startswith(f"owner/repo#5, {why}")
+        read(api, clock, 1_800, pr(**fields))
+        assert len(ledger(database)) == 1
+        read(api, clock, DAY, pr(**fields))
+        assert len(ledger(database)) == 2
+
+
+def test_a_merge_whose_checks_still_run_wakes_nobody(dry, tmp_path, clock):
+    """They can still pass. An old request for changes is over with the merge."""
+    database, _ = dry
+    with client() as api:
+        world(api, tmp_path, clock, CI)
+        read(api, clock, 300, asked(clock, ci="pending", state="merged"))
         assert ledger(database) == []
+
+
+def test_a_closed_pull_request_is_quiet_while_another_one_can_still_pass(dry, tmp_path, clock):
+    database, _ = dry
+    with client() as api:
+        start(api, tmp_path, clock)
+        approved_check(api, "one", {"any": [pr_check(), pr_check(6)]})
+        read(api, clock, 0, pr(state="closed"), pr(6, ci="pending"))
+        assert ledger(database) == []
+        # Now no branch is left.
+        read(api, clock, 300, pr(state="closed"), pr(6, state="closed"))
+        assert last_woken(database) == ["one"]
 
 
 def test_a_delivered_item_comes_back_with_its_pull_request(dry, tmp_path, clock):

@@ -344,7 +344,7 @@ def fix_ci(number=5):
 
 def test_fix_ci_rules_block_wakes_and_ready_episodes(cao, tmp_path, clock):
     _, settings, _ = cao
-    configure_wakes(settings, {"mode": "dry_run"})
+    configure_wakes(settings, {"mode": "dry_run", "max_items": 10})
     cases = [
         ("green", "open", "done", "check_passed"),
         ("red", "open", "ready", "eligible"),
@@ -374,6 +374,9 @@ def test_fix_ci_rules_block_wakes_and_ready_episodes(cao, tmp_path, clock):
         assert {i["key"] for wake in response.json()["wakes"] for i in wake["items"]} == {
             "ci-2",
             "ci-5",
+            # They ended with a failed check, so nobody else has the next step.
+            "ci-6",
+            "ci-7",
         }
         clock[0] += 1
         readings[2] = pr(3, ci="red")

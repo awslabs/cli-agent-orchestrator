@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any, Literal
 from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
-from cli_agent_orchestrator.services.done_checks import evaluate_facts
+from cli_agent_orchestrator.services.done_checks import CI_GREEN, GITHUB_KINDS, evaluate_facts
 from cli_agent_orchestrator.utils.backlog_mode import wakes_active
 
 from . import conductor, facts, history, requests, store, tasks
@@ -27,6 +27,7 @@ from .models import (
     SOURCE_TTL_MS,
     BindConductor,
     ClearConductor,
+    GitHubPullRequest,
     LateReason,
     SkipReason,
     parse_github_wait,
@@ -184,6 +185,35 @@ def _workplace_row(connection: sqlite3.Connection, slug: str) -> dict[str, Any]:
     }
 
 
+def _ended(leaf: dict, pr: GitHubPullRequest | None) -> bool:
+    """Whether the pull request is over and its leaf can't pass any more.
+
+    After a merge, checks that still run can pass.
+    """
+    if pr is None or pr.state == "open":
+        return False
+    if evaluate_facts(leaf, facts.github_observation(leaf, pr)) == "pass":
+        return False
+    return pr.state == "closed" or leaf["kind"] != CI_GREEN or pr.ci not in (None, "pending")
+
+
+def _stuck(check: dict, pull_requests: dict[tuple[str, int], GitHubPullRequest]) -> bool | None:
+    """Whether ended pull requests keep the check from passing. None when it names none.
+
+    In an `any`, one that can still pass is enough to wait for. Other leaves don't count there: a
+    person or a file as the other way out is work for the workplace too.
+    """
+    if "kind" in check:
+        if check["kind"] not in GITHUB_KINDS:
+            return None
+        return _ended(check, pull_requests.get((check["repo"], check["pr"])))
+    operator, children = next(iter(check.items()))
+    results = [result for child in children if (result := _stuck(child, pull_requests)) is not None]
+    if not results:
+        return None
+    return any(results) if operator == "all" else all(results)
+
+
 def returned_work(
     connection: sqlite3.Connection, slug: str, now: int
 ) -> dict[tuple[str, str], str]:
@@ -191,7 +221,8 @@ def returned_work(
 
     An approved item that only waits for its pull request, or whose worker has delivered, comes back
     when that pull request is open and a check of its own failed, or a request for changes stands on
-    its newest commit. Any other blocker keeps it quiet, and so does a hold, unless it waits for
+    its newest commit. It also comes back when the pull request ended and the item's check can't
+    pass any more. Any other blocker keeps it quiet, and so does a hold, unless it waits for
     that same pull request and not for the user.
 
     The episode is made from the event, so the same event has the same count whenever it's read:
@@ -210,10 +241,12 @@ def returned_work(
     found = {}
     for row in rows:
         holds = store.hold_rows(connection, slug, tuple(json.loads(row["hold_ids"]))).values()
-        for leaf in facts.github_leaves(json.loads(row["check_spec"])):
+        check = json.loads(row["check_spec"])
+        stuck = _stuck(check, pull_requests)
+        for leaf in facts.github_leaves(check):
             repo, number = leaf["repo"], leaf["pr"]
             pr = pull_requests.get((repo, number))
-            if pr is None or pr.state != "open":
+            if pr is None:
                 continue
             if evaluate_facts(leaf, facts.github_observation(leaf, pr)) == "pass":
                 continue
@@ -224,9 +257,16 @@ def returned_work(
             ):
                 continue
             events = []
-            if pr.changes_requested_at is not None:
+            if stuck and _ended(leaf, pr):
+                why = (
+                    "closed without a merge"
+                    if pr.state == "closed"
+                    else "merged, but the check doesn't pass"
+                )
+                events.append((why, pr.head))
+            if pr.state == "open" and pr.changes_requested_at is not None:
                 events.append(("changes requested", str(pr.changes_requested_at)))
-            if pr.ci == "red":
+            if pr.state == "open" and pr.ci == "red":
                 events.append(("a check failed", pr.head))
             for why, what in events:
                 episode = str(uuid5(NAMESPACE_URL, f"{repo}#{number} {why} {what}"))
