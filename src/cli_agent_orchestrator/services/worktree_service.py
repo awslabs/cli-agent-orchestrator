@@ -105,16 +105,15 @@ def _main_checkout(repo_root: str) -> str | None:
     The path alone is not enough: a separate clone or a submodule can also sit
     below ``.cao/worktrees/``, and its worktrees belong in its own checkout.
 
-    A repository can have no main checkout that git can find: a bare one, or one
-    whose git directory is elsewhere (a submodule, ``--separate-git-dir``).
-    Return None when a linked worktree has no identifiable main checkout.
+    For linked worktrees, require a safe checkout above the shared .git.
+    Git also treats the parent of a separate directory named .git as main.
     """
+    shared = _shared_git_dir(repo_root)
     parsed = parse_worktree_path(repo_root)
-    while parsed is not None and _shared_git_dir(parsed[0]) == _shared_git_dir(repo_root):
+    while parsed is not None and _shared_git_dir(parsed[0]) == shared:
         repo_root = parsed[0]
         parsed = parse_worktree_path(repo_root)
 
-    shared = _shared_git_dir(repo_root)
     own = _run_git(["rev-parse", "--git-dir"], cwd=repo_root)
     if own.returncode != 0:
         return None

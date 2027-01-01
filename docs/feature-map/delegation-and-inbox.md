@@ -41,6 +41,8 @@ Code citations in this entry were checked against commit
   worker starts from the requesting checkout's committed HEAD. When Git exposes
   a main checkout, CAO puts the worker under its `.cao/worktrees/` directory,
   so removing a linked checkout does not remove the worker's files.
+  Linked launches fail without a safe main checkout. For a separate Git
+  directory at `store/.git`, Git reports `store` as main, so clean there.
 
 ## How a user reaches it
 

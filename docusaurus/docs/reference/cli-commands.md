@@ -652,13 +652,22 @@ error telling you to run it inside one.
 New workers launched from a linked checkout with `use_worktree` are placed
 under the main checkout. Run `cao worktrees clean` from the main checkout to
 find them. Run it from the linked checkout to find workers that older versions
-placed there. If CAO cannot find a safe main checkout for a linked checkout,
-starting an isolated worker there fails.
+placed there.
+
+CAO refuses to start an isolated worker from a linked checkout if the worker
+would still be inside it or Git cannot identify a main checkout. This includes
+linked checkouts of bare repositories, typical submodules and repositories
+with a separate Git directory named something other than `.git`.
+With `--separate-git-dir=store/.git`, Git identifies `store` as the main
+checkout. Run `cao worktrees clean` in `store` to find workers started from
+linked checkouts.
 
 `--yes` force-removes each listed worktree, discarding any uncommitted or
 untracked files in it. Branches are only safe-deleted (`git branch -d`): a
 `cao/<terminal_id>` branch with unmerged commits is kept and reported, never
-force-deleted.
+force-deleted. If the linked checkout was ahead of the main checkout, cleaning
+from the main checkout can keep the worker branch even when the worker made
+no commits of its own.
 
 Skipped, in both dry run and `--yes`:
 

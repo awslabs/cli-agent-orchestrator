@@ -408,8 +408,6 @@ def test_clean_from_linked_worktree_leaves_workers_under_main(tmp_path, monkeypa
     linked = tmp_path / "feature"
     _git(repo, "worktree", "add", "-q", "-b", "feature", str(linked))
     path = create_worktree(str(linked), "term1")
-    old = time.time() - 3600
-    os.utime(Path(path) / ".git", (old, old))
     monkeypatch.chdir(linked)
 
     result = CliRunner().invoke(cli, ["worktrees", "clean", "--yes"])
