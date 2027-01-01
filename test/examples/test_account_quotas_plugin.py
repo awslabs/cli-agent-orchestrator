@@ -159,7 +159,9 @@ async def test_claude_code(server, fake):
     )
     # During "wait", the shell runs a trap at once. A program in the foreground would delay it.
     on_stop = "trap 'echo stopped >> \"$0.log\"; exit' TERM"
-    program = fake("claude", on_stop, "/bin/sleep 60 &", *answers, "wait")
+    program = fake(
+        "claude", 'printf "%s\\n" "$@" > "$0.args"', on_stop, "/bin/sleep 60 &", *answers, "wait"
+    )
     account = (await call(server))["claude_code"]
     age = datetime.now(timezone.utc) - datetime.fromisoformat(account.pop("read_at"))
     assert timedelta(0) <= age < timedelta(minutes=1)
@@ -174,6 +176,18 @@ async def test_claude_code(server, fake):
         "held_resets": None,
         "error": None,
     }
+    assert Path(f"{program}.args").read_text().splitlines() == [
+        "-p",
+        "--input-format",
+        "stream-json",
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--no-session-persistence",
+        "--strict-mcp-config",
+        "--setting-sources",
+        "",
+    ]
     log = Path(f"{program}.log").read_text()
     # Without this option, the answer takes longer with each session of the last seven days.
     assert '"skip_behaviors": true' in log
@@ -226,8 +240,10 @@ async def test_antigravity_cli(server, fake):
 
 
 @pytest.mark.asyncio
-async def test_copilot_cli(server, fake):
+async def test_copilot_cli(server, fake, tmp_path, monkeypatch):
     """One default-account request keeps finite limits, even zero, alongside an uncapped one."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("COPILOT_HOME", str(tmp_path / "other"))
     weekly = PREMIUM | {"windowDuration": "P1W", "resetsAt": "2030-01-01T05:00:00.123Z"}
     monthly = PREMIUM | {"windowDuration": "P1M", "percentRemaining": 42.76}
     meters = [UNLIMITED, weekly, PREMIUM | {"id": "chat"}, monthly]
@@ -242,7 +258,13 @@ async def test_copilot_cli(server, fake):
     ]
     assert (account["error"], account["held_resets"]) == (None, None)
     args = Path(f"{program}.args").read_text().splitlines()
-    assert args == ["--headless", "--no-auto-update", "--stdio"]
+    assert args == [
+        "--headless",
+        "--no-auto-update",
+        "--stdio",
+        "--config-dir",
+        str(tmp_path / ".copilot"),
+    ]
     header, body = Path(f"{program}.log").read_bytes().split(b"\r\n\r\n", 1)
     assert header == f"Content-Length: {len(body)}".encode()
     assert json.loads(body) == {
@@ -402,6 +424,8 @@ async def test_broken_account_does_not_stop_the_others(server, fake):
         ("agy", agy(status="ERROR"), "agy refused the request"),
         ("copilot", ["exit"], "the program ended without an answer"),
         ("copilot", ["printf private", "exit"], INVALID_REPLY),
+        ("copilot", ["/usr/bin/head -c 4194305 /dev/zero; printf '\\r\\n\\r\\n'"], INVALID_REPLY),
+        ("copilot", ["printf 'Content-Length: 1\\r\\n\\r\\n{'"], INVALID_REPLY),
         ("copilot", ["printf 'Content-Length: 8\\r\\n\\r\\n'", "exit"], INVALID_REPLY),
         ("copilot", copilot(["private"]), INVALID_REPLY),
         (
@@ -421,7 +445,17 @@ async def test_broken_account_does_not_stop_the_others(server, fake):
         (
             "copilot",
             copilot(monthly_snapshot(remainingPercentage="private")),
-            "unknown form of the answer: CopilotMeter.percentRemaining",
+            "unknown form of the answer: CopilotSnapshot.remainingPercentage",
+        ),
+        (
+            "copilot",
+            copilot(monthly_snapshot(isUnlimitedEntitlement="private")),
+            "unknown form of the answer: CopilotSnapshot.isUnlimitedEntitlement",
+        ),
+        (
+            "copilot",
+            copilot(monthly_snapshot(resetDate=123)),
+            "unknown form of the answer: CopilotSnapshot.resetDate",
         ),
     ],
 )

@@ -58,6 +58,8 @@ At least one of these programs, on the `PATH` of the MCP server and logged in to
 
 ### GitHub Copilot CLI
 
+The reader passes `--config-dir ~/.copilot` to use the same configuration directory as CAO's Copilot workers.
+
 The tool calls the experimental [`account.getQuota`](https://github.com/github/copilot-sdk/blob/82226c0df8d1eef20b38c42a00b46869c9f3e6cc/nodejs/src/generated/rpc.ts#L62042-L62050) method for the CLI's default account. It reports only the included `premium_interactions` allowance. The `models` field names that allowance. A value of 0 means none of it remains. Billing rules and other limits can still affect whether Copilot accepts work. The tool does not estimate a request count or cost.
 
 The tool uses the [quota meters](https://github.com/github/copilot-sdk/blob/82226c0df8d1eef20b38c42a00b46869c9f3e6cc/nodejs/src/generated/session-events.ts#L8952-L8977) for each premium window. It reports `week` or `monthly` for known windows and `unknown` otherwise. If the CLI omits a reset time, `resets_at` is `null`.
@@ -74,7 +76,9 @@ The plugin must be in the environment of `cao-mcp-server`. From the repository r
 uv pip install -e examples/integrations/plugins/cao-account-quotas
 ```
 
-If you use CAO as a global `uv` tool, follow steps 1 to 3 of the [add-on guide](../../../../docs/setup/add-ons.md). In step 3, use the command below. Set `CAO_SOURCE` to the original CAO requirement with its extras, and `QUOTAS_PLUGIN` to the absolute path of this folder. Repeat each existing `--with` or `--with-editable` argument, because `uv` keeps only the arguments of the last command.
+If you use CAO as a global `uv` tool, follow steps 1 to 3 of the [add-on guide](../../../../docs/setup/add-ons.md). Skip the Discord baseline check in step 1 and, in step 3, replace `cao-discord` with `cao-account-quotas` in the receipt check and `discord` with `account_quotas` in the `cao.plugins` entry point check.
+
+In step 3, use the command below. Set `CAO_SOURCE` to the original CAO requirement with its extras, and `QUOTAS_PLUGIN` to the absolute path of this folder. Repeat each existing `--with` or `--with-editable` argument, because `uv` keeps only the arguments of the last command.
 
 ```bash
 uv tool install --reinstall "$CAO_SOURCE" --with "$QUOTAS_PLUGIN"
