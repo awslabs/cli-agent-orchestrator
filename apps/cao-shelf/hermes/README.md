@@ -43,7 +43,10 @@ over REST it is the route above. On the RPC door the Start is sent with `backgro
 backend answers at once and runs it on a worker (`cao_shelf/start_jobs.py`, host option
 `start_jobs`), since the gateway runs one connection's calls one after another and would hold
 that machine's other calls for the whole wait; the page then reads `start.result` by the key until
-it is final or that deadline passes. Each machine's backend reads its own CAO's allowance. A REST
+it is final or that deadline passes. Each machine's backend reads its own CAO's allowance. A
+machine whose plugin predates the lookup (no `profiles.start_timeout` method, or Hermes's own 404
+for the route) still gets its Start, with that backend's fixed wait: the 47 s deadline over RPC,
+30 s plus 15 s over REST. A REST
 Start that got no answer (directly, or as the RPC door's fallback) holds its machine's Start until
 its POST's send time plus the wait it was sent with, since its backend may still be starting it.
 While a Start whose outcome is not known waits for a read of CAO, the page reads that machine in

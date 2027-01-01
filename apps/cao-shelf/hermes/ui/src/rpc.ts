@@ -385,17 +385,24 @@ export function makeRpcApi(
     profiles: () => call<Profiles>('profiles', {}),
     // The Start wait is asked of the machine the Start goes to, right before it, with the dialog's
     // key (#2048): that machine's backend then waits exactly that for its own CAO, and this call
-    // waits longer (`startRpcTimeoutMs`). A lookup that fails sends no Start. Before the first
-    // answer a Start is refused with no call at all, the lookup included (`NoClock`), as each write is.
+    // waits longer (`startRpcTimeoutMs`). A lookup that fails sends no Start, but for one the
+    // gateway does not serve (pr-review F1 on c2aa71df, Copilot 5097499200): a backend from before
+    // the lookup reads CAO for its fixed CAO_START_READ_S, so its Start gets the fixed
+    // `RPC_TIMEOUT_MS.start`, and the machine is not taken for one without the plugin (a Start
+    // that also finds no method is still that: `withRestFallback`). Before the first answer a Start
+    // is refused with no call at all, the lookup included (`NoClock`), as each write is.
     start: async (body: StartRequest) => {
       if (backend === null) throw new NoClock()
-      const wait = await call<{ start_timeout_seconds?: unknown }>('profiles.start_timeout', {
+      const ms = await call<{ start_timeout_seconds?: unknown }>('profiles.start_timeout', {
         name: body.agent_profile,
         idempotency_key: body.idempotency_key,
+      }).then(wait => startRpcTimeoutMs(startWaitOf(wait)), (e: unknown) => {
+        if (e instanceof BackendMissing) return RPC_TIMEOUT_MS.start // an older backend: no lookup to ask
+        throw e
       })
       // `background`: the backend answers at once and runs the Start off the lane (an older one
       // ignores it and answers when the Start ends); its deadline stays the Start's own
-      const first = await call<unknown>('start', { body, background: true }, true, startRpcTimeoutMs(startWaitOf(wait)))
+      const first = await call<unknown>('start', { body, background: true }, true, ms)
       return startOutcome(first, body)
     },
     stopPlan: (body: StopPlanRequest) => call<StopPlan>('stop.plan', { body }),

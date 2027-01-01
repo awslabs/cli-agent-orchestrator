@@ -1021,6 +1021,26 @@ describe('#2048: the Start wait lookup on the machine the Start goes to', () => 
     expect(request.mock.calls).toHaveLength(2)
   })
 
+  it('pr-review F1 on c2aa71df, Copilot 5097499200: a backend without the lookup method gets its Start, with the fixed deadline', async () => {
+    const missing = Object.assign(new Error('unknown method'), { code: METHOD_NOT_FOUND })
+    const { request, api } = gateway(missing)
+    await api.profiles()
+    expect(await api.start(BODY)).toEqual({ session: 'cao-x', conductor_id: 'c1' })
+    const [, , start] = request.mock.calls
+    expect(start[0]).toBe(`${RPC_PREFIX}start`)
+    expect(start[3]).toBe(RPC_TIMEOUT_MS.start)
+    expect(start[1].expires_at).toBe(RPC_TIMEOUT_MS.start - CLOCK_MARGIN_MS)
+    // the machine is not taken for one without the plugin: no REST, the next read stays on RPC
+    const rest = makeApi(async () => { throw new Error('REST was used') })
+    const both = withRestFallback(makeRpcApi(request, 'default', () => 0), rest, () => true)
+    await both.profiles()
+    await both.start(BODY)
+    await both.profiles()
+    expect(request.mock.calls.slice(3).map(c => c[0])).toEqual([
+      `${RPC_PREFIX}profiles`, `${RPC_PREFIX}profiles.start_timeout`, `${RPC_PREFIX}start`, `${RPC_PREFIX}profiles`,
+    ])
+  })
+
   it('over REST the lookup goes to REST too, with the Start: never one door for each', async () => {
     const restCalls: string[] = []
     const rest = makeApi(async path => {

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest'
-import { makeApi, restDeadline, toShelfError, messageOf, servedAt, startTimeoutMs, type RestOptions, START_TIMEOUT_MARGIN_SECONDS, START_WAIT_UNKNOWN_MESSAGE } from '../src/api'
+import { makeApi, restDeadline, toShelfError, messageOf, servedAt, startTimeoutMs, type RestOptions, OLDER_BACKEND_START_WAIT_SECONDS, START_TIMEOUT_MARGIN_SECONDS, START_WAIT_UNKNOWN_MESSAGE } from '../src/api'
 import { resultUnknown } from '../src/rpc'
 import { MACHINE_TEXT } from '../src/shared/machines'
 import { START_WAIT, isWaitPath } from './startWait'
@@ -158,6 +158,23 @@ describe('makeApi', () => {
       expect(err?.retryable).toBe(retryable)
       expect(starts()).toEqual([])
     }
+  })
+
+  it('pr-review F1 on c2aa71df: a backend without the lookup route gets its Start, with its fixed wait', async () => {
+    // Hermes's own 404 (FastAPI's body, no backend envelope): the route is not there
+    const { rest, starts } = startRest(() => Promise.reject(new Error('404: {"detail":"Not Found"}')))
+    const api = makeApi(rest)
+    await api.start({ idempotency_key: 'k', agent_profile: 'dev', working_directory: '/tmp' })
+    expect(starts()).toHaveLength(1)
+    expect(starts()[0].o?.timeoutMs).toBe(startTimeoutMs(OLDER_BACKEND_START_WAIT_SECONDS))
+    // the backend's own 404 carries its envelope: that refusal is the Start error, nothing sent
+    const envelope = '404: {"error":{"code":"not_found","message":"no profile dev","retryable":false}}'
+    const refused = startRest(() => Promise.reject(new Error(envelope)))
+    const err = await makeApi(refused.rest)
+      .start({ idempotency_key: 'k', agent_profile: 'dev', working_directory: '/tmp' })
+      .then(() => null, e => toShelfError(e))
+    expect(err?.code).toBe('not_found')
+    expect(refused.starts()).toEqual([])
   })
 
   it('startTimeoutMs adds the margin', () => {

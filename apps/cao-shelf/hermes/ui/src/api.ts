@@ -61,6 +61,18 @@ export function startWaitOf(reply: { start_timeout_seconds?: unknown } | null | 
   return seconds
 }
 
+/** The Start wait (s) of a backend from before the wait lookup: its create call reads CAO for a
+ *  fixed 30 s (shelf-core `START_READ_TIMEOUT`, rpc.ts `CAO_START_READ_S`). A REST lookup that such a
+ *  backend does not serve (a 404 without the backend's envelope) sends the Start with it. */
+export const OLDER_BACKEND_START_WAIT_SECONDS = 30
+
+/** True for a REST failure Hermes answered with a 404 of its own (no backend envelope): the route
+ *  does not exist there. A 404 of the backend itself carries its envelope (`restEnvelope`). */
+function routeMissing(e: unknown): boolean {
+  const env = e as { error?: { code?: unknown } } | null
+  return !(env?.error && typeof env.error.code === 'string') && /^404: /.test(bareMessage(e))
+}
+
 /** The `timeoutMs` for a Start that the backend waits `seconds` for: always longer than the backend. */
 export function startTimeoutMs(seconds: number): number {
   return Math.round((seconds + START_TIMEOUT_MARGIN_SECONDS) * 1000)
@@ -214,9 +226,14 @@ export function makeApi(rest: PluginRest, gate?: RestGate): ShelfApi {
     // Start with that key waits exactly that many seconds (Actions._start_wait), so the page, which
     // waits START_TIMEOUT_MARGIN_SECONDS longer, never gives up first. When the wait cannot be read,
     // the Start is not sent: the lookup's error shows in the Start dialog, where it can be retried.
+    // A backend from before the lookup has no such route (pr-review F1 on c2aa71df): its Start is
+    // sent with that backend's fixed wait.
     start: async (body: StartRequest) => {
       const path = `/profiles/${enc(body.agent_profile)}/start-timeout?idempotency_key=${enc(body.idempotency_key)}`
-      const seconds = startWaitOf(await req<{ start_timeout_seconds?: unknown }>(path))
+      const seconds = await req<{ start_timeout_seconds?: unknown }>(path).then(startWaitOf, (e: unknown) => {
+        if (routeMissing(e)) return OLDER_BACKEND_START_WAIT_SECONDS
+        throw e
+      })
       const timeoutMs = startTimeoutMs(seconds)
       // its deadline counts from the POST's own send, with the wait it is sent with
       const send = () => { REST_DEADLINES.set(body, performance.now() + timeoutMs) }
