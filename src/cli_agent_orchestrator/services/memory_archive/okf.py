@@ -459,8 +459,12 @@ class OkfArchiveBackend(MemoryArchiveBackend):
                 report.imported += 1
             return
 
-        from cli_agent_orchestrator.services.memory_service import MemoryNoteBusyError
+        from cli_agent_orchestrator.services.memory_service import (
+            MemoryNoteBusyError,
+            MemoryPartialWriteError,
+        )
 
+        clamped = False
         try:
             if exists and conflict_policy == "replace":
                 asyncio.run(
@@ -491,8 +495,14 @@ class OkfArchiveBackend(MemoryArchiveBackend):
             logger.warning("okf_import_store_rejected key=%s", key)
             self._reject(report, rel, str(e))
             return
+        except MemoryPartialWriteError as e:
+            # The note's text is saved, so it counts as written. The message has the repair.
+            earlier = report.warnings.get(rel)
+            report.warnings[rel] = f"{earlier}; {e}" if earlier else str(e)
+        else:
+            clamped = memory.timestamp_clamped
 
-        if memory.timestamp_clamped:
+        if clamped:
             report.timestamps_clamped += 1
         if created_dropped:
             report.created_not_carried += 1

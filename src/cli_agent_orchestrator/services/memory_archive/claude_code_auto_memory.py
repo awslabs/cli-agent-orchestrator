@@ -39,6 +39,7 @@ _TARGET_SCOPES = frozenset({"global", "project", "federated"})
 @dataclass
 class ClaudeImportReport(ImportReport):
     actions: dict[str, str] = field(default_factory=dict)
+    warnings: dict[str, str] = field(default_factory=dict)
     parsed: int = 0
     duplicates: int = 0
     skipped_limit: int = 0
@@ -143,6 +144,8 @@ class ClaudeCodeAutoMemoryBackend(MemoryArchiveBackend):
             root_fd = os.open(source, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         except OSError as error:
             raise ValueError("import source must be a real directory") from error
+
+        from cli_agent_orchestrator.services.memory_service import MemoryPartialWriteError
 
         try:
             scope_id = self._svc.resolve_scope_id(target_scope, terminal_context)
@@ -323,6 +326,9 @@ class ClaudeCodeAutoMemoryBackend(MemoryArchiveBackend):
                             report.duplicates += 1
                             report.actions[name] = "skip_same_key"
                             continue
+                        except MemoryPartialWriteError as error:
+                            # The note's text is saved, so it counts as imported.
+                            report.warnings[name] = str(error)
                     existing[key] = token_set
                     planned[key] = name
                     report.imported += 1

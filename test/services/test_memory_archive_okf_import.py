@@ -876,3 +876,49 @@ class TestBusyNoteDuringImport:
         assert "busy" in report.errors["busy-note.md"]
         assert "A body" in _stored_text(svc, "a")
         assert "C body" in _stored_text(svc, "c")
+
+
+def _break_step(monkeypatch, svc, step, broken_key):
+    """Make one step after the note's file is written fail for ``broken_key``."""
+    real_step = getattr(svc, step)
+
+    def failing_step(*args, **kwargs):
+        if broken_key in (kwargs.get("key"), *args) and "remove" not in args:
+            raise OSError("database is locked")
+        return real_step(*args, **kwargs)
+
+    monkeypatch.setattr(svc, step, failing_step)
+
+
+class TestPartlySavedNoteDuringImport:
+    @pytest.mark.parametrize("step", ["_update_index", "_upsert_metadata"])
+    @pytest.mark.parametrize(
+        ("policy", "counter"), [("skip", None), ("replace", "replaced"), ("merge", "merged")]
+    )
+    def test_note_counts_as_written_and_import_continues(
+        self, svc, backend, bundle, monkeypatch, step, policy, counter
+    ):
+        for key in ("a", "half-saved", "z"):
+            _write_topic(bundle, key, f"{key} body")
+        if counter:
+            _run(svc.store("old text", scope="global", key="half-saved"))
+        _break_step(monkeypatch, svc, step, "half-saved")
+
+        report = backend.import_bundle(bundle, "global", policy, False)
+
+        assert (report.imported, report.rejected) == (2 if counter else 3, 0)
+        if counter:
+            assert getattr(report, counter) == 1
+        assert list(report.warnings) == ["half-saved.md"]
+        assert "cao memory repair --apply" in report.warnings["half-saved.md"]
+        for key in ("a", "half-saved", "z"):
+            assert f"{key} body" in _stored_text(svc, key)
+
+    def test_earlier_warning_is_kept(self, svc, backend, bundle, monkeypatch):
+        _write_topic(bundle, "tagged", "body", fm_extra="tags: [provider-import]\n")
+        _break_step(monkeypatch, svc, "_upsert_metadata", "tagged")
+
+        report = backend.import_bundle(bundle, "global", "skip", False)
+
+        assert report.warnings["tagged.md"].startswith("reserved provider-import tag removed; ")
+        assert "cao memory repair --apply" in report.warnings["tagged.md"]

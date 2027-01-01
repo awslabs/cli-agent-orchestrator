@@ -174,7 +174,9 @@ class TestImportCommand:
         bundle.mkdir()
         svc = MagicMock()
         svc.import_memories.side_effect = [
-            ClaudeImportReport(target_scope="global", skipped_limit=2),
+            ClaudeImportReport(
+                target_scope="global", skipped_limit=2, warnings={"note.md": "run the repair"}
+            ),
             OkfImportReport(target_scope="global", warnings={"tip.md": "tag removed"}),
         ]
         with patch(FACTORY, return_value=svc):
@@ -185,6 +187,7 @@ class TestImportCommand:
             okf = runner.invoke(import_cmd, [str(bundle), "--scope", "global"])
         assert provider.exit_code == okf.exit_code == 0
         assert "skipped (file count limit exceeded): 2" in provider.output
+        assert "warning 'note.md': run the repair" in provider.output
         assert "warning 'tip.md': tag removed" in okf.output
 
     def test_scope_choices_exclude_private(self, runner, tmp_path):
