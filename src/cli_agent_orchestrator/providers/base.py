@@ -131,8 +131,6 @@ class BaseProvider(ABC):
         _allowed_tools: CAO-vocabulary tool names this agent is allowed to use
     """
 
-    last_dispatch_used_socket: bool = False
-
     @classmethod
     def honors_model(
         cls,
@@ -173,13 +171,11 @@ class BaseProvider(ABC):
     ):
         """Initialize provider with terminal context.
 
-        Args:
-            terminal_id: Unique identifier for this terminal instance
-            session_name: Name of the tmux session
-            window_name: Name of the tmux window
-            allowed_tools: Optional list of CAO tool names the agent is allowed to use
-            skill_prompt: Optional skill catalog text built by the service layer.
-                Providers append this to the system prompt when building their CLI command.
+        :param terminal_id: Unique identifier for this terminal instance.
+        :param session_name: Name of the tmux session.
+        :param window_name: Name of the tmux window.
+        :param allowed_tools: CAO tools the agent may use.
+        :param skill_prompt: Skill catalog to append to the system prompt at launch.
         """
         self.terminal_id = terminal_id
         self.session_name = session_name
@@ -188,6 +184,7 @@ class BaseProvider(ABC):
         self._allowed_tools: Optional[List[str]] = allowed_tools
         self._skill_prompt: Optional[str] = skill_prompt
         self._shell_baseline: Optional[str] = None
+        self.last_dispatch_used_socket: bool = False
         # Native-status (herdr) dispatch tracking. _task_dispatched disambiguates
         # herdr's ambiguous "idle" (pre-first-turn IDLE vs post-turn COMPLETED);
         # the two *_first_detected stamps drive the post-completion buffer-flush
