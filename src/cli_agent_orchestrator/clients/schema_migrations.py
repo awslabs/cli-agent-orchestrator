@@ -1449,7 +1449,10 @@ def _backup(
                 f"{2 * size} bytes; clear space, including old backups in {backup_dir}, and retry"
             )
         if backup_dir.is_symlink():
-            raise SchemaBackupError(f"Backup directory is a symbolic link: {backup_dir}")
+            raise SchemaBackupError(
+                f"Backup directory is a symbolic link: {backup_dir}. "
+                "Replace the link with a real folder, then start again."
+            )
         backup_dir.mkdir(mode=0o700, exist_ok=True)
         os.chmod(backup_dir, 0o700)
         descriptor = os.open(partial, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
@@ -1467,6 +1470,13 @@ def _backup(
             if destination.exists() or destination.is_symlink():
                 raise SchemaBackupError(f"Schema backup already exists at {destination}")
             partial.rename(destination)
+            # Persist the published name and the backup directory if it was just created.
+            for directory in (backup_dir, path.parent):
+                descriptor = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+                try:
+                    os.fsync(descriptor)
+                finally:
+                    os.close(descriptor)
         except BaseException:
             partial.unlink(missing_ok=True)
             raise
@@ -1804,19 +1814,25 @@ def migrate(*, caller: str = "cli") -> None:
             except sqlite3.DatabaseError as error:
                 raise _schema_read_error(error, path) from error
             current, fresh, pending_backup = _classify_safe(connection, path)
-            _discard_staged_backup(path)
             if pending_backup and pending_backup.endswith(".partial"):
                 pending_backup = None
             steps = [step for step in MIGRATIONS if step.version > current]
             if caller != "server" and any(step.version > 1 for step in steps):
                 _check_server()
+            # A started legacy baseline can have committed writes since its snapshot.
+            if (
+                OWNERSHIP in steps
+                and pending_backup
+                and (current == 0 or not _backup_is_readable(pending_backup))
+            ):
+                pending_backup = None
+            backup_path = pending_backup
+            make_backup = not fresh and bool(steps) and backup_path is None
+            if make_backup:
+                _discard_staged_backup(path)
             if OWNERSHIP in steps:
                 _check_ownership_space(connection, path)
-                # A started legacy baseline can have committed writes since its snapshot.
-                if pending_backup and (current == 0 or not _backup_is_readable(pending_backup)):
-                    pending_backup = None
-            backup_path = pending_backup
-            if not fresh and steps and backup_path is None:
+            if make_backup:
                 _lock_phase(lock_descriptor, "backing up")
                 try:
                     backup_path = str(
@@ -1895,6 +1911,7 @@ def migrate(*, caller: str = "cli") -> None:
                         and connection.execute("PRAGMA data_version").fetchone()[0] != data_version
                     ):
                         # A writer slipped in after the snapshot. Copy again with writers excluded.
+                        _discard_staged_backup(path)
                         _check_ownership_space(connection, path)
                         with closing(
                             sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)

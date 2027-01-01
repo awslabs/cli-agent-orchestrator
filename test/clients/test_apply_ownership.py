@@ -78,6 +78,42 @@ def test_process_exit_during_backup_keeps_snapshot_hidden(release_db, monkeypatc
         assert migrations.applied_schema_version(live) == 2
 
 
+def test_restart_skips_an_inaccessible_backup_directory(release_db, monkeypatch):
+    register_test_ownership(monkeypatch)
+    database.init_db(caller="server")
+    backups = release_db.parent / "backups"
+    backups.mkdir()
+    backups.chmod(0)
+    try:
+        database.init_db(caller="server")
+    finally:
+        backups.chmod(0o700)
+
+
+def test_published_backup_is_synced_before_ownership_upgrade(release_db, monkeypatch):
+    database.init_db()
+    register_test_ownership(monkeypatch)
+    backups = release_db.parent / "backups"
+    fsync = os.fsync
+    seed = migrations.seed_local_identity
+    synced = []
+
+    def track_directory(descriptor):
+        if os.path.samestat(os.fstat(descriptor), backups.stat()):
+            (snapshot,) = backups.iterdir()
+            assert snapshot.suffix == ".db"
+            synced.append(snapshot)
+        fsync(descriptor)
+
+    def require_synced_snapshot(connection):
+        assert synced, "The published backup was not synced before the upgrade"
+        seed(connection)
+
+    monkeypatch.setattr(os, "fsync", track_directory)
+    monkeypatch.setattr(migrations, "seed_local_identity", require_synced_snapshot)
+    database.init_db(caller="server")
+
+
 def _exit_after_ddl(path):
     from cli_agent_orchestrator import constants
 

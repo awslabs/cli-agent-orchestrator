@@ -213,6 +213,7 @@ database, including CLI jobs. Start the new server. The first start takes longer
 because CAO backs up an existing database in `db/backups/` and upgrades it to
 version 2. The database path, files and settings stay the same. This release
 supports local use only.
+If `db/backups/` is a symbolic link, replace the link with a real folder, then start again.
 
 Have six times the database size free if the database, backup and SQLite temp
 files share a volume. On separate volumes, have three times the size free on the
