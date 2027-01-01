@@ -514,6 +514,12 @@ class TestWebViewArgv:
             ("mouse", "on"),
             # The client exits when the view is destroyed, whatever tmux.conf says.
             ("detach-on-destroy", "on"),
+            # Locked to its pane (issue #1112): no prefix, and a key table that
+            # binds nothing but the wheel, so a key cannot reach another pane
+            # or run a tmux command from the browser.
+            ("key-table", "caoweb-locked"),
+            ("prefix", "None"),
+            ("prefix2", "None"),
         ],
     )
     def test_view_sets_session_options_before_attaching(self, option, value):
@@ -524,6 +530,25 @@ class TestWebViewArgv:
         at = argv.index(option)
         assert argv[at - 3 : at + 2] == ["set-option", "-t", "caoweb-x", option, value]
         assert at < argv.index("attach-session")
+
+    def test_view_binds_the_wheel_into_its_key_table_before_selecting_it(self):
+        from cli_agent_orchestrator.clients.tmux import WEB_VIEW_KEY_TABLE, web_view_attach_argv
+
+        argv = web_view_attach_argv("cao-s", "cao-s:w", view_name="caoweb-x")
+
+        table_at = argv.index(WEB_VIEW_KEY_TABLE)
+        assert argv[table_at - 2 : table_at + 2] == [
+            "bind-key",
+            "-T",
+            WEB_VIEW_KEY_TABLE,
+            "WheelUpPane",
+        ]
+        # One command argument: tmux parses the braced blocks out of it.
+        command = argv[table_at + 2]
+        assert "send-keys -M" in command and "copy-mode -e" in command
+        assert table_at < argv.index("key-table") < argv.index("attach-session")
+        # Only the wheel: no click, drag, double-click or menu key is bound.
+        assert argv.count(WEB_VIEW_KEY_TABLE) == 2  # the binder's -T and the option's value
 
     def test_web_view_owner_maps_only_views(self):
         from cli_agent_orchestrator.clients.tmux import web_view_owner
