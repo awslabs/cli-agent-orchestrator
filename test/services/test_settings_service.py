@@ -702,7 +702,12 @@ class TestGetServerSettingsCacheSignature:
         assert get_server_settings()["provider_init_timeout"] == 240
 
     def test_recent_rewrite_of_the_same_size_is_read_again(self, settings_file):
-        """Same inode, same size, same mtime: only the two-second rule catches it."""
+        """Same inode, same size, same mtime.
+
+        The read before the rewrite was inside the two-second window, so it stored
+        no signature and the next read loads the file again. (The rewrite also
+        moves ctime, which catches it on hosts with a fine ctime.)
+        """
         from cli_agent_orchestrator.services.settings_service import get_server_settings
 
         settings_file.write_text(json.dumps({"server": {"provider_init_timeout": 90}}))
@@ -736,6 +741,30 @@ class TestGetServerSettingsCacheSignature:
             clock.time_ns = lambda: written_ns + 3_000_000_000
             assert get_server_settings()["provider_init_timeout"] == 90
             assert load.call_count == 2
+            assert get_server_settings()["provider_init_timeout"] == 90
+            assert load.call_count == 2
+
+    def test_a_cached_read_is_not_used_while_the_file_is_recent(self, settings_file):
+        """The window applies to the lookup too, not only to what is stored.
+
+        The file's mtime starts 3 s ahead of the clock (a writer whose clock runs
+        ahead), so the first read is outside the window and cached. Once the clock
+        reaches the mtime the file is recent, and a rewrite in that tick could keep
+        the signature, so the cached read must not be used.
+        """
+        from cli_agent_orchestrator.services.settings_service import get_server_settings
+
+        settings_file.write_text(json.dumps({"server": {"provider_init_timeout": 90}}))
+        written_ns = settings_file.stat().st_mtime_ns
+        clock = SimpleNamespace(time_ns=lambda: written_ns - 3_000_000_000)
+
+        with (
+            patch.object(settings_service, "time", clock),
+            patch.object(settings_service, "_load", wraps=settings_service._load) as load,
+        ):
+            assert get_server_settings()["provider_init_timeout"] == 90
+            assert load.call_count == 1
+            clock.time_ns = lambda: written_ns
             assert get_server_settings()["provider_init_timeout"] == 90
             assert load.call_count == 2
 
