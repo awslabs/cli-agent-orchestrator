@@ -129,7 +129,10 @@ _VERSION_SECTION_HEADING_RE = re.compile(
     re.MULTILINE,
 )
 _LEGACY_ENTRY_TIMESTAMP_RE = re.compile(r"## (\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z)")
-_LEGACY_ENTRY_HEADING_RE = re.compile(r"^## (\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z)$", re.MULTILINE)
+# A note with an archive is read with its own line ends, and they can be mixed.
+_LEGACY_ENTRY_HEADING_RE = re.compile(
+    r"^## (\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z)\r?$", re.MULTILINE
+)
 _COMPILED_MARKER_RE = re.compile(
     r"^<!-- cao-compiled: \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z entries=\d+ -->$"
 )
@@ -161,6 +164,12 @@ def _topic_header_match(preamble: str) -> Optional[re.Match[str]]:
         ),
         None,
     )
+
+
+def _topic_field(text: str, name: str) -> Optional[str]:
+    """A field from CAO's comment lines, never from a title such as ``# Rollout scope: staging``."""
+    match = re.search(rf"^(?!# )[^\n]*?<!-- [^\n]*?{name}: (\S+)", text, re.MULTILINE)
+    return match.group(1) if match else None
 
 
 def _topic_header_tags(preamble: str) -> Optional[str]:
@@ -1714,13 +1723,19 @@ class MemoryService:
                     markers = [
                         match.group(0).strip() for _, match in _version_header_metadata(header)
                     ]
-                    # Titles typed by hand aren't part of an entry, so they stay up here.
+                    # Lines typed by hand stay where they are. Only CAO's own lines are rewritten.
                     lines = _strip_version_preamble(existing_content).splitlines()
-                    titles = [
-                        line for line in lines[: _version_header_end(lines)] if line[:2] == "# "
+                    lines = [
+                        line
+                        for line in lines[: _version_header_end(lines)]
+                        if not line.startswith("<!-- cao-kind: ")
                     ]
-                    title = "\n".join(titles) or f"# {key}"
-                    header = set_kind(f"{title}\n{new_header}\n", kind).rstrip()
+                    ids = [i for i, line in enumerate(lines) if line.startswith("<!-- id: ")]
+                    if ids:
+                        lines[ids[0]] = new_header
+                    else:
+                        lines = [*(lines or [f"# {key}"]), new_header]
+                    header = set_kind("\n".join(lines) + "\n", kind).rstrip()
                     header += "".join("\n" + marker for marker in markers)
                 elif not is_update:
                     state_topic.first = appended.section_at.strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -6477,8 +6492,7 @@ class MemoryService:
                         head = read_topic(wiki_file)[:512]
                     except (OSError, UnicodeError):
                         continue
-                    type_match = re.search(r"type: (\S+)", head)
-                    file_type = type_match.group(1).rstrip(" |") if type_match else ""
+                    file_type = (_topic_field(head, "type") or "").rstrip(" |")
                     if file_type != memory_type:
                         continue
 
@@ -6779,12 +6793,10 @@ class MemoryService:
         )
 
         # Extract scope from comment
-        scope_match = re.search(r"scope: (\S+)", file_content)
-        scope = scope_match.group(1) if scope_match else entry.get("scope", "global")
+        scope = _topic_field(file_content, "scope") or entry.get("scope", "global")
 
         # Extract type from comment
-        type_match = re.search(r"type: (\S+)", file_content)
-        memory_type = type_match.group(1) if type_match else entry.get("memory_type", "project")
+        memory_type = _topic_field(file_content, "type") or entry.get("memory_type", "project")
 
         # Clean up scope/type that may have trailing pipe
         scope = scope.rstrip(" |")

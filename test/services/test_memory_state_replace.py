@@ -524,6 +524,27 @@ def test_get_with_history_says_that_a_damaged_archive_leaves_a_gap(
     assert path.read_bytes() == before
 
 
+@pytest.mark.parametrize("windows", ["first", "last", "both"])
+def test_a_damaged_archive_hides_no_entry_with_other_line_ends(
+    service, monkeypatch, tmp_path, windows
+):
+    store(service, "Archived.", kind="state")
+    store(service, "Visible.")
+    settings_service.set_memory_setting("state.replace", False)
+    path = Path(store(service, "Current.", _background_compile=False).file_path)
+    damage_marker(path, "indent")
+    parts = re.split(r"(\n## \S+)\n", path.read_text())
+    assert len(parts) == 5
+    first, last = ("\r\n" if windows in (end, "both") else "\n" for end in ("first", "last"))
+    path.write_bytes("".join([*parts[:2], first, *parts[2:4], last, parts[4]]).encode())
+
+    read = history(service)
+    assert [entry["content"] for entry in read["history"]] == ["Current.", "Visible."]
+    assert read["history_incomplete"] is True
+    export(service, monkeypatch, tmp_path / "out", "--include-history")
+    assert "Visible." in (tmp_path / "out" / "history" / "status.md").read_text()
+
+
 def export(service, monkeypatch, out, *flags, exit_code=0):
     monkeypatch.setattr(memory_command, "_get_memory_service", lambda: service)
     result = CliRunner().invoke(
@@ -1267,9 +1288,16 @@ def test_first_replacement_archives_each_entry_of_a_windows_file(service):
 @pytest.mark.parametrize("line_end", ["\n", "\r\n"])
 @pytest.mark.parametrize(
     "above, below",
-    [(["# Deploy status"], []), (["# status", "# Second title"], []), (["# status"], ["# Notes"])],
+    [
+        (["# Deploy status"], []),
+        (["# status", "# Second title"], []),
+        (["# status"], ["# Notes"]),
+        (["# status", ""], ["", "# Rollout scope: staging type: none", "", "# More"]),
+        (["# Rollout scope: staging type: none"], []),
+        ([], ["# Only title"]),
+    ],
 )
-def test_first_replacement_keeps_titles_typed_by_hand(service, above, below, line_end):
+def test_first_replacement_moves_no_title_typed_by_hand(service, above, below, line_end):
     settings_service.set_memory_setting("state.replace", False)
     first = store(service, "First.", kind="state", _background_compile=False)
     path = Path(first.file_path)
@@ -1279,16 +1307,30 @@ def test_first_replacement_keeps_titles_typed_by_hand(service, above, below, lin
     assert title == "# status"
     path.write_bytes(line_end.join([*above, *header, *below, "", *entry, ""]).encode())
 
+    def current():
+        # CAO's own marker lines go below everything that a person typed.
+        lines = path.read_text().split("\n## ", 1)[0].splitlines()
+        return [
+            line for line in lines if not re.match("<!-- (memory-version|cao-state-hist)", line)
+        ]
+
+    def read():
+        [memory] = asyncio.run(service.recall(scope="global"))
+        return memory.scope, memory.memory_type, memory.kind, memory.content
+
+    before = first.scope, first.memory_type, "state"
+    assert read() == (*before, "First.")
+    [found] = asyncio.run(service.recall(scope="global", memory_type=before[1]))
+    assert found.key == "status"
     settings_service.set_memory_setting("state.replace", True)
     update = store(service, "Current.")
-    titles = [line for line in path.read_text().splitlines() if line.startswith("# ")]
-    assert titles == above + below
+    assert current() == [*above, *header, *below]
+    assert read() == (*before, "Current.")
     assert [entry["content"] for entry in history(service)["history"]] == ["Current.", "First."]
-    store(service, "Next.")
-    asyncio.run(service.restore("status", scope="global", version=version_from(update)))
-    text = path.read_text()
-    assert [line for line in text.splitlines() if line.startswith("# ")] == above + below
-    assert text.count("<!-- id: ") == text.count("<!-- cao-kind: state -->") == 1
+    undo = asyncio.run(service.restore("status", scope="global", version=version_from(update)))
+    assert undo["restored"] == "previous_version"
+    assert current() == [*above, *header, *below]
+    assert read() == (*before, "First.")
 
 
 @pytest.mark.parametrize("form", ["version", "compiled"])
