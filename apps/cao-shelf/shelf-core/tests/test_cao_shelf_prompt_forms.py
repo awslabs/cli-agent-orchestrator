@@ -70,6 +70,20 @@ TWO_QUESTIONS_2330 = (
 ).read_text("utf-8")
 
 
+def _recorded(name: str) -> str:
+    return (sup.ROOT.parents[2] / "test" / "providers" / "fixtures" / name).read_text("utf-8")
+
+
+# Copilot 5097499056: the bottoms of 2.1.330 dialogs that have no footer as their last row
+REVIEW_2330 = _recorded("claude_code_896_herdr_review_page.txt")  # the review page: no footer
+REVIEW_NAMED = _recorded("claude_code_896_herdr_review_page_named_session.txt")
+# answers so long the tab row is above the rows read, under a session-name rule
+REVIEW_WRAPPED_NAMED = _recorded("claude_code_896_herdr_review_page_wrapped_named_session.txt")
+# a two-question page with a preview, its footer above the session-name rule
+PREVIEW_NAMED_1 = _recorded("claude_code_896_herdr_named_session_two_question_preview_page1.txt")
+PREVIEW_NAMED_2 = _recorded("claude_code_896_herdr_named_session_two_question_preview_page2.txt")
+
+
 def _read(screen: str, provider: str = "claude_code") -> Dict[str, Any]:
     return prompts.read_screen(prompts.clean_screen(screen), provider)
 
@@ -168,8 +182,23 @@ def test_no_recorded_menu_question_is_its_footer() -> None:
         (TWO_QUESTIONS_AFTER_1, "multi_question", None),
         # 2.1.330's two-question page: "Tab/Arrow keys to navigate" and a "✔ Submit" tab
         (TWO_QUESTIONS_2330, "multi_question", "Pick a color:"),
+        (REVIEW_2330, "multi_question", None),
+        (REVIEW_NAMED, "multi_question", None),
+        (REVIEW_WRAPPED_NAMED, "multi_question", None),
+        (PREVIEW_NAMED_1, "multi_question", "Which layout is better?"),
+        (PREVIEW_NAMED_2, "multi_question", "Which theme is better?"),
     ],
-    ids=["2358-multiselect", "2358-two-questions", "2358-review", "2330-two-questions"],
+    ids=[
+        "2358-multiselect",
+        "2358-two-questions",
+        "2358-review",
+        "2330-two-questions",
+        "2330-review-no-footer",
+        "2330-review-named-session",
+        "2330-review-wrapped-named-session",
+        "2330-preview-named-session-1",
+        "2330-preview-named-session-2",
+    ],
 )
 def test_recorded_forms_get_no_buttons_and_must_be_answered_in_the_terminal(
     screen: str, form: str, question: str
@@ -177,6 +206,36 @@ def test_recorded_forms_get_no_buttons_and_must_be_answered_in_the_terminal(
     got = _read(screen)
     assert got == {"suggested": [], "question": question, "answer_in_terminal": form}
     assert prompts.suggest_from_screen(prompts.clean_screen(screen), "claude_code") == []
+
+
+def test_a_footer_wrapped_after_its_last_dot_is_read_as_one() -> None:
+    """Copilot 5097499056: a narrow pane wraps the multi-select footer after its last "·"."""
+    got = _rows(
+        "  Pick toppings",
+        "  \u276f 1. [ ] Cheese",
+        "    2. [ ] Ham",
+        "  Enter to select \u00b7 \u2191/\u2193 to navigate \u00b7 Space to toggle \u00b7",
+        "  Esc to cancel",
+    )
+    assert got["answer_in_terminal"] == "multi_select"
+    wrapped_named = _rows(
+        "  Pick a colour",
+        "  \u276f 1. Red",
+        "    2. Blue",
+        "  Enter to select \u00b7 \u2191/\u2193 to navigate \u00b7 Tab to switch questions \u00b7",
+        "  Esc to cancel",
+        "\u2500" * 40 + " my-session \u2500",
+    )
+    assert wrapped_named["answer_in_terminal"] == "multi_question"
+
+
+def test_a_plain_menu_is_not_a_review_page() -> None:
+    """Only "Submit answers" over "Cancel" at the bottom is the footerless review page."""
+    assert (
+        _rows("  Ship it?", "  \u276f 1. Submit answers", "    2. Later")["answer_in_terminal"]
+        is None
+    )
+    assert _rows("  Ship it?", "  \u276f 1. Yes", "    2. Cancel")["answer_in_terminal"] is None
 
 
 def test_the_screen_after_a_multiselect_answer_is_no_prompt() -> None:
@@ -311,8 +370,19 @@ def test_prompt_reply_of_a_form_says_answer_in_the_terminal(
         (TWO_QUESTIONS, "multi_question"),
         (TWO_QUESTIONS_AFTER_1, "multi_question"),
         (TWO_QUESTIONS_2330, "multi_question"),
+        (REVIEW_2330, "multi_question"),
+        (REVIEW_WRAPPED_NAMED, "multi_question"),
+        (PREVIEW_NAMED_1, "multi_question"),
     ],
-    ids=["2358-multiselect", "2358-two-questions", "2358-review", "2330-two-questions"],
+    ids=[
+        "2358-multiselect",
+        "2358-two-questions",
+        "2358-review",
+        "2330-two-questions",
+        "2330-review-no-footer",
+        "2330-review-wrapped-named-session",
+        "2330-preview-named-session",
+    ],
 )
 def test_answer_refuses_to_type_into_a_form(tmp_path: Path, screen: str, form: str) -> None:
     rig = _rig(tmp_path, screen)

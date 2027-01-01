@@ -94,9 +94,7 @@ def read_screen(tail: List[str], provider: str) -> Dict[str, Any]:
     form never gets buttons either."""
     if provider != "claude_code":
         return {"suggested": suggest(tail, provider), "question": None, "answer_in_terminal": None}
-    rows = list(tail)
-    while rows and not rows[-1].strip():
-        rows.pop()
+    rows = _dialog_bottom(list(tail))
     form = _claude_code_form(rows)
     if form is not None:
         top = _form_top(rows)
@@ -135,6 +133,54 @@ _REVIEW_FIRST = "Submit answers"
 _QUESTION_LINES = 4
 
 
+# The rule a named session draws as the last row under a dialog, "──────── my-session ─"
+# (claude_code_896_herdr_named_session_*.txt); CAO's _SESSION_NAME_RULE_PATTERN.
+_SESSION_RULE_RE = re.compile(r"^[ \t]*\u2500{8,}[ \t]+\S(?:.*\S)?[ \t]+\u2500+[ \t]*$")
+# The tab row over every page of a 2.1.330 multi-question form, "←  ☒ Color  ☒ Size  ✔ Submit  →"
+_ARROW_TAB_RE = re.compile(r"^\s*\u2190.*\u2192\s*$")
+# The review page's choices are in the last rows: "1. Submit answers", "2. Cancel"
+_REVIEW_BOTTOM_ROWS = 3
+
+
+def _dialog_bottom(rows: List[str]) -> List[str]:
+    """``rows`` as a dialog ends them (Copilot 5097499056): without trailing blank rows, without
+    a named session's trailing rule and the blank rows above it, and with a footer a narrow pane
+    wrapped after its last ``·`` (its last row has none, the row above does) joined into one."""
+
+    def strip() -> None:
+        while rows and not rows[-1].strip():
+            rows.pop()
+
+    strip()
+    if rows and _SESSION_RULE_RE.match(rows[-1]):
+        rows.pop()
+        strip()
+    if (
+        len(rows) >= 2
+        and "\u00b7" not in rows[-1]
+        and "\u00b7" in rows[-2]
+        and _footer_parts(f"{rows[-2].rstrip()} {rows[-1].strip()}") is not None
+    ):
+        rows[-2:] = [f"{rows[-2].rstrip()} {rows[-1].strip()}"]
+    return rows
+
+
+def _footerless_review(rows: List[str]) -> bool:
+    """A multi-question form's review page, which has no footer (2.1.330,
+    claude_code_896_herdr_review_page*.txt): its cursor option "Submit answers" in the last rows,
+    under the form's ``←…→`` tab row, or right over "2. Cancel" as the last row. The page prints
+    every answer in full, so a long one pushes the tab row out of the rows read
+    (claude_code_896_herdr_review_page_wrapped_named_session.txt); a menu of just those two
+    options is then taken as the form too, the safe side: a form missed is one typed into."""
+    top = _form_top(rows)
+    if top is None or len(rows) - top > _REVIEW_BOTTOM_ROWS or not _is_review(rows, top):
+        return False
+    if any(_ARROW_TAB_RE.match(r) or _TAB_HEADER_RE.match(r) for r in rows[:top]):
+        return True
+    last = _OPTION_RE.match(rows[-1])
+    return len(rows) - top == 2 and last is not None and last.group(2).strip() == "Cancel"
+
+
 def _footer_parts(line: str) -> Optional[List[str]]:
     """The lower-cased parts of a Claude Code dialog footer, or ``None`` for any other line."""
     parts = [p.strip().lower() for p in line.split("\u00b7")]
@@ -164,7 +210,7 @@ def _claude_code_form(rows: List[str]) -> Optional[str]:
         return None
     parts = _footer_parts(rows[-1])
     if parts is None:
-        return None
+        return "multi_question" if _footerless_review(rows) else None
     header, options = _dialog_rows(rows)
     if _MULTI_QUESTION_PARTS.intersection(parts) or any(_TAB_HEADER_RE.match(r) for r in header):
         return "multi_question"

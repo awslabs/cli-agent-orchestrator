@@ -449,7 +449,12 @@ by exactly these (`tests/cao_shelf_support.py`, `validate_hermes`). Tests:
   part, or `[ ]` / `[✔]` checkbox option rows) and `multi_question` for a form of several
   questions (a `←/→ to switch`, `Tab to switch questions` or `Tab/Arrow keys to navigate` footer
   part, or a tab header with a `Submit` tab), its review screen (`1. Submit answers` /
-  `2. Cancel`) too. Only the dialog's own rows count: a checkbox row in its option block (from
+  `2. Cancel`) too. The last line is read as a dialog ends it: a named session's trailing
+  `──── name ─` rule is left out, and a footer a narrow pane wrapped after its last `·` is joined
+  into one line. The 2.1.330 review page has no footer: its `❯ 1. Submit answers` cursor in the
+  last three rows under the form's `←…→` tab row, or right over `2. Cancel` as the last row (a
+  long answer pushes the tab row out of the rows read), is `multi_question` too. Only the
+  dialog's own rows count: a checkbox row in its option block (from
   the top option of the `❯` cursor's block down to the footer), a tab header between its top
   `─` rule and its options (every row above the options when no rule is in the 20 rows read), so
   agent text above the dialog such as `1. [ ] write tests` leaves a single-choice menu its
