@@ -1,4 +1,4 @@
-"""Exercise the staged journal, task and backlog ownership migration."""
+"""Exercise the journal, task and backlog ownership migration."""
 
 import json
 import sqlite3
@@ -391,7 +391,7 @@ def test_missing_optional_components_are_created_in_the_upgraded_shape(release_d
 
 
 @pytest.mark.asyncio
-async def test_server_starts_and_reads_before_and_after_upgrade(legacy, release_db, monkeypatch):
+async def test_server_reads_match_on_version_one_and_version_two(legacy, release_db, monkeypatch):
     from httpx import ASGITransport, AsyncClient
 
     with closing(sqlite3.connect(release_db)) as connection, connection:
@@ -445,10 +445,10 @@ async def test_server_starts_and_reads_before_and_after_upgrade(legacy, release_
     with (
         _patched_lifespan(MagicMock(), []),
         patch.object(api, "init_db", database.init_db),
-        patch.object(migrations, "backfill_journal_task_backlog_ownership") as dormant,
+        patch.object(migrations, "backfill_journal_task_backlog_ownership") as backfill,
     ):
         before = await read()
-    dormant.assert_not_called()
+    backfill.assert_not_called()
     assert migrations.HEAD == 1
 
     register_test_ownership(monkeypatch)

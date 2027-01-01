@@ -1,4 +1,4 @@
-"""The inactive owner-column migration preserves the legacy rows and their keys."""
+"""The owner-column migration preserves legacy rows and their keys."""
 
 import json
 import sqlite3
@@ -411,7 +411,7 @@ def test_validation_refuses_damage_to_rows_and_ownership(migration_db, mutation,
 
 
 @pytest.mark.asyncio
-async def test_start_leaves_owner_columns_unregistered(release_db):
+async def test_version_one_start_skips_owner_columns(release_db):
     with (
         patch.object(schema_migrations, "add_owner_columns") as add_columns,
         _patched_lifespan(MagicMock(), []),
