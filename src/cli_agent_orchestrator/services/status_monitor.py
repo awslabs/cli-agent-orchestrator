@@ -137,6 +137,25 @@ _STICKY_READY_STATUSES = frozenset(
     }
 )
 
+# DEC private mode 2026 (synchronized output): a TUI wraps each redraw in
+# ``ESC[?2026h`` ... ``ESC[?2026l``. A buffer whose last ``l`` comes after its
+# last ``h`` ends between redraws; one whose last ``h`` is later ends inside one.
+_SYNC_OUTPUT_BEGIN = "\x1b[?2026h"
+_SYNC_OUTPUT_END = "\x1b[?2026l"
+
+
+def _ends_on_complete_frame(buffer: str) -> bool:
+    """True when the buffer ends on a complete synchronized-output frame.
+
+    A per-chunk read is only trustworthy when the chunk did not cut a redraw in
+    half. A buffer with no mode-2026 markers, or one that ends inside an open
+    block, is not known to be settled: those reads wait for the quiescence
+    re-detect.
+    """
+    end = buffer.rfind(_SYNC_OUTPUT_END)
+    return end != -1 and end > buffer.rfind(_SYNC_OUTPUT_BEGIN)
+
+
 # Stale-PROCESSING self-heal (#558). get_status()'s cheap re-check re-derives from the SAME
 # rolling buffer the FIFO pipeline feeds — and the moment a process goes genuinely idle it also
 # stops emitting output, so that buffer stops changing. If its final content never happened to
@@ -532,12 +551,14 @@ class StatusMonitor:
             terminal_id, 0
         )
 
-    def _apply_screen_detection(self, terminal_id: str, provider) -> None:
+    def _apply_screen_detection(self, terminal_id: str, provider, settled: bool = False) -> None:
         """Detect from the pyte screen and apply, unless the screen is still the old one."""
         with self._lock:
             if self._screen_unchanged_since_dispatch_locked(terminal_id):
                 return
-        self._apply_detection(terminal_id, self._detect_screen(terminal_id, provider))
+        self._apply_detection(
+            terminal_id, self._detect_screen(terminal_id, provider), settled=settled
+        )
 
     def _replay_pinned_to_locked(self, terminal_id: str) -> Optional[int]:
         """The pinned generation while the replay pin holds, else None. Caller holds the lock."""
@@ -663,9 +684,15 @@ class StatusMonitor:
         expected_status: Optional[TerminalStatus] = None,
         check_status: bool = False,
         dispatch_latch: bool = False,
+        settled: bool = False,
     ) -> bool:
         """Apply the sticky-latch rules to a freshly detected status and publish
         on change. Shared by the raw and pyte detection paths.
+
+        ``settled`` marks a verdict read from a screen that is not mid-redraw: a
+        quiescence re-detect, or a per-chunk read whose buffer ends on a complete
+        synchronized-output frame. Only a settled read may release
+        WAITING_USER_ANSWER on PROCESSING (see ``_apply_detection_locked``).
 
         ``dispatch_latch`` marks the PROCESSING applied here as the guess of
         ``notify_input_sent(assume_processing=True)``, in the same critical section.
@@ -705,7 +732,7 @@ class StatusMonitor:
                 )
             if detected == TerminalStatus.WAITING_USER_ANSWER:
                 self._waiting_generation[terminal_id] = self._capture_generation.get(terminal_id, 0)
-            changed = self._apply_detection_locked(terminal_id, detected)
+            changed = self._apply_detection_locked(terminal_id, detected, settled=settled)
             if dispatch_latch:
                 # Marked in the critical section that applies the guess. A verdict can still land
                 # after notify_input_sent arms the revert and before this apply. If it consumes the
@@ -736,7 +763,9 @@ class StatusMonitor:
             _wait_for_status_write_off_loop(status_write)
         return True
 
-    def _apply_detection_locked(self, terminal_id: str, detected: TerminalStatus) -> bool:
+    def _apply_detection_locked(
+        self, terminal_id: str, detected: TerminalStatus, settled: bool = False
+    ) -> bool:
         """Sticky-latch core of _apply_detection. Caller MUST hold self._lock.
 
         Split out so callers that need to validate a precondition and apply in
@@ -780,7 +809,35 @@ class StatusMonitor:
             # Only explicit current-generation provider evidence may revoke the
             # ready latch; generic spinners/redraws retain the existing rules.
             armed = armed or self._has_pending_native_swarm(terminal_id)
-        if not armed:
+        # A permission prompt is often answered in the pane itself (an attached
+        # user, or another tool driving the terminal) rather than through
+        # send_input/send_special_key, so nothing arms the revert. The agent
+        # then resumes and the provider detects PROCESSING, but the latch would
+        # hold WAITING_USER_ANSWER for the rest of the turn. A provider that
+        # opts in (waiting_release_on_processing) lets that one transition
+        # through unarmed: its detector keeps reading an open dialog as waiting
+        # after eviction, so its PROCESSING means the prompt was answered.
+        # Others keep the hold, because an evicted dialog can read PROCESSING
+        # there. UNKNOWN stays suppressed above, and IDLE/COMPLETED still need
+        # a real cycle.
+        #
+        # The WAITING must also have been read from the pane this turn: the
+        # cached value alone cannot say whether a dialog was seen or assumed
+        # (#814), so the release goes through _waiting_observed_this_turn_locked.
+        #
+        # And the read must be settled. A chunk that ends mid-redraw can leave no
+        # complete dialog in the detector's window, so an open dialog reads
+        # PROCESSING for a moment; releasing on it flaps waiting -> processing ->
+        # waiting. Quiescence re-detects and reads that end on a complete frame
+        # pass ``settled``; other per-chunk reads keep the hold.
+        resumed_after_prompt = (
+            settled
+            and last == TerminalStatus.WAITING_USER_ANSWER
+            and detected == TerminalStatus.PROCESSING
+            and self._waiting_observed_this_turn_locked(terminal_id)
+            and self._releases_waiting_on_processing(terminal_id)
+        )
+        if not armed and not resumed_after_prompt:
             if last in _STICKY_READY_STATUSES and detected in (
                 TerminalStatus.PROCESSING,
                 TerminalStatus.UNKNOWN,
@@ -843,6 +900,15 @@ class StatusMonitor:
     def _has_pending_native_swarm(terminal_id: str) -> bool:
         provider = provider_manager.get_provider(terminal_id)
         return getattr(provider, "has_pending_native_swarm", False) is True
+
+    @staticmethod
+    def _releases_waiting_on_processing(terminal_id: str) -> bool:
+        """True when the terminal's provider opts into the unarmed waiting release."""
+        try:
+            provider = provider_manager.get_provider(terminal_id)
+        except Exception:
+            return False
+        return getattr(provider, "waiting_release_on_processing", False) is True
 
     # ----- pyte rendered-screen detection (edge-debounced) -------------------
 
@@ -1262,6 +1328,24 @@ class StatusMonitor:
             return False
         return observed_at > self._dispatch_generation.get(terminal_id, 0)
 
+    def _waiting_observed_this_turn_locked(self, terminal_id: str) -> bool:
+        """True when the cached WAITING_USER_ANSWER was read from this turn's output.
+
+        Caller MUST hold ``self._lock``. Same provenance rule as
+        ``_processing_observed_this_turn_locked``, for the waiting stamp: a
+        WAITING that nothing stamped (published without evidence) or whose stamp
+        is not newer than the turn's dispatch generation is not an observed
+        dialog, so it must not be released by a later PROCESSING. With no
+        dispatch recorded for the terminal, any stamp counts.
+        """
+        if self._last_status.get(terminal_id) != TerminalStatus.WAITING_USER_ANSWER:
+            return False
+        observed_at = self._waiting_generation.get(terminal_id)
+        if observed_at is None:
+            return False
+        dispatched = self._dispatch_generation.get(terminal_id)
+        return dispatched is None or observed_at > dispatched
+
     def _on_screen_quiescent(self, terminal_id: str, provider) -> None:
         """Quiescence timer fired: output stopped, so the screen has settled.
 
@@ -1277,11 +1361,11 @@ class StatusMonitor:
                 if self._screen_unchanged_since_dispatch_locked(terminal_id):
                     return
             detected = await asyncio.to_thread(self._detect_screen, terminal_id, provider)
-            self._apply_detection(terminal_id, detected)
+            self._apply_detection(terminal_id, detected, settled=True)
 
         loop = self._loop or self._running_loop()
         if loop is None:
-            self._apply_screen_detection(terminal_id, provider)
+            self._apply_screen_detection(terminal_id, provider, settled=True)
         else:
             self._spawn_tracked(loop, _detect_and_apply())
 
@@ -1312,6 +1396,7 @@ class StatusMonitor:
                 terminal_id,
                 self._detect_status(terminal_id, buffer),
                 capture_generation=capture_generation,
+                settled=_ends_on_complete_frame(buffer),
             )
             return
 
@@ -1339,7 +1424,12 @@ class StatusMonitor:
             or latched_unobserved
         ):
             detected = self._detect_status(terminal_id, buffer)
-            self._apply_detection(terminal_id, detected, capture_generation=capture_generation)
+            self._apply_detection(
+                terminal_id,
+                detected,
+                capture_generation=capture_generation,
+                settled=_ends_on_complete_frame(buffer),
+            )
 
         self._arm_quiesce_timer(loop, terminal_id, self._on_raw_quiescent)
 
@@ -1399,6 +1489,7 @@ class StatusMonitor:
                 capture_generation=capture_generation,
                 expected_status=status,
                 check_status=True,
+                settled=True,
             )
 
         async def _detect_and_apply() -> None:
