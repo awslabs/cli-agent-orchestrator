@@ -2,15 +2,19 @@
 
 import asyncio
 import sqlite3
-from contextlib import closing
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing, suppress
 from datetime import datetime, timezone
-from test.clients.store_sql import check_sql_errors
+from test.clients.store_sql import SQL_MONITORING_AVAILABLE, check_sql_errors
 from test.clients.test_schema_upgrade_from_releases import release_db  # noqa: F401
 from test.clients.test_writers_both_shapes import shape  # noqa: F401
 from test.services.test_backlog import enqueue
 from test.test_data_store_list import _read_list
+from threading import Event
+from unittest.mock import Mock
 
 import pytest
+from sqlalchemy.exc import OperationalError
 
 from cli_agent_orchestrator.clients import database
 from cli_agent_orchestrator.decisions.store import DecisionStore
@@ -202,6 +206,8 @@ def _write_backlog(path, tmp_path):
 def test_product_writers_cover_all_owned_tables(shape, tmp_path, monkeypatch):
     path, _ = shape
     monkeypatch.setattr(approval_store, "DATABASE_FILE", path)
+    # Membership governs access, has no resource owner and is only seeded by the test upgrade.
+    # The shape fixture requires it to be absent after ordinary startup.
     expected = {row.store for row in _read_list("Tables") if row.organisation == "yes"} - {
         "membership"
     }
@@ -230,6 +236,7 @@ def test_product_writers_cover_all_owned_tables(shape, tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("shape", [2], indirect=True)
 @pytest.mark.parametrize("table", ["cao_events", "launch_status_events", "project_aliases"])
+@pytest.mark.skipif(not SQL_MONITORING_AVAILABLE, reason="SQL monitoring requires Python 3.12")
 def test_hidden_sql_fails_the_check_and_warnings_are_bounded(shape, table, caplog, monkeypatch):
     path, _ = shape
     monkeypatch.setattr(database, "_write_warning_kinds", {})
@@ -256,6 +263,7 @@ def test_hidden_sql_fails_the_check_and_warnings_are_bounded(shape, table, caplo
                 write()
         assert len(caplog.messages) == 1
         assert caplog.records[0].levelname == "WARNING"
+        assert "SQLITE_CONSTRAINT_TRIGGER" in caplog.messages[0]
         assert "planted private value" not in caplog.messages[0]
         with closing_transaction(sqlite3.connect(path)) as connection:
             connection.execute("DROP TRIGGER planted")
@@ -270,3 +278,46 @@ def test_hidden_sql_fails_the_check_and_warnings_are_bounded(shape, table, caplo
             else:
                 write()
         assert len(caplog.messages) == 2
+
+
+@pytest.mark.skipif(not SQL_MONITORING_AVAILABLE, reason="SQL monitoring requires Python 3.12")
+def test_sql_check_ignores_a_worker_left_by_an_earlier_scope():
+    release = Event()
+
+    def fail_late():
+        assert release.wait(timeout=5)
+        with suppress(sqlite3.OperationalError), closing(sqlite3.connect(":memory:")) as connection:
+            connection.execute("INSERT INTO absent VALUES (1)")
+
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        with check_sql_errors():
+            late = executor.submit(fail_late)
+        with check_sql_errors():
+            release.set()
+            late.result(timeout=5)
+
+
+@pytest.mark.parametrize("wrapped", [False, True], ids=["sqlite", "sqlalchemy"])
+def test_warning_distinguishes_sqlite_error_names_and_keeps_debug_details(
+    caplog, monkeypatch, wrapped
+):
+    failures = []
+    for name in ("SQLITE_BUSY", "SQLITE_FULL"):
+        original = sqlite3.OperationalError("private reason")
+        original.sqlite_errorname = name
+        failure = OperationalError("private statement", (), original) if wrapped else original
+        failures.extend([failure, failure])
+
+    monkeypatch.setattr(database, "_write_warning_kinds", {})
+    monkeypatch.setattr(database, "SessionLocal", Mock(side_effect=failures))
+    with caplog.at_level("DEBUG", logger=database.__name__):
+        for _ in failures:
+            database.record_launch_status_event(TERMINAL, "PROCESSING")
+
+    assert [record.message for record in caplog.records if record.levelname == "WARNING"] == [
+        "Launch status event write failed (OperationalError SQLITE_BUSY)",
+        "Launch status event write failed (OperationalError SQLITE_FULL)",
+    ]
+    debug = [record.message for record in caplog.records if record.levelname == "DEBUG"]
+    assert len(debug) == 4
+    assert all(TERMINAL in message and "private reason" in message for message in debug)

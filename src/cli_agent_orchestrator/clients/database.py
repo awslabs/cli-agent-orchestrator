@@ -43,6 +43,7 @@ from sqlalchemy import (
     or_,
     text,
 )
+from sqlalchemy.exc import StatementError
 from sqlalchemy.orm import Session, aliased, declarative_base, sessionmaker
 from sqlalchemy.sql.expression import cast as sql_cast
 from sqlalchemy.types import TypeDecorator
@@ -1097,6 +1098,10 @@ def _warn_write_failure(operation: str, error: Exception | None = None) -> None:
             _write_warning_kinds.pop(operation, None)
             return
         kind = type(error).__name__
+        cause = error.orig if isinstance(error, StatementError) else error
+        name = getattr(cause, "sqlite_errorname", None)
+        if name:
+            kind = f"{kind} {name}"
         kinds = _write_warning_kinds.setdefault(operation, set())
         if kind in kinds:
             return
@@ -1125,6 +1130,7 @@ def record_launch_status_event(
             )
             db.commit()
     except Exception as error:
+        logger.debug("Launch status event record failed for %s: %s", terminal_id, error)
         _warn_write_failure("Launch status event", error)
     else:
         _warn_write_failure("Launch status event")
@@ -5537,6 +5543,7 @@ def record_project_alias(project_id: str, alias: str, kind: str) -> None:
             else:
                 return
     except Exception as error:
+        logger.debug("record_project_alias failed (non-fatal): %s", error)
         _warn_write_failure("Project alias", error)
     else:
         _warn_write_failure("Project alias")

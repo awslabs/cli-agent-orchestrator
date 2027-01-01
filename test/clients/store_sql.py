@@ -2,15 +2,22 @@
 
 import sqlite3
 import sys
+import threading
 from contextlib import contextmanager
 
 from sqlalchemy.exc import StatementError
+
+_MONITORING = getattr(sys, "monitoring", None)
+SQL_MONITORING_AVAILABLE = _MONITORING is not None
 
 
 class SqlErrors(dict):
     @contextmanager
     def expect(self, error_type, message):
         """A single deliberate database failure with this type and exact message."""
+        if not SQL_MONITORING_AVAILABLE:
+            yield
+            return
         previous = set(self)
         yield
         new = self.keys() - previous
@@ -22,14 +29,22 @@ class SqlErrors(dict):
 
 @contextmanager
 def check_sql_errors():
-    monitoring = sys.monitoring
-    tool = 3
+    """Check one scope at a time. Existing background threads can belong to prior tests."""
     errors = SqlErrors()
+    monitoring = _MONITORING
+    if monitoring is None:
+        yield errors
+        return
+    tool = 3
+    existing_workers = set(threading.enumerate()) - {threading.current_thread()}
 
     def record(code, _offset, error):
         if isinstance(error, StatementError) and isinstance(error.orig, sqlite3.Error):
             error = error.orig
-        if isinstance(error, (sqlite3.Error, StatementError)):
+        if (
+            isinstance(error, (sqlite3.Error, StatementError))
+            and threading.current_thread() not in existing_workers
+        ):
             errors.setdefault(id(error), (error, code.co_name))
 
     monitoring.use_tool_id(tool, "store SQL errors")

@@ -74,6 +74,13 @@ def shape(request, release_db, monkeypatch):
     backlog.migrate_attempts(release_db)
     backlog.migrate_wakes(release_db)
     if request.param == 2:
+        with closing(sqlite3.connect(release_db)) as connection:
+            assert (
+                connection.execute(
+                    "SELECT 1 FROM main.sqlite_master WHERE type='table' AND name='membership'"
+                ).fetchone()
+                is None
+            ), "Cover membership writes once startup creates the table."
         step = migrations.Migration(2, "test_owned_defaults", _owned_defaults, True, False)
         monkeypatch.setattr(migrations, "MIGRATIONS", (*migrations.MIGRATIONS, step))
         monkeypatch.setattr(migrations, "HEAD", 2)
