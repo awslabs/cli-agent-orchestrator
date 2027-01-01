@@ -168,7 +168,7 @@ def _topic_header_match(preamble: str) -> Optional[re.Match[str]]:
 
 def _topic_field(text: str, name: str) -> Optional[str]:
     """A field from CAO's comment lines, never from a title such as ``# Rollout scope: staging``."""
-    match = re.search(rf"^(?!# )[^\n]*?<!-- [^\n]*?{name}: (\S+)", text, re.MULTILINE)
+    match = re.search(rf"^<!-- [^\n]*?{name}: (\S+)", text, re.MULTILINE)
     return match.group(1) if match else None
 
 

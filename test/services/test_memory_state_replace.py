@@ -1333,6 +1333,15 @@ def test_first_replacement_moves_no_title_typed_by_hand(service, above, below, l
     assert read() == (*before, "First.")
 
 
+def test_an_indented_title_with_a_comment_is_not_read_as_scope_or_type(service):
+    first = store(service, "First.", kind="state")
+    path = Path(first.file_path)
+    path.write_text(" # Rollout <!-- scope: staging type: none -->\n" + path.read_text())
+    for filters in ({}, {"memory_type": first.memory_type}):
+        [memory] = asyncio.run(service.recall(scope="global", **filters))
+        assert (memory.scope, memory.memory_type) == (first.scope, first.memory_type)
+
+
 @pytest.mark.parametrize("form", ["version", "compiled"])
 def test_first_replacement_of_a_windows_file_archives_no_header(service, form):
     settings_service.set_memory_setting("state.replace", False)
