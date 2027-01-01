@@ -142,6 +142,58 @@ lands (`_redetect`). Everyone else keeps the raw re-check. A provider whose `get
 not read the buffer sets `status_recheck_on_empty_buffer` (Vibe today), so the re-check also runs
 while the buffer is empty, as it is right after `dispatch_input` clears it.
 
+Three terms for the rules below. The *output generation* is a counter that goes up with new output. The
+*stamp* of a status is the output generation at which the terminal earned it: a caller takes a status as
+the answer to its message only if the stamp is above the generation at the send (`status_observation`).
+The *PROCESSING arm* (`_allow_processing_revert`) is set by each input and lets the next PROCESSING
+replace a ready status, which is otherwise sticky.
+
+A message sent while a turn runs can meet that turn's end: the agent wrote it before the paste
+arrived, and the monitor reads it after `notify_input_sent`. Taken as the message's result, it would
+use up the PROCESSING arm and read COMPLETED for the whole next turn. So after `dispatch_input` sends
+to a terminal seen PROCESSING, the first IDLE or COMPLETED is held for `TURN_END_SETTLE_S` (2 s, from
+the later of that end and the message's Enter) and the status stays PROCESSING. If PROCESSING is
+detected after the Enter, the held end was the old turn's: it is discarded, and the new turn's own end
+is not held. When the old end and the new start arrive in one burst, no detection sees that
+PROCESSING, so the new turn's end can also wait up to 2 s, on any provider. If no new turn shows in
+the window, CAO treats the message as queued into the running turn: the terminal is read again and its
+status applied. It can also be a swallowed Enter, or an agent slower than 2 s, whose turn then reads as
+finished too early. ERROR and WAITING_USER_ANSWER are never held and end the hold. Sends and key
+presses to a ready terminal behave as without this rule.
+
+IDLE or COMPLETED is applied in two ways only:
+
+- **From a read that shows it**, with the output generation of that read.
+- **From the held end, while no new turn was seen.** This happens when the read after the window shows no
+  status, fails, or is outdated by newer output, for 1 s of retries.
+
+The status is the latest reading, but the stamp comes from the first one, as long as no PROCESSING was
+read in between. A repaint of the old end after another message is therefore no answer
+to that message. A new turn whose work and end arrive in one burst keeps the first stamp too.
+
+Once the new turn was seen, neither elapsed time nor a screen without a status ends it. Any frame that
+reads busy inside the window looks like a new turn, so if nothing follows it, the terminal stays
+PROCESSING. When something polls, the existing pane capture for a stale PROCESSING
+(`_fresh_capture_pane_status`) corrects it for each provider that sets `supports_screen_detection`,
+`supports_direct_status_probe` or `supports_stale_processing_capture`. OMP is an exception while its
+last OSC 7501 report is `working`: that report outranks the screen, and a capture does not contain it
+(`test_a_pane_capture_corrects_a_stray_busy_frame_unless_omp_reported_working`). Every other provider
+waits for the next output that reads ready.
+
+What else can happen during the hold:
+
+- **Another message or key press during the hold** carries the held end over and restarts the window. A
+  read that began before it is not applied after it. The window opens at the message's last Enter, and
+  the hold stays open until the pane write, however long the send takes to prepare.
+- **A timer runs the check.** With a running event loop, event consumers need no poll. With no running
+  loop the end waits for the next status read.
+- **A re-attach during the window** keeps the hold. The status reads UNKNOWN, as after any re-attach,
+  until the end is applied or PROCESSING is detected.
+
+Everything that reads the status after a send to a busy terminal sees the delay: the inbox, delegation
+callbacks, `cao session send --wait` and `GET /terminals/{id}`. Submit confirmation allows 8 s, which
+is longer than the window and its retries.
+
 Two buffer-reset primitives with different semantics:
 
 - **`reset_buffer(terminal_id)`** — clears the rolling byte buffer AND wipes `_last_status` and the `_allow_processing_revert` arm. Used by providers that relaunch a different CLI mode on the same `terminal_id` (e.g. Kiro's TUI → `--legacy-ui` fallback), where past status is deliberately forgotten.
