@@ -186,6 +186,45 @@ async def test_a_dialog_key_that_a_hang_refused_is_tried_again(
     assert typed == ["Down", "Enter"]
 
 
+TRUST = "Quick safety check\n ❯ 1. Yes, I trust this folder\n   2. No, exit"
+UPGRADE = "Newer Opus model available\n ❯ 1. Yes\n   2. No"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("dialog", [TRUST, UPGRADE], ids=["trust", "upgrade"])
+async def test_after_a_refused_key_only_a_dialog_on_the_screen_gets_a_key(
+    fake_startup, monkeypatch, dialog
+):
+    """Somebody answered it by hand, say. It is still in the history, above the next question."""
+    provider, _requests = fake_startup([])
+    clock = [0.0]
+    monkeypatch.setattr(claude_code, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+
+    async def sleep(seconds):
+        clock[0] += seconds
+
+    monkeypatch.setattr(claude_code.asyncio, "sleep", sleep)
+    other = "Delete all files?\n ❯ 1. Yes\n   2. No"
+    asked, typed = [], []
+
+    def read(*_args, visible_only=False, **_options):
+        if not asked:
+            return dialog
+        return other if visible_only else f"{dialog}\n{other}"
+
+    def send(_session, _window, key):
+        asked.append(key)
+        if len(asked) == 1:
+            raise HistoryUnavailableError()
+        typed.append(key)
+
+    monkeypatch.setattr(registry.get_backend(), "get_history", read)
+    monkeypatch.setattr(registry.get_backend(), "send_special_key", send)
+    monkeypatch.setattr(registry.get_backend(), "send_keys", send)
+    await provider._handle_startup_prompts(outer_timeout=60)
+    assert (len(asked), typed) == (1, [])
+
+
 @pytest.mark.asyncio
 async def test_a_refused_key_ends_with_the_time_for_the_start(fake_startup, monkeypatch):
     provider, _requests = fake_startup([DIALOG] * 50, budget=60, command=ASKS_FOR_BYPASS)

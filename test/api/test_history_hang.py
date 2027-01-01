@@ -8,7 +8,7 @@ import asyncio
 import threading
 from datetime import datetime, timedelta, timezone
 from test.backends.hanging_hc import HangingCore
-from test.backends.test_herdr_app_history_hang import until
+from test.backends.test_herdr_app_history_hang import in_time, until
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -68,7 +68,7 @@ def cao(isolated_memory_db, client, monkeypatch):
 @pytest.fixture
 def extracts(cao, monkeypatch):
     """A provider that finds ``ANSWER`` in the history only. ``refused``: reads that had none."""
-    refused = []
+    refused, first_refusal = [], threading.Event()
     provider = provider_manager.get_provider(A)
     monkeypatch.setattr(
         provider,
@@ -82,10 +82,11 @@ def extracts(cao, monkeypatch):
             return real(*args)
         except HistoryUnavailableError:
             refused.append(args)
+            first_refusal.set()
             raise
 
     monkeypatch.setattr(terminal_service, "get_output", get_output)
-    return SimpleNamespace(refused=refused)
+    return SimpleNamespace(refused=refused, first_refusal=first_refusal)
 
 
 @pytest.fixture
@@ -127,18 +128,60 @@ class TestOutput:
             assert answer.status_code == 503
             assert answer.json()["detail"] == f"{HISTORY_UNAVAILABLE}. Try again in a few minutes."
 
-    def test_the_last_answer_waits_a_little_for_its_turn(self, cao, extracts):
+    @pytest.mark.parametrize("seconds, status", [(9.9, 200), (10.0, 503)])
+    def test_the_last_answer_waits_a_little_for_its_turn(
+        self, cao, extracts, monkeypatch, seconds, status
+    ):
         """Another read or a message is no hang: this was never refused before."""
+        clock = [0.0]
+        monkeypatch.setattr(main, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+        monkeypatch.setattr(herdr_app_backend, "RPC_TIMEOUT_S", 10_000.0)  # no thread waits
         line = registry.get_backend()._line(cao.addresses[A])
         line.take(0)
         answers = []
         url = f"/terminals/{A}/output?mode=last"
-        ask = threading.Thread(target=lambda: answers.append(cao.client.get(url)))
+        ask = threading.Thread(target=lambda: answers.append(cao.client.get(url)), daemon=True)
         ask.start()
-        until(lambda: extracts.refused)
-        line.free()
-        ask.join()
-        assert answers[0].json()["output"] == ANSWER
+        try:
+            assert extracts.first_refusal.wait(60)
+            clock[0] = seconds
+            if status == 200:
+                line.free()
+            ask.join(60)
+        finally:
+            line.free()  # also ends a request that waits for ever
+        assert answers[0].status_code == status
+        assert status == 503 or answers[0].json()["output"] == ANSWER
+
+    @pytest.mark.parametrize("why", ["working", "blocked", "error", None])
+    def test_the_screen_of_an_agent_that_works_is_no_answer(self, cao, monkeypatch, why):
+        """The core gives only the screen then. In the other cases that can last for good."""
+        monkeypatch.setattr(HangingCore, "SCREEN", "⏺ the end of a longer answer")
+        cao.core.only_screen[cao.addresses[A]] = why
+        monkeypatch.setattr(main, "_LAST_ANSWER_WAIT_S", float("inf"))  # it doesn't wait for it
+        answer = in_time(lambda: cao.client.get(f"/terminals/{A}/output?mode=last"))
+        if why == "working":
+            assert answer.status_code == 503
+            assert answer.json()["detail"] == (
+                "The agent is working, so CAO can read only its screen. "
+                "Try again when it has finished."
+            )
+        else:
+            assert answer.json()["output"] == "the end of a longer answer"
+        assert cao.client.get(f"/terminals/{A}/output").json()["output"] == cao.core.SCREEN
+        assert registry.get_backend().history_unavailable(A) is False, "that is no hang"
+
+    def test_the_last_answer_is_read_also_in_the_time_after_a_hang(self, cao, extracts):
+        """Who asks for it needs it, unlike a page that shows the output."""
+        cao.hang()
+        assert cao.client.get(f"/terminals/{A}/output").json()["output"].startswith("[")
+        assert registry.get_backend().history_unavailable(A, wanted=True) is True
+        cao.free()
+        assert cao.client.get(f"/terminals/{A}/output").json()["output"].startswith("[")
+        extracts.refused.clear()
+        answer = cao.client.get(f"/terminals/{A}/output?mode=last")
+        assert (answer.status_code, extracts.refused) == (200, [])
+        assert answer.json()["output"] == ANSWER
 
 
 class TestMessages:
@@ -282,6 +325,17 @@ class TestAnAnswerToAPrompt:
         answer = cao.client.get(f"/terminals/{A}/answer-options")
         assert answer.status_code == 503 and HISTORY_UNAVAILABLE in answer.json()["detail"]
 
+    def test_quick_replies_never_wait_for_the_turn(self, cao, monkeypatch):
+        """A page asks for them, and each wait would hold a thread that all requests share."""
+        monkeypatch.setattr(herdr_app_backend, "RPC_TIMEOUT_S", 10_000.0)
+        line = registry.get_backend()._line(cao.addresses[A])
+        line.take(0)
+        try:
+            answer = in_time(lambda: cao.client.get(f"/terminals/{A}/answer-options"))
+        finally:
+            line.free()
+        assert answer.status_code == 503
+
 
 class TestAWaitingCaller:
     """B gave A a task and waits. A is done, and its answer can't be read for now."""
@@ -312,6 +366,14 @@ class TestAWaitingCaller:
         delegation.sweep()
         (notice,) = self.told()
         assert notice.endswith(f"---\n{ANSWER}")
+
+    def test_it_gets_no_screen_of_a_worker_that_works_again(self, cao):
+        cao.core.only_screen[cao.addresses[A]] = "working"
+        delegation.sweep()
+        assert self.told() == []
+        del cao.core.only_screen[cao.addresses[A]]
+        delegation.sweep()
+        assert self.told()[0].endswith(f"---\n{ANSWER}")
 
     def test_it_is_told_without_the_answer_after_the_time_limit(self, cao, monkeypatch):
         cao.hang()
@@ -344,6 +406,17 @@ class TestAWaitingCaller:
         inbox_service.reconcile_orphaned_messages()
         assert self.told()[0].endswith(ANSWER)
         assert "a question" in cao.core.texts
+
+    def test_a_message_without_a_question_does_not_cover_the_answer_either(self, cao):
+        """Else the caller would get the answer to that message as if it were its own."""
+        cao.hang()
+        delegation.sweep()
+        sent = _post(cao, "for your information")
+        cao.free()
+        _make_old(sent["message_id"])
+        inbox_service.reconcile_orphaned_messages()
+        assert self.told()[0].endswith(f"---\n{ANSWER}")
+        assert "for your information" in cao.core.texts
 
     def test_it_waits_also_when_the_terminal_is_only_busy(self, cao, monkeypatch):
         """Another read took all the time: no hang is known, so the message could be typed."""

@@ -35,6 +35,10 @@ class TerminalReplyTimeoutError(TerminalBackendError):
 #: Set while somebody only looks at a terminal (``GET /terminals/{id}/output``). A history
 #: read then never waits for its turn: it raises ``HistoryUnavailableError`` at once.
 only_looking: ContextVar[bool] = ContextVar("only_looking", default=False)
+#: Set while a history read is made to take the agent's answer from it
+#: (``get_output`` with ``mode=last``). It raises ``AgentWorksError`` instead of giving the
+#: screen of an agent that works, and after a hang it goes before those who only look.
+answer_wanted: ContextVar[bool] = ContextVar("answer_wanted", default=False)
 
 # What a person reads about a terminal in this state (API, web page, output).
 HISTORY_UNAVAILABLE = "CAO can't read this terminal's history right now"
@@ -48,6 +52,13 @@ class HistoryUnavailableError(InputNotSentError, TerminalReplyTimeoutError):
 
     def __init__(self, message: str = HISTORY_UNAVAILABLE) -> None:
         super().__init__(message)
+
+
+class AgentWorksError(HistoryUnavailableError):
+    """An answer was wanted, and the backend gives only the screen while the agent works."""
+
+    def __init__(self) -> None:
+        super().__init__("The agent is working, so CAO can read only its screen")
 
 
 class TerminalNotFoundError(TerminalBackendError):

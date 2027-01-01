@@ -55,6 +55,7 @@ from cli_agent_orchestrator.backends.base import (
     InputNotSentError,
     TerminalCleanupOutcome,
     TerminalNotFoundError,
+    answer_wanted,
 )
 from cli_agent_orchestrator.backends.registry import get_backend
 
@@ -8936,6 +8937,7 @@ def get_output(terminal_id: str, mode: OutputMode = OutputMode.FULL) -> str:
     # Escalation steps used when the provider does not declare extraction_tail_lines.
     _ESCALATION_STEPS = [200, 500, 1000, 5000]
 
+    wanted = answer_wanted.set(mode == OutputMode.LAST)
     try:
         metadata = get_terminal_metadata(terminal_id)
         if not metadata:
@@ -9138,6 +9140,8 @@ def get_output(terminal_id: str, mode: OutputMode = OutputMode.FULL) -> str:
     except Exception as e:
         logger.error(f"Failed to get output from terminal {terminal_id}: {e}")
         raise
+    finally:
+        answer_wanted.reset(wanted)
 
 
 def read_output_range(terminal_id: str, offset: int, length: int) -> str:

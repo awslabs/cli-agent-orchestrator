@@ -578,11 +578,16 @@ class InboxService:
         if waits:
             return DELIVERY_DEFERRED
 
-        if not eager and list_open_message_edges([messages[0].id]):
-            # A new question. Whoever waits for the turn before it gets that answer now,
-            # while it is still on the screen (#1936). That module imports this one.
-            from cli_agent_orchestrator.services import delegation_callback_service
+        # That module imports this one.
+        from cli_agent_orchestrator.services import delegation_callback_service
 
+        if not eager and (
+            list_open_message_edges([messages[0].id])
+            or delegation_callback_service.has_unread_answer(terminal_id)
+        ):
+            # A new question, or an answer that could not be read until now. Whoever waits for
+            # the turn before this message gets that answer now, while it is still on the
+            # screen (#1936).
             try:
                 delegation_callback_service.try_twice(
                     lambda: delegation_callback_service.evaluate_completion(

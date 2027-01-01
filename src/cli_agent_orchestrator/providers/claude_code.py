@@ -1782,7 +1782,7 @@ class ClaudeCodeProvider(BaseProvider):
 
         async def press(send: Callable[..., None], key: str) -> bool:
             """Send ``key``. False if the history hangs: nothing was typed, so look again."""
-            nonlocal last_prompt_time
+            nonlocal last_prompt_time, screen_only
             from cli_agent_orchestrator.services.status_monitor import status_monitor
 
             status_monitor.notify_input_sent(self.terminal_id)
@@ -1791,6 +1791,7 @@ class ClaudeCodeProvider(BaseProvider):
                 return True
             except HistoryUnavailableError:
                 last_prompt_time = time.monotonic()  # the dialog is still open
+                screen_only = True  # by now another one can be, with this one in the history
                 await asyncio.sleep(1.0)
                 return False
 

@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, Iterator, List, Mapping, Optional, Set, Tuple
 
 from cli_agent_orchestrator.backends.base import (
+    AgentWorksError,
     HistoryUnavailableError,
     InputNotSentError,
     TerminalBackend,
@@ -28,6 +29,7 @@ from cli_agent_orchestrator.backends.base import (
     TerminalCleanupResult,
     TerminalNotFoundError,
     TerminalReplyTimeoutError,
+    answer_wanted,
     only_looking,
 )
 from cli_agent_orchestrator.clients.hc_rpc import (
@@ -147,6 +149,10 @@ def _is_provider_session_key(key: str) -> bool:
     return key.startswith(TmuxClient._BLOCKED_ENV_PREFIXES)
 
 
+def _goes_last() -> bool:
+    return only_looking.get() and not answer_wanted.get()
+
+
 class _Line:
     """One terminal's turn for a history read or for input. ``stuck`` is the mark."""
 
@@ -159,9 +165,11 @@ class _Line:
 
     def take(self, timeout: float) -> bool:
         """Wait for the turn, or raise. True in the time after a hang (``HISTORY_FIRST_S``)."""
-        looking = only_looking.get()
+        looking = _goes_last()
+        if only_looking.get():
+            timeout = 0
         with self._cond:
-            self._cond.wait_for(lambda: self.stuck or not self._busy, 0 if looking else timeout)
+            self._cond.wait_for(lambda: self.stuck or not self._busy, timeout)
             first = time.monotonic() < self._first_until
             if self.stuck or self._busy or (looking and first):
                 self.wanted = self.wanted or (self.stuck and not looking)
@@ -171,7 +179,7 @@ class _Line:
 
     def mark(self) -> None:
         with self._cond:
-            self.stuck, self.wanted = True, not only_looking.get()
+            self.stuck, self.wanted = True, not _goes_last()
             self._cond.notify_all()
 
     def free(self, after_hang: bool = False) -> None:
@@ -862,6 +870,13 @@ class HerdrAppBackend(TerminalBackend):
             result = self._call("terminal.read", terminal=address, lines=0)
         else:
             result = self._read_history(address, lines)
+            # Other reasons for only the screen can last as long as the program runs (it takes
+            # no mouse wheel, say), so an answer is still taken from it there.
+            if answer_wanted.get() and (result.get("how"), result.get("why")) == (
+                "screen",
+                "working",
+            ):
+                raise AgentWorksError()
         return str(result.get("text", ""))
 
     def history_unavailable(self, terminal_id: str, wanted: bool = False) -> bool:

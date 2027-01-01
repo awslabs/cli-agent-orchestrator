@@ -45,6 +45,7 @@ from cli_agent_orchestrator.models.workflow import (
     WorkflowStep,
 )
 from cli_agent_orchestrator.models.workflow_runtime import StepOutputRecord
+from cli_agent_orchestrator.providers.base import OutputExtractionError
 from cli_agent_orchestrator.services import workflow_journal
 from cli_agent_orchestrator.services import workflow_service as ws
 from cli_agent_orchestrator.services.agent_step import StepExecutionError
@@ -767,3 +768,41 @@ async def test_a_decision_halt_refuses_a_cancel_during_its_teardown(monkeypatch)
 
     assert result.state == RunState.FAILED
     assert _skipped(run_id) == [("patch", "upstream_halt"), ("escalate", "upstream_halt")]
+
+
+# --- a worker that finished, and its answer could not be read -----------------------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("on_failure", ["halt", "continue"])
+async def test_an_unread_answer_fails_the_step_and_ends_the_run(monkeypatch, on_failure):
+    """No second attempt: it would do the work again. A resume does, as after any failure."""
+    unread, calls = OutputExtractionError("terminal abc12345: could not be read"), []
+    unread.terminal_id = "abc12345"
+
+    async def agent(**kwargs: Any) -> AgentStepResult:
+        calls.append(kwargs["prompt"].split()[1])
+        if calls == ["first"]:
+            raise unread
+        return AgentStepResult(
+            terminal_id="t2", status=TerminalStatus.COMPLETED, last_message="done"
+        )
+
+    monkeypatch.setattr(ws, "run_agent_step", agent)
+    spec = _spec(_step("first", retries=2, on_failure=on_failure, next="second"), _step("second"))
+    run_id = f"unread-{on_failure}"
+    result = await ws.start_run(spec, {}, run_id)
+    halted = on_failure == "halt"
+    assert calls == (["first"] if halted else ["first", "second"])
+    state = RunState.FAILED if halted else RunState.COMPLETED
+    assert (result.state, ws.run_registry[run_id].state) == (state, state)
+    assert workflow_journal.get_run(run_id).state == state.value
+    first = ws.run_registry[run_id].step_states["first"]
+    assert (first.state, first.attempts) == (StepState.FAILED, 1)
+    assert (first.error, first.error_kind) == (str(unread), "error")
+    assert first.terminal_id == "abc12345"
+    assert _types(run_id, "first")[-2:] == ["step.attempt.failed", "step.failed"]
+    if halted:
+        ws.run_registry.clear()
+        assert (await ws.resume_from_last_completed(run_id)).state == RunState.COMPLETED
+        assert calls == ["first", "first", "second"]

@@ -3,7 +3,8 @@
 What it copies (``stitch.rs``, ``input.rs``, ``api.rs``): a history read (``lines`` > 0) holds
 the terminal's input queue until the view is scrolled back. Later history reads, sends and keys
 of that terminal wait behind it, also when their caller is gone. ``lines=0`` is answered from
-the screen without that queue. A plain connection answers one request at a time.
+the screen without that queue, and so is a history read in some states (``only_screen``): the
+agent works, is blocked or in error, or the program can't be scrolled. A plain connection answers one request at a time.
 """
 
 import threading
@@ -27,6 +28,7 @@ class HangingCore(FakeHc):
         self.most_waiting = 0
         self.typed: List[str] = []
         self.slow: Dict[str, float] = {}  # seconds a read of more than one line takes, no hang
+        self.only_screen: Dict[str, Optional[str]] = {}  # address -> ``why`` of such an answer
         self.timeout_scale = 0.01  # 10 s of the real clock are 0.1 s here
         self._guard = threading.Lock()
 
@@ -84,6 +86,10 @@ class HangingCore(FakeHc):
         params = params or {}
         address = str(params.get("terminal", ""))
         history = method == "terminal.read" and params["lines"] > 0
+        if history and address in self.only_screen:
+            self.calls.append((method, dict(params)))
+            why = self.only_screen[address]
+            return {"text": self.SCREEN, "complete": False, "how": "screen", "why": why}
         if history or method in ("terminal.send", "terminal.keys"):
             if not self._free[address].is_set() and history:
                 with self._guard:
