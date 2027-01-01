@@ -238,6 +238,14 @@ def _fixes_ci(check: dict) -> set[tuple[str, int]]:
     }
 
 
+def _theirs(check: Any, pull_requests: dict[tuple[str, int], GitHubPullRequest]) -> bool:
+    """Whether the check asks to fix only CI that somebody else has to fix."""
+    fixes = _fixes_ci(check)
+    return bool(fixes) and all(
+        (pr := pull_requests.get(name)) is not None and pr.ours is False for name in fixes
+    )
+
+
 def _events(pr: GitHubPullRequest) -> list[tuple[str, str]]:
     """What gives the workplace the next step on an open pull request: why, and what makes it one.
 
@@ -264,7 +272,7 @@ def _checked_events(
         if pr is None or evaluate_facts(leaf, facts.github_observation(leaf, pr)) == "pass":
             continue
         found[name] = _events(pr)
-        if stuck and _ended(leaf, pr):
+        if stuck and pr.ours is not False and _ended(leaf, pr):
             closed = pr.state == "closed"
             why = CLOSED if closed else "merged, but the check doesn't pass"
             found[name].append((why, pr.head))
@@ -276,10 +284,44 @@ def _held_events(pr: GitHubPullRequest, waits_for: str) -> list[tuple[str, str]]
 
     A hold on the merge ends with the pull request. One on a review doesn't, and none may come.
     """
-    if pr.state == "open" or waits_for != "review":
+    if pr.state == "open" or waits_for != "review" or pr.ours is False:
         return _events(pr)
     merged = pr.state == "merged"
     return [("merged, but the hold still waits for a review" if merged else CLOSED, pr.head)]
+
+
+def _closed_waits(
+    connection: sqlite3.Connection,
+    slug: str,
+    pull_requests: dict[tuple[str, int], GitHubPullRequest],
+) -> dict[tuple[str, str], str]:
+    """The ready items whose hold on a merge ended because the pull request closed without one.
+
+    That is the event they tell, and not ready work as well. Nothing waits for the pull request any
+    more, so its facts may be gone: then the episode that was opened for it says so.
+    """
+    found = {}
+    for hold in store.ended_waits(connection, slug):
+        wait = parse_github_wait(hold["ref"])
+        if wait is None or wait[0] != "pr" or wait[3] != "merged":
+            continue
+        label, pr = f"{wait[1]}#{wait[2]}", pull_requests.get(wait[1:3])
+        episodes = []
+        if pr is None:
+            opened = connection.execute(
+                """SELECT episode_id FROM backlog_wake_episodes
+                   WHERE workplace=? AND item_id=? AND ready_since>=?""",
+                (slug, hold["item_id"], hold["ready_since"]),
+            )
+            episodes = [row["episode_id"] for row in opened if _is_returned(row["episode_id"])]
+        elif pr.state == "closed" and pr.ours is not False:
+            episodes = [_event_id(label, CLOSED, pr.head)]
+        found.update({(hold["item_id"], episode): f"{label}, {CLOSED}" for episode in episodes})
+    return found
+
+
+def _event_id(label: str, why: str, what: str) -> str:
+    return str(uuid5(NAMESPACE_URL, f"{label} {why} {what}"))
 
 
 def returned_work(
@@ -289,7 +331,7 @@ def returned_work(
 
     An approved item comes back with a pull request that its check names, or that it only waits for
     with a hold. ``_events`` says when, and a pull request that ended comes back when the item's
-    check can't pass any more. A blocker keeps the item quiet, and so does a hold, unless it waits
+    check can't pass any more, or as ``_closed_waits`` says. A blocker keeps the item quiet, and so does a hold, unless it waits
     for that pull request and not for the user.
 
     Where several items know of one event, a fix-CI item that can act tells a failed check, and the
@@ -301,8 +343,9 @@ def returned_work(
     after a rerun, a gap in the readings or a restart, and whichever item tells it.
     """
     pull_requests = facts.github_prs(store.load_sources(connection, slug), now)
+    found = _closed_waits(connection, slug, pull_requests)
     if not pull_requests:
-        return {}
+        return found
     named: set[tuple[str, int]] = set()
     handled: set[tuple[str, int]] = set()
     # By event: the items that could tell it, by what they know it from.
@@ -348,7 +391,6 @@ def returned_work(
                 for event in _held_events(pull_requests[wait[1:3]], wait[3]):
                     tell(wait[1:3], event, "hold", row["item_id"])
 
-    found = {}
     for (name, why, what), known in tellers.items():
         if why == CHECK_FAILED and name in handled:
             continue
@@ -358,7 +400,7 @@ def returned_work(
         if source is None:
             continue
         label = f"{name[0]}#{name[1]}"
-        episode = str(uuid5(NAMESPACE_URL, f"{label} {why} {what}"))
+        episode = _event_id(label, why, what)
         for item_id in known[source]:
             found[item_id, episode] = f"{label}, {why}"
     return found
@@ -381,7 +423,7 @@ def candidates(
     """
     found = []
     returned = returned_work(connection, slug, now)
-    told = _told(connection, slug) if returned and not settings.simulated else set()
+    saved = _saved_wakes(connection, slug, settings) if returned else {}
     came_back: dict[str, list[str]] = {}
     for item_id, episode_id in returned:
         came_back.setdefault(item_id, []).append(episode_id)
@@ -400,13 +442,6 @@ def candidates(
     # Each mode reads its own columns: dry-run never touches a real count or time.
     prefix, when = ("dry_run_", "dry_run_last_at") if settings.simulated else ("", "last_wake_at")
     counter = "dry_run_count" if settings.simulated else "wake_count"
-    # An event is counted over all items that told it, also those that are done by now.
-    shared: dict[str, tuple[int, int | None]] = {}
-    for (_, event), row in episodes.items():
-        if event in events:
-            count, last = shared.get(event, (0, None))
-            times = [at for at in (last, row[when]) if at is not None]
-            shared[event] = count + row[counter], max(times, default=None)
     rows = connection.execute(
         f"""SELECT p.item_id, p.state, p.rule, p.priority, p.ready_since, p.episode_id,
                   p.computed_at, i.item_key, i.weight, i.check_spec, i.source_key, i.title
@@ -419,7 +454,10 @@ def candidates(
     for row, episode_id in (
         (row, episode_id)
         for row in rows
-        for episode_id in came_back.get(row["item_id"], [row["episode_id"]])
+        for episode_id in (
+            *came_back.get(row["item_id"], ()),
+            *([row["episode_id"]] if row["episode_id"] or row["item_id"] not in came_back else ()),
+        )
     ):
         candidate = Candidate(
             item_id=row["item_id"],
@@ -443,8 +481,10 @@ def candidates(
             if candidate.returned is not None:
                 candidate.ready_since = counts["ready_since"]
         if candidate.returned is not None:
-            candidate.count, candidate.last = shared.get(episode_id, (0, None))
-            candidate.told = settings.simulated or episode_id in told
+            candidate.count, candidate.told = saved.get(episode_id, (0, False))
+            # The item that told it may be another one, or done by now.
+            times = [e[when] for (_, event), e in episodes.items() if event == episode_id]
+            candidate.last = max((at for at in times if at is not None), default=None)
         found.append(candidate)
     found.sort(
         key=lambda c: (
@@ -463,19 +503,42 @@ def _limit(candidate: Candidate, settings: WakeSettings) -> int:
     return 1 if candidate.told else MAX_TRIES
 
 
-def _told(connection: sqlite3.Connection, slug: str) -> set[str]:
-    """The episodes with a real wake that isn't known to have failed."""
+def _saved_wakes(
+    connection: sqlite3.Connection, slug: str, settings: WakeSettings
+) -> dict[str, tuple[int, bool]]:
+    """How many wakes each episode had, over all items, and whether one isn't known to have failed.
+
+    Those that were taken back don't count, nor those that failed for an earlier launch.
+    """
+    path = "v.path='dry_run'" if settings.simulated else _COUNTED.format(launch="?")
+    launch = () if settings.simulated else (conductor_gate(connection, slug)[1],)
     return {
-        row["episode_id"]
+        row["episode_id"]: (row["wakes"], bool(row["told"]))
         for row in connection.execute(
-            """SELECT DISTINCT i.episode_id
-               FROM backlog_wake_items i JOIN backlog_wakes w
-                 ON w.workplace=i.workplace AND w.wake_id=i.wake_id
-               WHERE i.workplace=? AND w.path!='dry_run'
-                 AND w.status NOT IN ('withdrawn','failed','orphaned','lost')""",
-            (slug,),
+            f"""SELECT i.episode_id, COUNT(*) AS wakes,
+                       MAX(v.status NOT IN ('failed','orphaned','lost')) AS told
+                FROM backlog_wake_items i JOIN backlog_wakes v
+                  ON v.workplace=i.workplace AND v.wake_id=i.wake_id
+                WHERE i.workplace=? AND {path} GROUP BY i.episode_id""",
+            (slug, *launch),
         )
     }
+
+
+def _reminded(connection: sqlite3.Connection, slug: str, settings: WakeSettings, now: int) -> bool:
+    """Whether a wake of the last 24 hours named something a day after the time before."""
+    return (
+        connection.execute(
+            f"""SELECT 1 FROM backlog_wake_items i JOIN backlog_wakes w
+                  ON w.workplace=i.workplace AND w.wake_id=i.wake_id
+                WHERE i.workplace=? AND w.status!='withdrawn'
+                  AND w.path{"=" if settings.simulated else "!="}'dry_run'
+                  AND w.created_at>? AND w.created_at<=?
+                  AND w.created_at-i.prior_last_wake_at>=?""",
+            (slug, now - REMIND_MS, now, REMIND_MS),
+        ).fetchone()
+        is not None
+    )
 
 
 def evaluate(
@@ -510,20 +573,22 @@ def evaluate(
     reminders: list[Candidate] = []
     heavy_taken = 0
 
-    def take(candidate: Candidate) -> None:
+    def take(candidate: Candidate, limit: int = settings.max_items) -> None:
         nonlocal heavy_taken
         heavy = candidate.weight == "heavy" and candidate.returned is None
         if heavy and max_heavy - heavy_live - heavy_taken <= 0:
             candidate.decision, candidate.ready_before_counts = "heavy_capacity", False
         # An item that came back for two reasons is named once in a wake, for one of them. An event
         # that two items wait for is told by the first.
-        elif len(selection) < settings.max_items and all(
+        elif len(selection) < limit and all(
             candidate.item_id != other.item_id and candidate.episode_id != other.episode_id
             for other in selection
         ):
             selection.append(candidate)
             heavy_taken += heavy
 
+    pull_requests = facts.github_prs(sources, now)
+    came_back = {candidate.item_id for candidate in found if candidate.returned is not None}
     for candidate in found:
         source = sources.get(candidate.source_key) if candidate.source_key else None
         reason = None
@@ -538,6 +603,8 @@ def evaluate(
             reason = "attempt_live"
         elif not returned and tasks.derived_check(candidate.check) is None:
             reason = "no_worker_check"
+        elif not returned and _theirs(candidate.check, pull_requests):
+            reason = "not_ours"
         elif candidate.source_key is not None and (source is None or not source.available(now)):
             reason = "source_unavailable"
         elif now - candidate.computed_at >= SOURCE_TTL_MS:
@@ -550,19 +617,28 @@ def evaluate(
             reason = "heavy_capacity"
         candidate.ready_before_counts = reason is None
         capped = candidate.count >= _limit(candidate, settings)
-        if reason is None and (candidate.item_id, candidate.last) not in unseen:
-            if capped and (candidate.last is None or _within(candidate.last, now, REMIND_MS)):
+        if reason is None and not returned and candidate.item_id in came_back:
+            # Its event tells it.
+            reason = "episode_cap"
+        elif reason is None and (candidate.item_id, candidate.last) not in unseen:
+            if capped and candidate.last is None:
                 reason = "episode_cap"
             elif _within(candidate.last, now, settings.spacing_ms):
-                reason = "spacing"
+                reason = "episode_cap" if capped else "spacing"
         candidate.decision = reason or "would_wake"
         if reason is None and capped:
             reminders.append(candidate)
         elif reason is None:
             take(candidate)
-    # A reminder never takes the place of fresh work.
-    for candidate in reminders:
-        take(candidate)
+    # Once a day, one wake names all that had its wakes, after the fresh work. What doesn't fit the
+    # text is the longest unnamed the next day.
+    due = any(not _within(candidate.last, now, REMIND_MS) for candidate in reminders)
+    if unseen or (due and not _reminded(connection, slug, settings, now)):
+        for candidate in sorted(reminders, key=lambda c: c.last or 0):
+            take(candidate, len(found))
+    else:
+        for candidate in reminders:
+            candidate.decision = "episode_cap"
     return found, selection
 
 
@@ -849,7 +925,7 @@ def _late_reason(candidate: Candidate, settings: WakeSettings, now: int) -> Late
     """
     if candidate.returned is not None or candidate.ready_since is None:
         return None
-    if candidate.decision in ("not_ready", "attempt_live"):
+    if candidate.decision in ("not_ready", "attempt_live", "not_ours"):
         return None
     if (
         candidate.ready_before_counts
@@ -1040,7 +1116,10 @@ _STALE_NOTE = (
     "This list may be out of date by the time you read it; "
     "check backlog_list or `cao backlog list --state ready --workplace {slug}`."
 )
-_RETURNED_NOTE = "What came back needs work on its pull request: backlog_start can't start it."
+_RETURNED_NOTE = (
+    "What came back needs a decision or work on its pull request. "
+    "backlog_start can't start it while it waits."
+)
 
 
 def _entry(key: str, detail: str, title: str) -> str:
@@ -1811,19 +1890,18 @@ def item_wake(
 ) -> dict[str, Any]:
     """`show`'s `wake` field for the item's current episode, in the current mode's columns.
 
-    The projection has none for an item that came back. Then it's the open one woken last.
+    For an item that came back it's the open one of an event, woken last.
     """
     row = None
-    if episode_id is None:
-        woken = "dry_run_last_at" if settings.simulated else "last_wake_at"
-        for (opened,) in connection.execute(
-            f"""SELECT episode_id FROM backlog_wake_episodes
-                WHERE workplace=? AND item_id=? AND closed_at IS NULL ORDER BY {woken} DESC""",
-            (slug, item_id),
-        ):
-            if _is_returned(opened):
-                episode_id = opened
-                break
+    woken = "dry_run_last_at" if settings.simulated else "last_wake_at"
+    for (opened,) in connection.execute(
+        f"""SELECT episode_id FROM backlog_wake_episodes
+            WHERE workplace=? AND item_id=? AND closed_at IS NULL ORDER BY {woken} DESC""",
+        (slug, item_id),
+    ):
+        if _is_returned(opened):
+            episode_id = opened
+            break
     if episode_id is not None:
         row = connection.execute(
             """SELECT * FROM backlog_wake_episodes

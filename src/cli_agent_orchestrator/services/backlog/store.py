@@ -357,6 +357,17 @@ def hold_rows(
     return blocker_rows(connection, slug, f"({_HOLD_VIEW})", "hold_id", ids)
 
 
+def ended_waits(connection: sqlite3.Connection, slug: str) -> list[sqlite3.Row]:
+    """The holds whose end made their item ready, for the items that still are."""
+    return connection.execute(
+        f"""SELECT h.item_id, h.ref, p.ready_since
+            FROM ({_HOLD_VIEW}) h JOIN backlog_projection p
+              ON p.workplace=h.workplace AND p.item_id=h.item_id AND p.ready_since=h.closed_at
+            WHERE h.workplace=? AND p.rule='eligible'""",
+        (slug,),
+    ).fetchall()
+
+
 def render_hold(hold: sqlite3.Row, now: int) -> dict:
     body = {
         field: hold[field]

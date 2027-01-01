@@ -421,18 +421,40 @@ def test_a_publish_item_comes_back_with_the_pull_request_it_waits_for(
         assert len(ledger(database)) == 2
 
 
-def test_a_publish_item_is_ready_and_wakes_when_its_pull_request_closes_unmerged(
-    dry, tmp_path, clock
+@pytest.mark.parametrize("gone", [False, True])
+def test_a_publish_item_hears_once_that_its_pull_request_closed_unmerged(
+    dry, tmp_path, clock, gone
 ):
-    """The close ends the hold, so the item wakes as ready work, not as a returned pull request."""
+    """The close ends the hold and the item is ready, but it isn't told again as ready work.
+
+    Nothing waits for the pull request any more, so a feeder may stop reading it.
+    """
     database, _ = dry
     with client() as api:
         publishing(api, tmp_path, clock)
         read(api, clock, 300, pr(state="closed"), pr(6))
         assert outcome(api, "publish")[:2] == ("ready", "eligible")
         assert last_woken(database) == ["publish"]
-        (entry,) = preview(api)["items"]
-        assert "returned" not in entry
+        assert preview(api)["items"][0]["returned"] == "owner/repo#5, closed without a merge"
+        later = [pr(6)] if gone else [pr(state="closed"), pr(6)]
+        for _ in range(13):
+            read(api, clock, 1_800, *later)
+        assert len(ledger(database)) == 1
+        # Its state is as before, so a person still sees it as late, and `show` has its wake.
+        assert show(api, "publish")["late"]["reason"] == "ready_too_long"
+        assert show(api, "publish")["wake"]["wake_count"] == 1
+        read(api, clock, DAY, *later)
+        assert last_woken(database) == ["publish"] and len(ledger(database)) == 2
+
+
+def test_a_publish_item_whose_pull_request_merged_wakes_as_ready_work(dry, tmp_path, clock):
+    database, _ = dry
+    with client() as api:
+        publishing(api, tmp_path, clock)
+        for _ in range(4):
+            read(api, clock, 1_800, pr(state="merged", ci="green"), pr(6))
+        assert [woken(database, row[0]) for row in ledger(database)] == [["publish"]] * 3
+        assert "returned" not in preview(api)["items"][0]
 
 
 @pytest.mark.parametrize(
@@ -487,6 +509,28 @@ def test_a_pull_request_of_somebody_else_asks_for_nothing(dry, tmp_path, clock, 
         assert ledger(database) == []
         read(api, clock, 300, asked(clock, ci="red", ours=True))
         assert len(ledger(database)) == 1
+
+
+@pytest.mark.parametrize("state", ["open", "closed", "merged"])
+@pytest.mark.parametrize("by", ["check", "fix", "review"])
+def test_nothing_is_told_about_a_pull_request_of_somebody_else(dry, tmp_path, clock, by, state):
+    database, _ = dry
+    with client() as api:
+        if by == "review":
+            publishing(api, tmp_path, clock, ("maintainers", "pr:owner/repo:5:review"))
+        else:
+            world(api, tmp_path, clock, pr_check() if by == "check" else FIX_CI)
+        theirs = dict(ci="red", ours=False, state=state)
+        if state == "merged" and by == "check":
+            # Into another branch than the check names, so the check can't pass.
+            theirs["base"] = "f" * 16
+        for _ in range(3):
+            read(api, clock, 1_800, pr(**theirs))
+        assert ledger(database) == []
+        if by == "fix" and state == "open":
+            assert decisions(api) == {"one": "not_ours"}
+            read(api, clock, 300, pr(ci="red"))
+            assert last_woken(database) == ["one"]
 
 
 def test_an_event_has_one_teller(dry, tmp_path, clock):
@@ -558,13 +602,11 @@ def test_an_item_added_later_does_not_tell_the_event_again(dry, tmp_path, clock)
         ("merged", "merged, but the hold still waits for a review"),
     ],
 )
-@pytest.mark.parametrize("ours", [True, False])
-def test_a_hold_on_a_review_that_cannot_come_wakes_once(dry, tmp_path, clock, state, why, ours):
-    """Releasing the hold is the workplace's step, whoever the pull request belongs to."""
+def test_a_hold_on_a_review_that_cannot_come_wakes_once(dry, tmp_path, clock, state, why):
     database, _ = dry
     with client() as api:
         publishing(api, tmp_path, clock, ("maintainers", "pr:owner/repo:5:review"))
-        ended = pr(state=state, ours=ours)
+        ended = pr(state=state)
         for _ in range(4):
             read(api, clock, 1_800, ended)
         assert [woken(database, row[0]) for row in ledger(database)] == [["publish"]]
@@ -639,7 +681,50 @@ def test_reminders_come_after_fresh_work(cao, tmp_path, clock):
         clock[0] += (DAY - 1) * 1_000
         ready(api, "new")
         tick(api, clock, 1)
-        assert last_woken(database) == ["new", "old-1"]
+        assert last_woken(database) == ["new", "old-1", "old-2"]
+
+
+def test_one_wake_a_day_has_the_reminders_and_it_has_them_all(cao, tmp_path, clock):
+    database, settings, _ = cao
+    configure(settings, DRY | {"max_items": 1})
+    with client() as api:
+        start(api, tmp_path, clock)
+        for number in (5, 6, 7):
+            approved_check(api, f"pr-{number}", pr_check(number))
+        for number in (5, 6, 7):
+            # Each is told an hour after the one before.
+            red = [pr(n, ci="red" if n <= number else "pending") for n in (5, 6, 7)]
+            read(api, clock, HOUR, *red)
+        assert len(ledger(database)) == 3
+        read(api, clock, DAY - 2 * HOUR, *red)
+        assert len(ledger(database)) == 4
+        assert last_woken(database) == ["pr-5", "pr-6", "pr-7"]
+        for _ in range(23):
+            read(api, clock, HOUR, *red)
+        assert len(ledger(database)) == 4
+        # A new event is told at once. The reminders keep their day.
+        read(api, clock, 300, *red[:2], asked(clock, pr=7, ci="red"))
+        assert last_woken(database) == ["pr-7"] and len(ledger(database)) == 5
+        read(api, clock, HOUR, *red)
+        assert len(ledger(database)) == 6 and len(last_woken(database)) == 3
+
+
+def test_reminders_that_do_not_fit_the_line_come_first_the_next_day(cao, tmp_path, clock):
+    _, settings, _ = cao
+    configure(settings, ON | {"max_per_episode": 1, "max_items": 10}, mcp=True)
+    names = [f"{number:02}-{'x' * 50}" for number in range(10)]
+    with client() as api:
+        small(api, tmp_path, clock, *names)
+        while keys(claimed(api)):
+            tick(api, clock, 300)
+        tick(api, clock, DAY)
+        first = keys(claimed(api))
+        assert 0 < len(first) < len(names)
+        tick(api, clock, HOUR)
+        assert keys(claimed(api)) == []
+        tick(api, clock, DAY - HOUR)
+        second = keys(claimed(api))
+        assert not set(first) & set(second[: len(names) - len(first)])
 
 
 # ------------------------------------------------------------------ what the conductor reads

@@ -256,7 +256,7 @@ The server rejects unknown fields and requires strict JSON types.
 | `ci` | Optional PR field for the stated head. Omitting it leaves the CI facts unavailable, so an item that still needs them reads `unknown / source_unavailable` |
 | `review_at`, `comment_at` | Optional PR fields for the last outside review or comment, in epoch milliseconds or null. Issues only have `comment_at`. Exclude bots and the workplace's own account |
 | `changes_requested_at` | Optional PR field: when the newest request for changes that still stands on the stated head was made, in epoch milliseconds or null. Leave it out once a newer commit or the reviewer answered it, and when you can't tell. A wake needs it to know that [a review came back](#work-that-comes-back) |
-| `ours` | Optional PR field: `false` when somebody else has to fix this PR, such as one of another project that you only wait for. Then a failed check or a request for changes there wakes nobody. Leaving it out counts as `true` |
+| `ours` | Optional PR field: `false` when this PR is somebody else's, such as one of another project that you only wait for. Then nothing that happens to it wakes anybody, and neither does an item that asks to fix its CI. Leaving it out counts as `true` |
 
 Omit either list if you read none of its entries. A full record replaces both
 lists. When the contents are unchanged, send `unchanged_since` with the
@@ -984,19 +984,22 @@ Each item with an open or suspended ready episode, an active hold, or a pull req
 
 1. `not_ready`: the item isn't `ready`.
 2. `attempt_live`: it has a live attempt.
-3. `no_worker_check`: its check can't be run by a worker.
+3. `no_worker_check`: its check can't be run by a worker. `not_ours`: it asks to fix CI only on pull
+   requests that the feeder sent with `"ours": false`.
 4. `source_unavailable`: its source isn't available.
 5. `projection_stale`: the projection is 10 minutes old or more.
 6. `heavy_capacity`: a heavy item, and the workplace has no heavy slot left
    after the live heavy attempts and the heavy items already picked.
-7. `episode_cap`: it has had `max_per_episode` wakes in this ready episode, the last one
-   less than 24 hours ago.
+7. `episode_cap`: it has had `max_per_episode` wakes in this ready episode, and no reminder is due. Or
+   it became ready because its pull request closed, and [that event](#work-that-comes-back) tells it.
 8. `spacing`: its last wake was less than `spacing_seconds` ago.
 
 An item that passes every gate reads `would_wake`. CAO picks up to `max_items`
 of them, highest priority first, then longest ready, then by key. An item that has had
-`max_per_episode` wakes gets a reminder once every 24 hours for as long as it stays ready.
-Reminders only fill the places that other items leave free. Two
+`max_per_episode` wakes gets reminders for as long as it stays ready. At most one wake in 24 hours has
+reminders. It's due 24 hours after an item's last wake, and it names all items that had their wakes, also
+more than `max_items` and also one that was told an hour ago. They come after the other items. What doesn't fit the line comes first the
+next day. Two
 workplace gates can hold back the whole wake: `conductor_unbound` (only for
 `on`) and `conductor_spacing`, when the last wake for the workplace was less
 than `min_interval_seconds` ago. [Messages](#waking-an-idle-conductor) have three
@@ -1024,13 +1027,15 @@ step is someone else's. CAO wakes the conductor when the next step is yours:
 The item's pull request is one that its check names, or one that it waits for with a hold on
 `pr:owner/name:N:merged` or `pr:owner/name:N:review`. So an item whose check is a file comes back
 too, if it's held until its pull request merges. For a pull request that only a hold names, the
-first two rows apply. A hold on `:merged` ends when it closes, and the item is `ready` then. A hold
-on `:review` doesn't end, so the item comes back when its pull request is closed or merged: release
-the hold, or ask for something else.
+first two rows apply, and it comes back when the pull request is closed without a merge. A hold on
+`:merged` ends then and the item is `ready`, but it's told as that one event and not again as ready
+work. A hold on `:review` doesn't end, also not by a merge: release it, or ask for something else.
 
 A hold can also wait for a pull request that somebody else has to fix. CAO can't see that, so the
-feeder says it with `"ours": false`. Without it, the pull request counts as yours. A pull request
-that ended wakes in both cases, because what waits for it is your item.
+feeder says it with `"ours": false`, and then the pull request is quiet, also when it's closed. An
+item whose hold on `:merged` ended with it is ordinary ready work. An item whose check can't pass any
+more stays as it is: `stuck` in `GET /backlog/workplaces/{slug}/github` names it. Without the field,
+the pull request counts as yours.
 
 The last two wake only when they keep the whole check from passing. In an `any` of two pull
 requests, a closed one is quiet while the other can still pass.
@@ -1045,7 +1050,7 @@ such as `--on none`, keeps the item quiet.
 Each event wakes once. A failed check is the same event while the head commit is the same, also
 after a rerun, and so is a closed or merged pull request. A request for changes is the same event
 while its time is the same. A new commit that fails and a new request are new events. While the
-event stands, a reminder follows every 24 hours. A [message](#waking-an-idle-conductor) that ends as
+event stands, it's in the daily reminder. A [message](#waking-an-idle-conductor) that ends as
 `failed`, `orphaned` or `lost` didn't tell the event: CAO tries again after `spacing_seconds`, up to
 three times in all, and then the reminder follows. Gates 1, 3 and 6 don't apply, because nothing is started. The other gates and
 limits do. An item that came back for two reasons gets a wake for each.
