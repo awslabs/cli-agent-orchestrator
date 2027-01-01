@@ -76,6 +76,7 @@ from cli_agent_orchestrator.models.delegation import (
 from cli_agent_orchestrator.models.flow import Flow
 from cli_agent_orchestrator.models.inbox import InboxMessage, MessageStatus
 from cli_agent_orchestrator.models.kiro_engine import canonical_kiro_engine
+from cli_agent_orchestrator.models.provider import ProviderType
 from cli_agent_orchestrator.utils.sqlite_connection import (
     RollbackOnFailedCommitConnection,
     closing_transaction,
@@ -4144,6 +4145,35 @@ def update_terminal_deferred_init_failure(
         return True
 
 
+def claim_stranded_kiro_terminal(terminal_id: str, failure: Dict[str, Any]) -> bool:
+    """Record ``failure`` on a Kiro row that no process is initializing any more (#1133).
+
+    One conditional UPDATE, so SQLite decides between this and a creator's
+    ``mark_terminal_identity_verified``, or a second sweep: whichever commits
+    first wins, and the other matches no row. Returns True only for the winner.
+    """
+
+    import json as _json
+
+    with SessionLocal() as db:
+        claimed = (
+            db.query(TerminalModel)
+            .filter(
+                TerminalModel.id == terminal_id,
+                TerminalModel.provider == ProviderType.KIRO_CLI.value,
+                TerminalModel.identity_verified.is_(False),
+                TerminalModel.deferred_init_failure_json.is_(None),
+                TerminalModel.deferred_init_external_owner.is_(False),
+            )
+            .update(
+                {TerminalModel.deferred_init_failure_json: _json.dumps(failure)},
+                synchronize_session=False,
+            )
+        )
+        db.commit()
+        return claimed == 1
+
+
 def _select_initial_delivery(db: Session, terminal_id: str) -> Any:
     """The stored initial delivery as a (bytes, type) row, or None when the terminal is gone."""
     return (
@@ -4328,17 +4358,28 @@ def mark_terminal_identity_verified(terminal_id: str) -> bool:
     """Record that this terminal's Kiro identity check passed (#1074).
 
     One way only: there is no call that writes False back, because a later
-    failure on a verified pane does not make it a different agent. Returns False
-    when the row is gone.
+    failure on a verified pane does not make it a different agent.
+
+    One conditional UPDATE (#1133): a row that already carries a startup failure
+    was given up on, and its window may be closed, so a late check must not make
+    it trusted. A row that is already True matches again, so a retry after a lost
+    commit reply succeeds. Returns False when the row is gone or was given up on.
     """
 
     with SessionLocal() as db:
-        terminal = db.query(TerminalModel).filter(TerminalModel.id == terminal_id).first()
-        if not terminal:
-            return False
-        terminal.identity_verified = True
+        recorded = (
+            db.query(TerminalModel)
+            .filter(
+                TerminalModel.id == terminal_id,
+                or_(
+                    TerminalModel.deferred_init_failure_json.is_(None),
+                    TerminalModel.identity_verified.is_(True),
+                ),
+            )
+            .update({TerminalModel.identity_verified: True}, synchronize_session=False)
+        )
         db.commit()
-        return True
+        return recorded == 1
 
 
 def get_session_incarnation(session_name: str) -> Optional[str]:
@@ -4413,6 +4454,26 @@ def list_pending_deferred_init_external_owner_terminal_ids() -> List[str]:
         rows = (
             db.query(TerminalModel.id)
             .filter(TerminalModel.deferred_init_external_owner.is_(True))
+            .all()
+        )
+        return [str(row[0]) for row in rows]
+
+
+def list_unverified_kiro_terminal_ids() -> List[str]:
+    """Kiro rows whose identity check never passed and whose runtime was not reclaimed.
+
+    The rows ``recover_stranded_kiro_identity_checks`` looks at (#1133). A row
+    from before the column (NULL) is not one of them.
+    """
+
+    with SessionLocal() as db:
+        rows = (
+            db.query(TerminalModel.id)
+            .filter(
+                TerminalModel.provider == ProviderType.KIRO_CLI.value,
+                TerminalModel.identity_verified.is_(False),
+                TerminalModel.deferred_init_runtime_reclaimed.is_(False),
+            )
             .all()
         )
         return [str(row[0]) for row in rows]
