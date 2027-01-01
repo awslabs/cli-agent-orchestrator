@@ -454,6 +454,8 @@ wait instead.
 - **A misused `gate()` raises `RuntimeError`, not `ShimError`,** so the `except ShimError` around a
   fan-out unit does not skip it.
 - **Once the run waits, the server refuses steps** from processes that the script left running.
+- **Do not change the run's agent profiles or memory setting while it waits.** If approval
+  enforcement is on, the next agent step after the resume is refused with `plan_inputs_changed`.
 - `approved_by` is the local account that made the call. It is a note, not a checked identity.
 
 ## Servers with API authentication
