@@ -1823,10 +1823,10 @@ Add a `## Memory` section to the agent's system prompt:
 ```markdown
 ## Memory
 
-Save only what lasts. Use the `memory_store` CAO tool as soon as you learn a correction,
-convention, preference or constraint that you could not have read from the code, or when the
-user makes a lasting decision. Keep one fact per note, in one or two sentences. Save the
-conclusion, not the conversation. Never save a secret.
+Save only what lasts, and handover progress as `kind="state"`. Use the `memory_store` CAO tool
+once you learn a correction, convention, preference or other fact that you could not have read
+from the code, or the user makes a lasting decision. Keep one fact per note, in one or two
+sentences. Save the conclusion, not the conversation. Never save a secret.
 Use `memory_recall` to check if you already know something before asking the user.
 Use `detail="snippet"` for compact search results and `memory_get` when you need
 one result's latest entry (or available history when requested).

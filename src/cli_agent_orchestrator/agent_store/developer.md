@@ -68,7 +68,7 @@ Remember: Your success is measured by how effectively you translate requirements
 ## Memory
 
 1. **ALWAYS use `memory_recall`** to check for existing knowledge before asking the user.
-2. **Save only what lasts.** Use `memory_store` as soon as you learn a correction, convention, preference or constraint that you could not have read from the code, or when the user makes a lasting decision.
+2. **Save only what lasts**, and handover progress as `kind="state"`. Use `memory_store` once you learn a correction, convention, preference or other fact that you could not have read from the code, or the user makes a lasting decision.
 3. **Keep one fact per note, in one or two sentences.** Save the conclusion, not the conversation. Never save a secret.
 
 > `memory_store` and `memory_recall` are CAO's cross-provider memory tools, distinct from any provider-native memory system. The `cao-memory` skill has the full rules.

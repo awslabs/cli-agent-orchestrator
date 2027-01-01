@@ -83,15 +83,20 @@ def test_memory_advice_gives_the_same_order_as_the_skill(path):
     advice = words(path)
     limit = "you could not have read from the code"
     assert limit in skill and limit in advice
-    assert "Save only what lasts." in advice and "`cao-memory` skill" in advice
+    assert "Save only what lasts" in advice and "`cao-memory` skill" in advice
+    # Progress notes don't last, but the skill asks for them.
+    assert 'kind="state"' in skill and 'handover progress as `kind="state"`' in advice
+    assert "or other fact" in advice  # The list is not a closed one.
     assert "ALWAYS use `memory_store`" not in advice and "store it immediately" not in advice
 
 
 @pytest.mark.parametrize("folder", ["skills", "src/cli_agent_orchestrator/skills"])
 def test_memory_skill_description_gives_the_same_order_as_its_text(folder):
-    """Every agent sees the description; most never load the text below it."""
+    """An agent that gets the skill list sees only the description until it loads the skill."""
     skill = frontmatter.loads((REPO / folder / "cao-memory/SKILL.md").read_text(encoding="utf-8"))
     limit = "you could not have read from the code"
     description = " ".join(skill.metadata["description"].split())
     assert limit in description and limit in " ".join(skill.content.split())
-    assert "anything worth remembering" not in description
+    assert "anything worth remembering" not in description and "Save only" not in description
+    for kept in ("such as", "references", "fix a stale note"):
+        assert kept in description
