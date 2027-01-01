@@ -1661,14 +1661,23 @@ async def test_socket_probe_ignores_a_version_that_arrives_too_late(
     monkeypatch.setattr(claude_code, "uuid4", lambda: UUID(int=0))
     provider = ClaudeCodeProvider("worker", "s", "w")
     command = provider._build_claude_command(None)
-    with patch.object(claude_code, "get_backend") as backend:
+    with (
+        patch.object(claude_code, "get_backend") as backend,
+        caplog.at_level(logging.INFO, logger=claude_code.__name__),
+    ):
         backend.return_value.get_history.side_effect = (
             lambda *args, **kwargs: time.sleep(0.1) or "CAO_CONTEXT_00000000 2.1.358"
         )
         launch = await provider._check_context_launch(command, timeout=1)
     assert "--messaging-socket-path" not in launch
     assert not provider.has_messaging_socket
-    assert caplog.messages == ["Claude Code version probe timed out for worker, using paste"]
+    assert caplog.record_tuples == [
+        (
+            claude_code.__name__,
+            logging.WARNING,
+            "Claude Code version probe timed out for worker, using paste",
+        )
+    ]
 
 
 @pytest.mark.asyncio
