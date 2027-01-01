@@ -296,9 +296,8 @@ before approving the item, then use `cao backlog accept` to finish by hand.
 On a binary that predates GitHub checks, open items using either check read
 `unknown / invalid_check`, and pending fact requests are rejected as
 `invalid_intent`. A binary that doesn't know `changes_requested_at` rejects a
-record that has it, so update CAO before the feeder. It can't read stored facts that have
-it either. Before you go back to such a binary, stop sending the field and let a full record
-without it be applied for each repository. A binary that predates GitHub waits rejects queued GitHub
+record that has it, so update CAO before the feeder. If you go back to such a binary, stop sending the
+field. The facts stored before stay readable for it. A binary that predates GitHub waits rejects queued GitHub
 holds as `invalid_intent`. It keeps already applied holds until their return
 time or a release. Holds on `user` still require a release.
 

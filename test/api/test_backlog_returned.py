@@ -4,7 +4,9 @@ A pull request comes back when a check of its own fails, when a reviewer asks fo
 it ends without passing the item's check. Each such event wakes once. After that, and after an item's last normal wake, a slow reminder follows.
 """
 
+import json
 import re
+import sqlite3
 from test.api.test_backlog import (  # noqa: F401
     ARTIFACT,
     PERSON,
@@ -22,7 +24,16 @@ from test.api.test_backlog_github import (
     approved_check,
 )
 from test.api.test_backlog_github import body as observation
-from test.api.test_backlog_github import file, outcome, post, pr, pr_check, status
+from test.api.test_backlog_github import (
+    file,
+    issue,
+    outcome,
+    post,
+    pr,
+    pr_check,
+    read_github,
+    status,
+)
 from test.api.test_backlog_late import bound_world, deliver
 from test.api.test_backlog_messages import box, inbox, outcomes, settle, typed  # noqa: F401
 from test.api.test_backlog_wakes import (
@@ -40,11 +51,14 @@ from test.api.test_backlog_wakes import (
     woken,
 )
 from test.fixtures.backlog_refresh import only_the_tests_own_passes  # noqa: F401
+from typing import Literal
 
 import pytest
+from pydantic import BaseModel, ConfigDict
 
 from cli_agent_orchestrator.hooks import stop_hook
 from cli_agent_orchestrator.services.backlog import wakes as wake_rules
+from cli_agent_orchestrator.utils.sqlite_connection import closing_transaction
 
 DRY = {"mode": "dry_run"}
 ON = {"mode": "on"}
@@ -541,3 +555,88 @@ def test_with_wakes_off_a_returned_pull_request_changes_nothing(isolated, tmp_pa
 
 def test_the_reminder_is_slower_than_every_spacing_a_user_can_choose():
     assert wake_rules.REMIND_MS >= 86_400_000
+
+
+# ------------------------------------------------------------------ going back to 2.8.0
+
+
+class _Body280(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+
+class _PullRequest280(_Body280):
+    """A stored pull request as 2.8.0 reads it. Don't add a field: 2.8.0 won't know it either."""
+
+    pr: int
+    state: Literal["open", "closed", "merged"]
+    base: str
+    head: str
+    ci: Literal["green", "red", "red_shared", "pending", "incomplete"] | None = None
+    review_at: int | None = None
+    comment_at: int | None = None
+
+
+class _Issue280(_Body280):
+    issue: int
+    state: Literal["open", "closed"]
+    comment_at: int | None = None
+
+
+class _Facts280(_Body280):
+    prs: list[_PullRequest280] = []
+    issues: list[_Issue280] = []
+
+
+def stored(database):
+    return rows(database, "SELECT facts_generation, facts FROM backlog_github_facts")[0]
+
+
+def test_stored_facts_stay_readable_for_2_8_0(dry, tmp_path, clock):
+    """It refuses a stored row with a field it doesn't know, and then every refresh fails."""
+    database, _ = dry
+    with client() as api:
+        world(api, tmp_path, clock)
+        returned = asked(clock, ci="green")
+        clock[0] += 300_000
+        file(api, clock[0], facts={"prs": [returned, pr(6, ci="red")], "issues": [issue(7)]})
+        refresh(api)
+        _, raw = stored(database)
+        old = _Facts280.model_validate_json(raw)
+        assert [(entry.pr, entry.ci) for entry in old.prs] == [(5, "green"), (6, "red")]
+        # This version still has the request, also in the next refresh and after a confirmation.
+        file(api, clock[0] + 1, unchanged_since=clock[0])
+        refresh(api)
+        shown = read_github(api)["repos"]["owner/repo"]["facts"]["prs"]
+        assert shown[0]["changes_requested_at"] == returned["changes_requested_at"]
+        assert "changes_requested_at" not in shown[1]
+        assert last_woken(database) == ["one"]
+
+
+def test_a_request_from_before_2_8_0_wrote_is_not_mixed_into_its_facts(dry, tmp_path, clock):
+    """2.8.0 replaces the facts only. Back on this version, the old request is over."""
+    database, _ = dry
+    with client() as api:
+        world(api, tmp_path, clock)
+        read(api, clock, 300, asked(clock, ci="green"))
+        generation, _ = stored(database)
+        with closing_transaction(sqlite3.connect(database)) as connection:
+            facts = json.dumps({"prs": [pr(ci="pending")], "issues": []})
+            connection.execute(
+                """UPDATE backlog_github_facts SET facts=?, facts_generation=facts_generation+1,
+                   confirmed_generation=confirmed_generation+1""",
+                (facts,),
+            )
+            connection.execute("UPDATE backlog_sources SET generation=generation+1")
+            connection.commit()
+        assert stored(database)[0] == generation + 1
+        assert "changes_requested_at" not in json.dumps(read_github(api)["repos"])
+        refresh(api)
+        assert decisions(api) == {}
+
+
+def test_a_request_that_is_answered_is_gone_from_the_store(dry, tmp_path, clock):
+    with client() as api:
+        world(api, tmp_path, clock)
+        read(api, clock, 300, asked(clock, ci="green"))
+        read(api, clock, 300, pr(ci="green", head=NEXT))
+        assert "changes_requested_at" not in json.dumps(read_github(api)["repos"])

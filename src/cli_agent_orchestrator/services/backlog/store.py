@@ -170,18 +170,47 @@ def _live_attempts(
     }
 
 
+def _github_facts(raw: str, requested: str | None) -> GitHubFacts:
+    """The stored facts, with the requests for changes that are kept apart from them."""
+    found = GitHubFacts.model_validate_json(raw)
+    times = json.loads(requested) if requested is not None else {}
+    if not times:
+        return found
+    prs = [
+        (
+            pr.model_copy(update={"changes_requested_at": times[str(pr.pr)]})
+            if str(pr.pr) in times
+            else pr
+        )
+        for pr in found.prs
+    ]
+    return found.model_copy(update={"prs": prs})
+
+
 def load_sources(connection: sqlite3.Connection, slug: str) -> dict[str, Source]:
     sources = {}
-    for key, generation, health, observed_at, facts_at, confirmed_at, raw in connection.execute(
+    for (
+        key,
+        generation,
+        health,
+        observed_at,
+        facts_at,
+        confirmed_at,
+        raw,
+        requested,
+    ) in connection.execute(
         """SELECT s.source_key,s.generation,s.health,s.observed_at,
-                  g.facts_generation,g.confirmed_generation,g.facts
+                  g.facts_generation,g.confirmed_generation,g.facts,c.requested_at
            FROM backlog_sources s LEFT JOIN backlog_github_facts g
              ON g.workplace=s.workplace AND g.source_key=s.source_key
+           LEFT JOIN backlog_github_change_requests c
+             ON c.workplace=g.workplace AND c.source_key=g.source_key
+               AND c.facts_generation=g.facts_generation
            WHERE s.workplace=?""",
         (slug,),
     ):
         github = (
-            GitHubRecord(facts_at, confirmed_at, GitHubFacts.model_validate_json(raw))
+            GitHubRecord(facts_at, confirmed_at, _github_facts(raw, requested))
             if raw is not None
             else None
         )

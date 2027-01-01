@@ -175,8 +175,23 @@ def _save_intent(
                     key,
                     github.facts_generation,
                     github.confirmed_generation,
-                    github.facts.model_dump_json(exclude_none=True),
+                    # 2.8.0 must be able to read this row, so the newer field is kept apart.
+                    github.facts.model_dump_json(
+                        exclude_none=True, exclude={"prs": {"__all__": {"changes_requested_at"}}}
+                    ),
                 ),
+            )
+            requested = {
+                entry.pr: entry.changes_requested_at
+                for entry in github.facts.prs
+                if entry.changes_requested_at is not None
+            }
+            connection.execute(
+                """INSERT INTO backlog_github_change_requests VALUES (?,?,?,?)
+                   ON CONFLICT (workplace,source_key) DO UPDATE SET
+                     facts_generation=excluded.facts_generation,
+                     requested_at=excluded.requested_at""",
+                (workplace, key, github.facts_generation, json.dumps(requested)),
             )
     for outcome in plan.outcomes:
         _save_outcome(connection, workplace, outcome, now, mirror=mirror)
