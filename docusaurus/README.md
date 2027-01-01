@@ -106,7 +106,7 @@ Relevant dependency security controls include:
 The lockfile also includes upstream security releases for `source-map-js`
 (`1.2.2`), `compression` (`1.8.2`), `proxy-addr` (`2.0.8`), `joi`
 (`17.13.8`), `cross-spawn` (`7.1.2`), `http-proxy-middleware` (`2.0.12`) and
-`ws` (`7.5.14`, `8.23.1`). Source-map regressions cover ordinary mappings, invalid offsets,
+`ws` (`7.5.16`, `8.23.4`). Source-map regressions cover ordinary mappings, invalid offsets,
 and direct/nested aggregate line limits. Update every affected toolchain rather
 than only the lockfile named by an individual Dependabot PR.
 
