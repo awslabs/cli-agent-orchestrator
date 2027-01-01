@@ -225,6 +225,36 @@ def test_f3_another_key_or_another_request_is_a_new_launch(tmp_path: Path) -> No
     assert len(post_queries(rig)) == 3
 
 
+def test_a_start_longer_than_the_retention_keeps_its_answer_from_when_it_came(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Copilot 5097499300: a Start can wait longer than the 600 s its answer is kept. The answer
+    is kept from when CAO gave it, not from when the Start began, so a retry right after it
+    gets the first answer and no second session. Hermes only (``start_wait_from_cao``): the
+    Kiro Crew host's Start waits a fixed 30 s, and keeps its answer from when it began."""
+    from cao_shelf.actions import START_RESULT_SECONDS
+
+    rig = ActionsRig(tmp_path, "busy", options=sup.HERMES_OPTIONS).warm()
+    writer_until = rig.actions._writer_until
+
+    def slow_writer(expiry: Any) -> Any:
+        writer = writer_until(expiry)
+        create = writer.create_session
+
+        def create_session(**kwargs: Any) -> Any:
+            rig.now += START_RESULT_SECONDS + 60  # CAO took 11 minutes to say the CLI is ready
+            return create(**kwargs)
+
+        monkeypatch.setattr(writer, "create_session", create_session)
+        return writer
+
+    monkeypatch.setattr(rig.actions, "_writer_until", slow_writer)
+    first = rig.actions.start(start_body(name="slow-one", idempotency_key=KEY))
+    rig.now += 5
+    assert rig.actions.start(start_body(name="slow-one", idempotency_key=KEY)) == first
+    assert len(post_queries(rig)) == 1
+
+
 # --------------------------------------------------- F4: model is part of the start fingerprint
 def test_f4_same_key_only_the_model_differs_is_a_new_launch(tmp_path: Path) -> None:
     """Same key and the same fields, only the model differs: the second request is a new

@@ -1219,7 +1219,10 @@ class Actions:
         with self._lock:
             if len(self._started) >= MAX_START_RESULTS:
                 del self._started[min(self._started, key=lambda k: self._started[k][0])]
-            self._started[memo] = (now, result)
+            # with CAO's wait, kept from when CAO answered: that Start may wait longer than
+            # START_RESULT_SECONDS (Copilot 5097499300); the fixed 30 s wait keeps its start time
+            at = self._clock() if self._options.start_wait_from_cao else now
+            self._started[memo] = (at, result)
         return dict(result)
 
     def _jobs(self) -> StartJobs:
