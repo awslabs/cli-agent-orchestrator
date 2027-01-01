@@ -50,14 +50,13 @@ from cli_agent_orchestrator.providers.kiro_capabilities import (
     kiro_effort,
 )
 from cli_agent_orchestrator.providers.kiro_identity import (
-    PLAN_MODE_AGENT,
+    HeaderView,
     KiroAgentIdentityError,
-    fallback_notice,
-    header_agents,
     header_model,
     identity_readable,
-    in_plan_mode,
+    read_header,
     require_header_identity,
+    require_running_agent,
 )
 from cli_agent_orchestrator.providers.kiro_launch_home import (
     CAO_MCP_SERVER,
@@ -344,6 +343,11 @@ PERMISSION_DIALOG_BOTTOM_LINES = 20
 # kiro-cli TUI change, say) is refused rather than trusted.
 IDENTITY_HEADER_READS = 5
 IDENTITY_HEADER_READ_INTERVAL_S = 0.5
+# Reads before each send (KiroCliProvider.check_running_agent, #1135): 4 reads,
+# 1.5 s of waiting plus four screen reads, so about 2 s at most and only when the
+# header does not name the agent. That covers a redraw or a panel that is just
+# closing. The inbox reads once: it tries a queued message again later anyway.
+RUNNING_HEADER_READS = 4
 
 # =============================================================================
 # Kiro v3 dialogs (#1167). Used for v3 terminals only; v2 parsing is unchanged.
@@ -577,6 +581,15 @@ ERROR_INDICATORS = [
     "An unexpected error occurred during the response stream",
     "A network failure occurred during the response stream",
 ]
+
+
+def _on_event_loop() -> bool:
+    """True when the calling thread runs an asyncio event loop."""
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return False
+    return True
 
 
 class KiroCliProvider(BaseProvider):
@@ -923,33 +936,17 @@ class KiroCliProvider(BaseProvider):
         Raises:
             KiroAgentIdentityError: ``identity_mismatch`` or ``header_not_found``.
         """
-        backend = get_backend()
         observed: List[str] = []
         plan_mode = False
         fallback: Optional[str] = None
         for attempt in range(IDENTITY_HEADER_READS):
             if attempt:
                 await asyncio.sleep(IDENTITY_HEADER_READ_INTERVAL_S)
-            try:
-                screen = await asyncio.to_thread(
-                    backend.get_history,
-                    self.session_name,
-                    self.window_name,
-                    strip_escapes=True,
-                    visible_only=True,
-                )
-            except Exception as exc:  # noqa: BLE001 - an unread screen is not identity
-                logger.debug("kiro_cli: screen read for the identity check failed: %s", exc)
+            view = await asyncio.to_thread(self._read_header)
+            if view is None:
                 continue
-            observed = header_agents(screen) if isinstance(screen, str) else []
-            if fallback is None and isinstance(screen, str):
-                fallback = fallback_notice(screen, self._agent_profile)
-            plan_mode = (
-                bool(observed)
-                and self._agent_profile != PLAN_MODE_AGENT
-                and isinstance(screen, str)
-                and in_plan_mode(screen)
-            )
+            observed, plan_mode = view.agents, view.plan_mode
+            fallback = fallback or view.fallback
             if identity_readable(observed) and not plan_mode:
                 break
         try:
@@ -962,6 +959,42 @@ class KiroCliProvider(BaseProvider):
             )
             raise
         self.identity_verified = True
+
+    def _read_header(self) -> Optional[HeaderView]:
+        """Read the rendered screen once for the TUI header; None if the read failed."""
+        try:
+            screen = get_backend().get_history(
+                self.session_name, self.window_name, strip_escapes=True, visible_only=True
+            )
+        except Exception as exc:  # noqa: BLE001 - an unread screen is not identity
+            logger.debug("kiro_cli: screen read for the identity check failed: %s", exc)
+            return None
+        return read_header(screen if isinstance(screen, str) else "", self._agent_profile)
+
+    def check_running_agent(self, *, wait: bool = True, hidden_ok: bool = False) -> None:
+        """Raise unless the header still names this terminal's agent (#1135).
+
+        Reads the screen again for about 2 s when the header is hidden or names
+        another agent (``RUNNING_HEADER_READS``). It reads only once without
+        ``wait``, with ``hidden_ok``, and on an event loop, where waiting would
+        stop every other terminal.
+
+        Raises:
+            KiroAgentIdentityError: ``agent_changed`` or ``header_not_found``.
+        """
+        once = hidden_ok or not wait or _on_event_loop()
+        reads = 1 if once else RUNNING_HEADER_READS
+        for attempt in range(reads):
+            if attempt:
+                time.sleep(IDENTITY_HEADER_READ_INTERVAL_S)
+            view = self._read_header()
+            try:
+                require_running_agent(self._agent_profile, view.current if view else None)
+                return
+            except KiroAgentIdentityError as exc:
+                refusal = exc
+        if not hidden_ok or refusal.kind == "agent_changed":
+            raise refusal
 
     async def _wait_ready_accepting_trust_dialog(self) -> bool:
         """Wait for the agent prompt, auto-answering the trust-all-tools dialog.

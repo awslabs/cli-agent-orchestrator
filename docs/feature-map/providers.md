@@ -278,11 +278,19 @@ including when the terminal omits the column (for example, `ESC [ H`).
   test/providers/test_grok_cli_unit.py test/mcp_server/test_terminal_cleanup.py`.
 
 - **A Kiro terminal can show a status but refuse input.** CAO types into a `kiro_cli`
-  terminal only after its identity check passes (`identity_verified: true`). Until then,
+  terminal only after its identity check passes (`identity_verified: true`). A terminal
+  from before CAO kept that record shows `null` and still takes input. While it is `false`,
   input is refused whatever `status` says: transiently while it's still starting, and
-  permanently if the start failed (`services/terminal_service.py:4083-4128`;
-  `providers/kiro_cli.py:588`, `821`, `888`). Check `identity_verified` on
-  `GET /sessions/{name}/terminals`. Other providers show `null`.
+  permanently if the start failed (`terminal_input_refusal` in
+  `services/terminal_service.py`). Check `identity_verified` on
+  `GET /sessions/{name}/terminals`. Other providers show `null` too.
+- **A verified Kiro terminal can still refuse a message.** Before each send to a terminal
+  with `identity_verified: true`, CAO reads the header again
+  (`KiroCliProvider.check_running_agent`). If it names another agent, for
+  example plan mode, the send fails with `agent_changed`. If the header is hidden, the
+  send is refused for now with `identity_pending`, and an inbox message stays queued.
+  Once the start check has passed, keys, `/exit` and answers to an open dialog are not stopped by a hidden header
+  ([kiro-cli.md](../kiro-cli.md#troubleshooting), item 7).
 - **A Kiro launch can be refused in one folder and work in another.** An agent of the
   launched name in `.kiro/agents/` of the launch folder, or of a parent up to the home
   folder, refuses the launch before any window exists, on v2 as well

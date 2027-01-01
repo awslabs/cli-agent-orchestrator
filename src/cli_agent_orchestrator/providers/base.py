@@ -586,6 +586,15 @@ class BaseProvider(ABC):
         self._done_first_detected = 0.0
         self._idle_first_detected = 0.0
 
+    def check_running_agent(self, *, wait: bool = True, hidden_ok: bool = False) -> None:
+        """Raise when the pane no longer runs the agent this terminal was started with.
+
+        Called before CAO types a message. With ``wait`` it may look again for a
+        short time. With ``hidden_ok`` only a sign that names another agent may
+        refuse, not a hidden one, and it looks once. The default has no such sign
+        and never raises.
+        """
+
     def record_dispatched_message(self, message: str) -> None:
         """Record the exact text being delivered after the input boundary is armed.
 

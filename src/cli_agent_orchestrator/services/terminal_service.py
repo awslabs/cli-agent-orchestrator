@@ -4940,6 +4940,40 @@ def terminal_input_refusal(
     )
 
 
+def _refuse_if_agent_changed(
+    terminal_id: str,
+    provider: Any,
+    metadata: Optional[Dict[str, Any]],
+    *,
+    wait: bool = True,
+    hidden_ok: bool = False,
+) -> None:
+    """Raise ``TerminalInputBlockedError`` when the pane may run another agent now (#1135).
+
+    Only for a row that records a passed identity check: a Kiro row from before
+    that record was never checked, and stays as it is. ``AGENT_CHANGED`` when the
+    header names another agent, ``IDENTITY_PENDING`` when it cannot be read. A
+    pane that is back at its shell has no header either; that refusal wins,
+    because waiting cannot help there. Blocks for about 2 s at most in normal use,
+    and for one read without ``wait`` or with ``hidden_ok`` (a hidden header passes).
+    """
+    if provider is None or not metadata or metadata.get("identity_verified") is not True:
+        return
+    try:
+        provider.check_running_agent(wait=wait, hidden_ok=hidden_ok)
+    except KiroAgentIdentityError as exc:
+        _refuse_if_pane_back_at_shell(terminal_id, provider, metadata)
+        changed = exc.kind == "agent_changed"
+        raise TerminalInputBlockedError(
+            f"Terminal {terminal_id}: {exc}",
+            reason=(
+                TerminalInputBlockedReason.AGENT_CHANGED
+                if changed
+                else TerminalInputBlockedReason.IDENTITY_PENDING
+            ),
+        ) from exc
+
+
 def _identity_verified_now(terminal_id: str) -> bool:
     """True when a fresh read of the row records a passed Kiro identity check (#1074)."""
     try:
@@ -6707,6 +6741,12 @@ def redeliver_dropped_message_with_boundary(
             terminal_id,
             attempt,
         )
+        # This Enter hands over the task, so another agent refuses it (#1135). A hidden
+        # header does not: the task was typed after a full check, and without this Enter
+        # it could stay in the box.
+        _refuse_if_agent_changed(
+            terminal_id, provider, get_terminal_metadata(terminal_id), hidden_ok=True
+        )
         boundary = status_monitor.output_generation(terminal_id)
         send_special_key(terminal_id, "Enter")
         if boundary_samples is not None:
@@ -7458,12 +7498,19 @@ def _schedule_deferred_init(
                 log_state = "task typed into the pane at least once, re-send refused"
             else:
                 log_state = "task not yet delivered"
+            # No prompt is open: the header names another agent, or none (#1135).
+            header_refusal = e.reason in (
+                TerminalInputBlockedReason.AGENT_CHANGED,
+                TerminalInputBlockedReason.IDENTITY_PENDING,
+            )
+            remedy = "an answer in the terminal" if unreported else "answer_user_prompt"
             logger.warning(
-                "Deferred init for terminal %s: worker is waiting on a user "
-                "prompt; %s. Leaving worker alive for %s. (%s)",
+                "Deferred init for terminal %s: worker refused input (%s); %s. "
+                "Leaving worker alive for %s. (%s)",
                 terminal_id,
+                e.reason.value if e.reason else "no reason given",
                 log_state,
-                "an answer in the terminal" if unreported else "answer_user_prompt",
+                "someone to check which agent it runs" if header_refusal else remedy,
                 e,
             )
             await _clear_deferred_init_external_owner(terminal_id)
@@ -7516,17 +7563,9 @@ def _schedule_deferred_init(
                     "send_message) -- it is not automatically re-delivered once the "
                     "prompt is answered."
                 )
-            await asyncio.to_thread(
-                _persist_initial_delivery,
-                terminal_id,
-                "failed",
-                kind="waiting_user_answer",
-                message=delivery_state + delivery_remedy,
-                typed=task_dispatched,
-            )
-            await asyncio.to_thread(
-                _notify_caller_of_deferred_failure,
-                terminal_id,
+            kind = "waiting_user_answer"
+            message = delivery_state + delivery_remedy
+            notice = (
                 notice_state
                 + (
                     "The prompt has to be answered in the worker's terminal itself "
@@ -7535,7 +7574,23 @@ def _schedule_deferred_init(
                     if unreported
                     else "Use answer_user_prompt to clear the prompt, then"
                 )
-                + notice_resend,
+                + notice_resend
+            )
+            if header_refusal and e.reason:
+                kind = e.reason.value
+                message = notice = f"The first task was refused ({log_state}). {e}"
+            await asyncio.to_thread(
+                _persist_initial_delivery,
+                terminal_id,
+                "failed",
+                kind=kind,
+                message=message,
+                typed=task_dispatched,
+            )
+            await asyncio.to_thread(
+                _notify_caller_of_deferred_failure,
+                terminal_id,
+                notice,
                 registry,
                 delete_worker=False,
             )
@@ -8063,6 +8118,7 @@ def send_input(
     sender_id: str | None = None,
     orchestration_type: OrchestrationType | None = None,
     redelivery: bool = False,
+    is_task: bool = False,
     frozen_memory: str | None = None,
 ) -> bool:
     """Send input to terminal via tmux paste buffer.
@@ -8083,6 +8139,7 @@ def send_input(
         sender_id=sender_id,
         orchestration_type=orchestration_type,
         redelivery=redelivery,
+        is_task=is_task,
         frozen_memory=frozen_memory,
     )
     return True
@@ -8237,6 +8294,7 @@ def dispatch_input(
     refuse_if_waiting: bool = False,
     typed_text: str | None = None,
     published: Sequence[tuple[str, str]] | None = None,
+    is_task: bool = False,
 ) -> int:
     """Send input to terminal via tmux paste buffer and return its dispatch boundary.
 
@@ -8272,8 +8330,8 @@ def dispatch_input(
 
     ``frozen_memory`` is forwarded UNCHANGED to :func:`inject_memory_context` and
     is otherwise none of this function's business — not inspected, not validated,
-    not logged. It is last and defaulted so existing positional callers (notably
-    ``agent_step.run_agent_step``, which passes exactly two arguments) are
+    not logged. It is defaulted so existing positional callers (notably
+    ``agent_step.run_agent_step``, which passes two positional arguments) are
     unaffected.
 
     ``typed_text``, when given, is typed instead of ``message``, below any memory
@@ -8282,11 +8340,15 @@ def dispatch_input(
     for messages typed together. For those, ``published`` lists the (sender,
     stored text) of each, and each gets its own plugin event.
 
+    ``is_task`` is set by callers that send a task without an orchestration type
+    (flows, workflow steps, memory tasks): it is never an answer to an open dialog.
+
     Raises:
         TerminalRowMissingError: The terminal has no metadata row. It is both
             a ``ValueError`` and an ``InputNotSentError``.
         TerminalInputBlockedError: The terminal refused input (a prompt, a
-            pending identity check, or a provider that exited).
+            pending identity check, another agent than the one it was started
+            with, or a provider that exited).
         TerminalNotFoundError: The backend could not resolve the pane.
         InputNotSentError: Any other failure before the backend's send call,
             so nothing was typed (reply-delivery-failure D4); the original
@@ -8297,6 +8359,7 @@ def dispatch_input(
     """
     # Set just before the backend's send call: a failure before it typed nothing.
     sending = False
+    exiting = False
     try:
         metadata = get_terminal_metadata(terminal_id)
         if not metadata:
@@ -8405,6 +8468,22 @@ def dispatch_input(
                     dialog_unreported_by_status=True,
                 )
 
+            # The agent can have changed since the start (#1135). Before the memory
+            # step, so that a refusal does not spend the one-time memory block. An
+            # answer to an open dialog is not refused because the dialog hides the
+            # header, and only a direct exit command skips the check. An inbox message
+            # does not wait here: it stays queued and is tried again.
+            direct = not (orchestration_value or is_task or redelivery)
+            exiting = direct and provider is not None and message == provider.exit_cli()
+            if not exiting:
+                _refuse_if_agent_changed(
+                    terminal_id,
+                    provider,
+                    metadata,
+                    wait=orchestration_value != OrchestrationType.SEND_MESSAGE.value,
+                    hidden_ok=direct and current_status == TerminalStatus.WAITING_USER_ANSWER,
+                )
+
         # Inject memory context into the very first user message after init.
         # Phase 1 wires injection inline for every provider. The Kiro
         # AgentSpawn hook will replace this path once the plugin
@@ -8414,7 +8493,9 @@ def dispatch_input(
         # plugins/webhooks see what the caller sent — not the
         # internal <cao-memory> block that we paste into the TUI.
         original_message = message
-        message = inject_memory_context(message, terminal_id, frozen_memory)
+        # A direct exit command goes out as it is, with no memory block.
+        if not exiting:
+            message = inject_memory_context(message, terminal_id, frozen_memory)
         if typed_text is not None:
             # The injection only prepends, so what it added is all but the message.
             message = message[: len(message) - len(original_message)] + typed_text
