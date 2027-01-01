@@ -131,6 +131,24 @@ class SessionIncarnationModel(Base):
     incarnation_id = Column(String, nullable=False)
 
 
+def _add_session_incarnation(db: Session, name: str, incarnation_id: str) -> None:
+    from cli_agent_orchestrator.clients.schema_migrations import has_column
+
+    connection = db.connection()
+    raw = connection.connection.driver_connection
+    if raw is None:
+        raise RuntimeError("A session incarnation requires an open database connection")
+    if not raw.in_transaction:
+        connection.exec_driver_sql("BEGIN IMMEDIATE")
+    if has_column(raw, "session_incarnations", "physical_name"):
+        connection.exec_driver_sql(
+            "INSERT INTO session_incarnations (session_name,incarnation_id,physical_name) VALUES (?,?,?)",
+            (name, incarnation_id, name),
+        )
+    else:
+        db.add(SessionIncarnationModel(session_name=name, incarnation_id=incarnation_id))
+
+
 class EphemeralAgentModel(Base):
     """Server-owned ephemeral registry with guarded lifecycle transitions."""
 
@@ -3884,11 +3902,7 @@ def create_terminal(
                 raise ValueError("A new session incarnation requires an incarnation id")
             incarnation = db.get(SessionIncarnationModel, tmux_session)
             if incarnation is None:
-                db.add(
-                    SessionIncarnationModel(
-                        session_name=tmux_session, incarnation_id=session_incarnation_id
-                    )
-                )
+                _add_session_incarnation(db, tmux_session, session_incarnation_id)
             else:
                 incarnation.incarnation_id = session_incarnation_id
         terminal = TerminalModel(
@@ -4438,11 +4452,7 @@ def update_terminals_session_incarnation(
                 db.rollback()
                 return False
             if current is None:
-                db.add(
-                    SessionIncarnationModel(
-                        session_name=session_name, incarnation_id=incarnation_id
-                    )
-                )
+                _add_session_incarnation(db, session_name, incarnation_id)
         for terminal in terminals:
             terminal.session_incarnation_id = str(incarnation_id)
         db.commit()

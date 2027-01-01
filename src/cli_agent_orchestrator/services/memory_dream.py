@@ -211,10 +211,13 @@ def snapshot_scope(
                         output.parent.mkdir(parents=True, exist_ok=True)
                         shutil.copyfile(path, output)
                         record["file_path"] = str(output)
-                    columns = tuple(record)
+                    # The scratch database uses the current ORM definitions.
+                    columns = tuple(
+                        key for key in record if key not in ("tenant_id", "owner_principal_id")
+                    )
                     writer.execute(
                         f"INSERT INTO {table} ({','.join(columns)}) VALUES ({','.join('?' for _ in columns)})",
-                        tuple(record.values()),
+                        tuple(record[key] for key in columns),
                     )
     for row in records:
         target_service._update_index(

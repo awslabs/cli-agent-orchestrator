@@ -765,7 +765,7 @@ def upsert_index(
 ) -> None:
     """Idempotently materialize a spec into ``workflow_index`` (C2, FR-2.3).
 
-    Keyed by ``name`` (ON CONFLICT DO UPDATE) so re-authoring the same spec
+    Keyed by ``name`` so re-authoring the same spec
     updates the row in place rather than duplicating. ``source_path`` MUST
     already be the resolved, contained realpath ``str`` a caller got back
     from ``_safe_spec_path`` — this function stores it as-is, with NO
@@ -798,24 +798,21 @@ def upsert_index(
         format_version=format_version,
     )
     with closing_transaction(_connect()) as conn:
-        conn.execute(
+        values = row.model_dump()
+        inserted = conn.execute(
             "INSERT INTO workflow_index "
             "(name, source_path, mode, step_count, description, indexed_at, format_version) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?) "
-            "ON CONFLICT(name) DO UPDATE SET "
-            "source_path=excluded.source_path, mode=excluded.mode, "
-            "step_count=excluded.step_count, description=excluded.description, "
-            "indexed_at=excluded.indexed_at, format_version=excluded.format_version",
-            (
-                row.name,
-                row.source_path,
-                row.mode,
-                row.step_count,
-                row.description,
-                row.indexed_at,
-                row.format_version,
-            ),
+            "VALUES (:name, :source_path, :mode, :step_count, :description, :indexed_at, :format_version) "
+            "ON CONFLICT DO NOTHING",
+            values,
         )
+        if not inserted.rowcount:
+            conn.execute(
+                "UPDATE workflow_index SET source_path=:source_path, mode=:mode, step_count=:step_count, "
+                "description=:description, indexed_at=:indexed_at, format_version=:format_version "
+                "WHERE name=:name",
+                values,
+            )
         conn.commit()
 
 

@@ -94,13 +94,18 @@ def record_refusal(plan_id: str, workflow_name: str) -> None:
     journal = get_event_settings()["enabled"] is True
     now = _now()
     with closing_transaction(_connect()) as conn:
-        conn.execute(
+        inserted = conn.execute(
             "INSERT INTO workflow_plan_request "
             "(plan_id, workflow_name, first_requested_at, last_requested_at) VALUES (?, ?, ?, ?) "
-            "ON CONFLICT(plan_id) DO UPDATE SET last_requested_at = "
-            "MAX(last_requested_at, excluded.last_requested_at)",
+            "ON CONFLICT DO NOTHING",
             (plan_id, workflow_name, now, now),
         )
+        if not inserted.rowcount:
+            conn.execute(
+                "UPDATE workflow_plan_request SET last_requested_at = MAX(last_requested_at, ?) "
+                "WHERE plan_id = ?",
+                (now, plan_id),
+            )
         row = conn.execute(
             "SELECT first_requested_at FROM workflow_plan_request WHERE plan_id = ?",
             (plan_id,),
