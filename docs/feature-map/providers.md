@@ -16,6 +16,8 @@ session-store retention facts, which were checked against commits
 `5ef8121a8cf0640c7e8969c29945c21326fda41a` (a store with an unreadable
 subdirectory is kept), and the dispatch-status, `mode=full` and `mode=last` facts,
 which were checked against commit `c3e0a7ece847e46e948aa577f8c950b0cfa96b61`.
+The failed-turn entries under `omp` and `vibe` were checked against the change that
+added them (pull request #2171).
 
 ## What exists
 
@@ -55,6 +57,8 @@ Claude Code supports per-profile and server-default cache lifetime and
 compaction settings. Codex supports a compaction threshold. With neither a
 profile override nor a CAO default, the provider uses its own settings.
 [Profile and provider support](../agent-profile.md#cache-lifetime-and-compaction).
+An agent can set them up with `cao setup show lower-cost`
+([guide](../setup/lower-cost.md)).
 
 ## How a user reaches it
 
@@ -169,6 +173,11 @@ including when the terminal omits the column (for example, `ESC [ H`).
   [tool-restrictions.md](../tool-restrictions.md#claude-code-built-ins-cao-always-removes)).
   An agent with `"*"`, or one running on a CAO older than that change, still has it. Read
   the pane with `GET /terminals/<terminal-id>/output?mode=full`.
+- **A 409 "bare shell" means that Claude Code has exited, but not always.** CAO refuses input
+  when the pane's foreground process has the shell's name again. A `claude` started again by
+  hand through a bash script without `exec` shows that name too, and is refused while it runs.
+  If the first launch used such a script, the terminal has no check, and input after an exit
+  still goes into the shell ([claude-code.md](../claude-code.md#after-claude-code-exits)).
 - **Ephemeral Claude Code helpers are cut down further.** `Agent`, `Task`, `Monitor`,
   `Skill`, `AskUserQuestion`, `EnterPlanMode` and `ExitPlanMode` are removed whatever the
   grant (`utils/tool_mapping.py:208-218`). A helper that "can't use skills" is expected:
@@ -276,6 +285,12 @@ including when the terminal omits the column (for example, `ESC [ H`).
   permanently if the start failed (`services/terminal_service.py:4083-4128`;
   `providers/kiro_cli.py:588`, `821`, `888`). Check `identity_verified` on
   `GET /sessions/{name}/terminals`. Other providers show `null`.
+- **A Kiro launch can be refused in one folder and work in another.** An agent of the
+  launched name in `.kiro/agents/` of the launch folder, or of a parent up to the home
+  folder, refuses the launch before any window exists, on v2 as well
+  (`check_kiro_workspace_agent` in `providers/kiro_workspace.py`;
+  [kiro-cli.md](../kiro-cli.md#common-issues), 8). When you test a launch, use a folder
+  without such an agent.
 - **Kiro v3 runs only on listed kiro-cli versions.** 2.35.1 is measured. The listed
   versions from 2.36.0 through 3.1.0 are pending and refused unless the operator
   opts in with `kiro.v3_allow_unverified_versions`. Any other version is refused with
@@ -317,6 +332,12 @@ including when the terminal omits the column (for example, `ESC [ H`).
   [inbox recovery](../omp-cli.md#inbox-recovery) checks the current band or
   box and retries Enter only for a matching, complete draft. Replay the
   captures with `uv run pytest test/providers/test_omp_composer.py`.
+- **`error` can mean a failed turn while OMP still runs.** CAO then types a person's
+  direct send from the web dashboard, and refuses other text. The rule is the same as
+  for Vibe: see "`error` does not always mean that the CLI is gone" under
+  [vibe](#vibe). For OMP, the foreground process must be named exactly `omp`. If OMP
+  reports no turn within 15 seconds of that send, the status reads `error` again and
+  CAO refuses the next message ([omp-cli.md](../omp-cli.md)).
 
 ## cursor_cli
 
@@ -356,10 +377,23 @@ including when the terminal omits the column (for example, `ESC [ H`).
   `blocked` or `error` within 15 seconds (a swallowed Enter), the status reads
   `error`, also on a silent pane (`status_recheck_on_empty_buffer`), so the previous
   turn's answer is never read as this message's. CAO sends no input to a terminal in
-  `error`: submit the message or start a turn in the tmux pane
+  this `error`: submit the message or start a turn in the tmux pane
   ([tmux.md](../tmux.md)); that turn reads `error` until Vibe reports `blocked`,
   `error` or `done` (next entry). A message sent during a running turn keeps that
   turn's status ([vibe-cli.md](../vibe-cli.md#status)).
+- **`error` does not always mean that the CLI is gone.** `dispatch_input` refuses text in
+  `error`, with one exception: `POST /terminals/<terminal-id>/input` with
+  `allow_failed_turn=true` and neither an `orchestration_type` nor a `sender_id`, when
+  OMP or Vibe itself reported a failed turn
+  (`BaseProvider.error_is_failed_turn`) and the foreground process is in the provider's
+  `foreground_commands`. Only the web dashboard sets the parameter; it is for a
+  person's direct send, and an agent-side caller must not set it. Any client
+  with write scope can. The log names the foreground process that was refused.
+  `assign`, `handoff`, the inbox and `/exit` stay refused, and `cao session send`
+  refuses in the client. Special keys are still sent in `error`, and refused only when
+  the pane is back at its launch shell. An inbox message waits, but it is marked
+  `FAILED` if the turn fails between the inbox's status read and the send. Details:
+  [omp-cli.md](../omp-cli.md), [vibe-cli.md](../vibe-cli.md#status).
 - **A Vibe turn that CAO did not send keeps the status before it.** Until CAO sends a
   message, `StatusMonitor._apply_detection_locked` does not let a `working` report
   replace a sticky `idle`, `completed`, `waiting_user_answer` or `error`
@@ -403,6 +437,11 @@ No in-depth entries yet. Facts checked so far:
   or "command not found: opencode"); another program's "command not found" does
   not. `get_status_from_screen` (the pyte viewport) does not apply this gate.
   Once CAO has seen OpenCode in front, a return to the shell fails immediately.
+  On the herdr backend none of these shell checks run, during init or later. Error text in
+  the pane still fails the launch at once; otherwise it ends with the init timeout.
+- `codex`: a shell in front ends the start, but not on the herdr backend, where a slow
+  shell hook looks the same. If Codex exits during its start there, the start ends with
+  the init timeout, or the first message is refused if the screen looked ready.
 - `cursor_cli`: the binary is called `agent` (see above).
 
 Entries for `copilot_cli`, `antigravity_cli`, `grok_cli`

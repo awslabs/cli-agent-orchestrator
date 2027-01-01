@@ -138,9 +138,37 @@ class TestSettleRetry:
 
         asyncio.run(go())
 
-    def test_delivers_again_after_the_flush_wait(self, env):
+    @pytest.fixture
+    def waits(self, monkeypatch):
+        """The retry waits, held until end_waits(): no real clock, so a slow
+        machine can't end one too early or too late."""
+        delays, over = [], asyncio.Event()
+
+        async def held_sleep(delay):
+            delays.append(delay)
+            await over.wait()
+
+        monkeypatch.setattr(mod.asyncio, "sleep", held_sleep)
+        return delays, over
+
+    @staticmethod
+    async def end_waits(svc, waits):
+        [retry] = svc._settling.values()
+        waits[1].set()  # a replaced wait ends too: it must not deliver
+        await asyncio.wait_for(retry, 60)
+        await svc.drain()
+
+    def test_delivers_again_after_the_flush_wait(self, env, waits):
         svc, _, deliver, *_ = env
-        self.run_and_wait(svc, status(1, "t1", "idle"))
+
+        async def go():
+            await svc.handle(status(1, "t1", "idle"))
+            await svc.drain()
+            assert deliver.call_count == 1
+            await self.end_waits(svc, waits)
+
+        asyncio.run(go())
+        assert waits[0] == [mod.SETTLE_RETRY_S]
         assert [c.args[0] for c in deliver.call_args_list] == ["aaaa0001", "aaaa0001"]
 
     @pytest.mark.parametrize("state", ["working", "blocked"])
@@ -154,7 +182,7 @@ class TestSettleRetry:
         self.run_and_wait(svc, status(1, "t1", "idle"), ev(2, "finished", "t1"))
         assert deliver.call_count == 1
 
-    def test_repeated_idle_keeps_one_retry(self, env):
+    def test_repeated_idle_keeps_one_retry(self, env, waits):
         svc, _, deliver, *_ = env
 
         async def go():
@@ -162,11 +190,11 @@ class TestSettleRetry:
             await svc.drain()
             await svc.handle(status(2, "t1", "done"))
             await svc.drain()
-            assert len(svc._settling) == 1
-            await asyncio.sleep(0.3)
-            await svc.drain()
+            assert deliver.call_count == 2
+            await self.end_waits(svc, waits)
 
         asyncio.run(go())
+        assert waits[0] == [mod.SETTLE_RETRY_S] * 2
         assert deliver.call_count == 3  # two immediate, one retry
 
 

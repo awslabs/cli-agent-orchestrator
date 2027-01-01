@@ -227,6 +227,8 @@ class OpenCodeCliProvider(BaseProvider):
         self._shell_baseline = await asyncio.to_thread(
             get_backend().get_pane_current_command, self.session_name, self.window_name
         )
+        if not get_backend().foreground_shows_start:
+            self._shell_baseline = None  # no exit check there, not even after the start
         command = self._build_launch_command()
         self._startup_history = strip_terminal_escapes(
             await asyncio.to_thread(get_backend().get_history, self.session_name, self.window_name)

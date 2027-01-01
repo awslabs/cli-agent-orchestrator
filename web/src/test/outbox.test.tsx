@@ -293,3 +293,59 @@ describe('when the browser storage is nearly full', () => {
     expect([stored('sending'), stored('draft')]).toEqual([null, null])
   })
 })
+
+// The tests above replace api.sendInput, so they can't see what the request says.
+describe('every send of a draft asks for the retry after a failed turn (#2132)', () => {
+  const requests: string[] = []
+  const input = (message: string) => `/terminals/alpha001/input?message=${message}&refuse_if_waiting=true&allow_failed_turn=true`
+
+  /** Answer the requests with these statuses in turn, then with 200. */
+  function answer(...statuses: number[]) {
+    vi.mocked(api.sendInput).mockRestore()
+    requests.length = 0
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      requests.push(url)
+      return new Response(JSON.stringify({ success: true, detail: 'no' }), { status: statuses.shift() ?? 200 })
+    }))
+  }
+  afterEach(() => { vi.unstubAllGlobals() })
+
+  it('on the first send, and again after a refusal', async () => {
+    answer(409)
+    render(page())
+    type(overview(), 'retry')
+    send(overview())
+    await settle()
+    expect(field(live())).toHaveValue('retry')
+    send(live())
+    await settle()
+    expect(requests).toEqual([input('retry'), input('retry')])
+    expect(field(live())).toHaveValue('')
+  })
+
+  it('when a text that may have arrived is sent again', async () => {
+    answer(503)
+    render(page())
+    type(overview(), 'retry')
+    send(overview())
+    await settle()
+    send(overview())
+    send(overview(), 'Send again')
+    await settle()
+    expect(requests).toEqual([input('retry'), input('retry')])
+  })
+
+  it('when a draft kept over a reload is sent, and not before', async () => {
+    answer()
+    sessionStorage.setItem('cao.sent.alpha001', 'retry')
+    render(page())
+    await settle()
+    expect(field(overview())).toHaveValue('retry')
+    // Only a person's tap may carry the flag: the page itself sends nothing again.
+    expect(requests).toEqual([])
+    send(overview())
+    send(overview(), 'Send again')
+    await settle()
+    expect(requests).toEqual([input('retry')])
+  })
+})
