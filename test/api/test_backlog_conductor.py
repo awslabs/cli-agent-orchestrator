@@ -946,7 +946,8 @@ def test_a_dependency_release_row_changes_nothing(cao, tmp_path):
         with closing_transaction(sqlite3.connect(database)) as connection:
             for task_id in (body["task_id"], str(uuid4())):
                 connection.execute(
-                    "INSERT INTO task_events VALUES (?,?,?,?,?,?)",
+                    "INSERT INTO task_events (id,task_id,kind,actor,created_at,payload) "
+                    "VALUES (?,?,?,?,?,?)",
                     (
                         str(uuid4()),
                         task_id,

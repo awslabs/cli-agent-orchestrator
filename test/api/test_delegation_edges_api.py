@@ -4,6 +4,7 @@ Terminal IDs are 8 lowercase hex characters (TerminalId), so the fixtures use
 hex IDs rather than short names.
 """
 
+from test.fixtures.database_file import use_database_file
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from cli_agent_orchestrator.models.delegation import EdgeSource
@@ -89,7 +90,7 @@ def test_inbox_post_applies_edge_rules(client):
 
 
 def test_create_terminal_replay_after_interrupted_init_closes_wait_and_notifies_once(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, request
 ):
     import asyncio
 
@@ -102,13 +103,8 @@ def test_create_terminal_replay_after_interrupted_init_closes_wait_and_notifies_
     from cli_agent_orchestrator.services import delegation_callback_service as svc
     from cli_agent_orchestrator.services import terminal_service as ts
 
-    db_path = tmp_path / "cao.db"
-    monkeypatch.setattr(db, "DATABASE_URL", f"sqlite:///{db_path}")
-    engine = db.create_engine(f"sqlite:///{db_path}", connect_args={"check_same_thread": False})
-    monkeypatch.setattr(db, "engine", engine)
-    monkeypatch.setattr(
-        db, "SessionLocal", db.sessionmaker(autocommit=False, autoflush=False, bind=engine)
-    )
+    engine = use_database_file(monkeypatch, tmp_path / "cao.db")
+    request.addfinalizer(engine.dispose)
     db.init_db()
 
     caller, worker = "a1" * 4, "b2" * 4
