@@ -365,6 +365,57 @@ class TestHerdrBackendCommands:
         assert backend.session_exists("cao-test") is False
 
     @patch("subprocess.run")
+    def test_session_exists_returns_false_on_lookup_failure(self, mock_run, backend):
+        """Lenient session_exists still collapses lookup failures to False."""
+        failed = _completed(returncode=1)
+        failed.stderr = "daemon unavailable"
+        mock_run.return_value = failed
+
+        assert backend.session_exists("cao-test") is False
+
+    @patch("subprocess.run")
+    def test_session_exists_strict_true_and_false(self, mock_run, backend):
+        """session_exists_strict returns True when present and False when absent."""
+        mock_run.side_effect = [
+            _completed(
+                _make_workspace_list_response([{"label": "cao-test", "workspace_id": "w1"}])
+            ),
+            _completed(_make_workspace_list_response([{"label": "other", "workspace_id": "w1"}])),
+        ]
+
+        assert backend.session_exists_strict("cao-test") is True
+        assert backend.session_exists_strict("cao-test") is False
+
+    @patch("subprocess.run")
+    def test_session_exists_strict_raises_on_nonzero_exit(self, mock_run, backend):
+        """session_exists_strict must fail closed when workspace list exits non-zero (#2241)."""
+        failed = _completed(returncode=1)
+        failed.stderr = "secret /tmp/sock error"
+        mock_run.return_value = failed
+
+        with pytest.raises(TerminalBackendError, match="workspace list failed") as exc_info:
+            backend.session_exists_strict("cao-test")
+        assert "secret /tmp/sock error" not in str(exc_info.value)
+
+    @patch("subprocess.run")
+    @pytest.mark.parametrize(
+        "stdout",
+        [
+            "not json",
+            json.dumps({"result": {"error": "daemon unavailable"}}),
+            json.dumps({"result": {"workspaces": "bad"}}),
+            json.dumps({"result": {"workspaces": ["not-a-dict"]}}),
+            json.dumps({"result": None}),
+        ],
+    )
+    def test_session_exists_strict_raises_on_malformed_output(self, mock_run, backend, stdout):
+        """session_exists_strict must fail closed on unparseable or unexpected JSON (#2241)."""
+        mock_run.return_value = _completed(stdout)
+
+        with pytest.raises(TerminalBackendError):
+            backend.session_exists_strict("cao-test")
+
+    @patch("subprocess.run")
     def test_list_sessions(self, mock_run, backend):
         """list_sessions returns workspace labels."""
         ws = [
@@ -772,11 +823,12 @@ class TestHerdrBackendCommands:
 
     @patch("subprocess.run")
     def test_kill_session_calls_workspace_close(self, mock_run, backend):
-        """kill_session should resolve workspace_id then call herdr workspace close <id>."""
+        """kill_session resolves workspace_id, closes it, and confirms absence."""
         ws = [{"label": "cao-test", "workspace_id": "w_abc123"}]
         mock_run.side_effect = [
             _completed(_make_workspace_list_response(ws)),  # _resolve_workspace_id
             _completed(),  # workspace close
+            _completed(_make_workspace_list_response([])),  # post-close confirmation
         ]
 
         result = backend.kill_session("cao-test")
@@ -787,6 +839,38 @@ class TestHerdrBackendCommands:
         assert "close" in close_call
         assert "w_abc123" in close_call
         assert "--label" not in close_call
+        confirm_call = mock_run.call_args_list[2][0][0]
+        assert "workspace" in confirm_call
+        assert "list" in confirm_call
+        assert "cao-test" not in backend._workspace_cache
+
+    @patch("subprocess.run")
+    def test_kill_session_returns_false_when_workspace_still_present(self, mock_run, backend):
+        """kill_session returns False when close exits 0 but workspace stays listed (#2241)."""
+        ws = [{"label": "cao-test", "workspace_id": "w_abc123"}]
+        mock_run.side_effect = [
+            _completed(_make_workspace_list_response(ws)),  # _resolve_workspace_id
+            _completed(),  # workspace close reports success
+            _completed(_make_workspace_list_response(ws)),  # still listed!
+        ]
+
+        assert backend.kill_session("cao-test") is False
+        assert "cao-test" not in backend._workspace_cache
+
+    @patch("subprocess.run")
+    def test_kill_session_returns_false_when_post_close_check_fails(self, mock_run, backend):
+        """kill_session returns False when post-close workspace list fails (#2241)."""
+        ws = [{"label": "cao-test", "workspace_id": "w_abc123"}]
+        failed = _completed(returncode=1)
+        failed.stderr = "daemon unavailable"
+        mock_run.side_effect = [
+            _completed(_make_workspace_list_response(ws)),  # _resolve_workspace_id
+            _completed(),  # workspace close reports success
+            failed,  # cannot confirm
+        ]
+
+        assert backend.kill_session("cao-test") is False
+        assert "cao-test" not in backend._workspace_cache
 
     @patch("subprocess.run")
     def test_send_keys_calls_send_text_then_enter(self, mock_run, backend):

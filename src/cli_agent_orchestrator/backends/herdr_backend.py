@@ -405,15 +405,37 @@ class HerdrBackend(TerminalBackend):
 
     def session_exists(self, session_name: str) -> bool:
         """Check if a workspace with the given label exists."""
+        try:
+            return self.session_exists_strict(session_name)
+        except TerminalBackendError:
+            return False
+
+    def session_exists_strict(self, session_name: str) -> bool:
+        """Check if a workspace with the given label exists, raising on lookup error."""
         result = self._run_herdr(["workspace", "list"], check=False)
         if result.returncode != 0:
-            return False
+            logger.error(
+                "herdr workspace list failed (exit %s)\nstderr: %s",
+                result.returncode,
+                result.stderr.strip(),
+            )
+            raise TerminalBackendError(
+                f"herdr workspace list failed (exit {result.returncode}; "
+                "stderr is in the cao-server log)"
+            )
         try:
             data = self._parse_herdr_json(result.stdout)
-            workspaces = data.get("workspaces", []) if isinstance(data, dict) else data
-            return any(ws.get("label") == session_name for ws in workspaces)
-        except (json.JSONDecodeError, KeyError):
-            return False
+        except json.JSONDecodeError as e:
+            raise TerminalBackendError(f"Failed to parse herdr workspace list output: {e}") from e
+        if isinstance(data, dict):
+            workspaces = data.get("workspaces")
+        elif isinstance(data, list):
+            workspaces = data
+        else:
+            workspaces = None
+        if not isinstance(workspaces, list) or not all(isinstance(ws, dict) for ws in workspaces):
+            raise TerminalBackendError("Unexpected herdr workspace list response shape")
+        return any(ws.get("label") == session_name for ws in workspaces)
 
     def list_sessions(self) -> List[Dict[str, str]]:
         """List all herdr workspaces as sessions."""
@@ -435,18 +457,32 @@ class HerdrBackend(TerminalBackend):
             return []
 
     def kill_session(self, session_name: str) -> bool:
-        """Close a herdr workspace by workspace_id (herdr only accepts id, not --label)."""
+        """Close a herdr workspace by workspace_id (herdr only accepts id, not --label).
+
+        Confirms the workspace is absent via ``session_exists_strict`` before
+        returning True so a close that reports success without removing the
+        workspace (or an unverifiable close) fails closed (#2241).
+        """
         try:
             workspace_id = self._resolve_workspace_id(session_name)
         except TerminalBackendError:
             logger.warning(f"kill_session: workspace '{session_name}' not found")
             return False
         result = self._run_herdr(["workspace", "close", workspace_id], check=False)
-        if result.returncode == 0:
-            self._workspace_cache.pop(session_name, None)
-            logger.info(f"Killed herdr workspace: {session_name}")
-            return True
-        return False
+        if result.returncode != 0:
+            return False
+        self._workspace_cache.pop(session_name, None)
+        try:
+            if self.session_exists_strict(session_name):
+                logger.warning(
+                    f"kill_session: workspace '{session_name}' still present after close"
+                )
+                return False
+        except TerminalBackendError as e:
+            logger.warning(f"kill_session: could not verify workspace '{session_name}' closed: {e}")
+            return False
+        logger.info(f"Killed herdr workspace: {session_name}")
+        return True
 
     # --- Window/tab lifecycle ---
 
