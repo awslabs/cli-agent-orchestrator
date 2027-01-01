@@ -12,6 +12,7 @@ from unittest.mock import MagicMock, call, patch
 import pytest
 
 from cli_agent_orchestrator.backends.base import TerminalCleanupOutcome
+from cli_agent_orchestrator.clients import tmux as tmux_module
 from cli_agent_orchestrator.clients.tmux import TERMINAL_ID_OPTION, TERMINAL_MARK_OPTION
 
 SESSION = "cao-x"
@@ -167,6 +168,33 @@ class TestAbsence:
 
         assert result.outcome is TerminalCleanupOutcome.ABSENT
 
+    def test_absent_when_the_hinted_session_vanishes_between_listings(self, tmux):
+        tmux.server.cmd.side_effect = [list_sessions_result([SESSION]), list_sessions_result()]
+        tmux.server.sessions.get.return_value = None
+
+        result = tmux.cleanup_terminal_exact("tid-1", SESSION, WINDOW)
+
+        assert result.outcome is TerminalCleanupOutcome.ABSENT
+        tmux.server.sessions.get.assert_called_once_with(session_name=SESSION, default=None)
+        assert tmux.server.cmd.call_count == 2
+
+    def test_absent_when_unhinted_sessions_vanish_between_listings(self, tmux):
+        tmux.server.cmd.side_effect = [list_sessions_result([SESSION]), list_sessions_result()]
+        tmux.server.sessions = []
+
+        result = tmux.cleanup_terminal_exact("tid-1")
+
+        assert result.outcome is TerminalCleanupOutcome.ABSENT
+        assert tmux.server.cmd.call_count == 2
+
+    def test_absent_when_unhinted_cleanup_lists_only_browser_views(self, tmux):
+        tmux.server.cmd.return_value = list_sessions_result(["caoweb-1234"])
+
+        result = tmux.cleanup_terminal_exact("tid-1")
+
+        assert result.outcome is TerminalCleanupOutcome.ABSENT
+        assert tmux.server.cmd.call_count == 1
+
     def test_absent_when_no_tmux_server_is_running(self, tmux):
         tmux.server.cmd.return_value = list_sessions_result(
             returncode=1,
@@ -177,12 +205,32 @@ class TestAbsence:
 
         assert result.outcome is TerminalCleanupOutcome.ABSENT
 
+    def test_absent_when_the_missing_socket_has_no_live_server(self, tmux, monkeypatch):
+        socket_path = "/tmp/tmux-1000/default"
+        tmux.server.cmd.return_value = list_sessions_result(
+            returncode=1,
+            stderr=[f"error connecting to {socket_path} (No such file or directory)"],
+        )
+        liveness = MagicMock(return_value=tmux_module._SERVER_ABSENT)
+        monkeypatch.setattr(tmux_module, "_tmux_server_liveness", liveness)
+
+        result = tmux.cleanup_terminal_exact("tid-1", SESSION, WINDOW)
+
+        assert result.outcome is TerminalCleanupOutcome.ABSENT
+        liveness.assert_called_once_with(socket_path)
+
     def test_absent_when_the_label_is_free_and_no_id_matches(self, tmux):
         use(tmux, session(windows=[window(name="unrelated", terminal_id="tid-other")]))
 
         result = tmux.cleanup_terminal_exact("tid-1", SESSION, WINDOW)
 
         assert result.outcome is TerminalCleanupOutcome.ABSENT
+
+
+def test_strict_session_lookup_finds_the_listed_session(tmux):
+    tmux.server.cmd.return_value = list_sessions_result([SESSION])
+
+    assert tmux.session_exists_strict(SESSION) is True
 
 
 class TestUnknown:
