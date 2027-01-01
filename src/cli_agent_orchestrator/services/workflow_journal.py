@@ -41,7 +41,7 @@ import sqlite3
 from dataclasses import dataclass
 from typing import Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
-from cli_agent_orchestrator.clients.schema_migrations import SchemaRetryableError
+from cli_agent_orchestrator.clients.schema_migrations import SchemaRetryableError, has_column
 from cli_agent_orchestrator.services.workflow_errors import ReplayDivergenceError
 from cli_agent_orchestrator.utils.sqlite_connection import closing_transaction
 
@@ -400,6 +400,14 @@ def _journal_schema_is_present(conn: sqlite3.Connection) -> bool:
 # Writes (engine write-through, business-logic-model §1). Each is one short
 # transaction; the ``with conn`` context commits on success / rolls back on error.
 # ---------------------------------------------------------------------------
+def _run_name_fields(conn: sqlite3.Connection, run_id: str) -> tuple[str, str, tuple[str, ...]]:
+    # Keep the table shape stable from inspection through the INSERT.
+    conn.execute("BEGIN IMMEDIATE")
+    if has_column(conn, "workflow_run", "run_name"):
+        return ", run_name", ", ?", (run_id,)
+    return "", "", ()
+
+
 def insert_run(
     run_id: str,
     workflow_name: str,
@@ -432,12 +440,13 @@ def insert_run(
     dispatch / resumability (code-generation-plan CONTRADICTION #4).
     """
     with closing_transaction(_connect()) as conn:
+        column, placeholder, value = _run_name_fields(conn, run_id)
         conn.execute(
             "INSERT INTO workflow_run "
             "(run_id, workflow_name, spec_snapshot, inputs_json, state, "
             " current_step_id, started_at, finished_at, tier, generation, manifest_json, "
-            " caller_id, memory_digest) "
-            "VALUES (?, ?, ?, ?, ?, NULL, ?, NULL, ?, ?, ?, ?, ?)",
+            f" caller_id, memory_digest{column}) "
+            f"VALUES (?, ?, ?, ?, ?, NULL, ?, NULL, ?, ?, ?, ?, ?{placeholder})",
             (
                 run_id,
                 workflow_name,
@@ -450,7 +459,8 @@ def insert_run(
                 manifest_json,
                 caller_id,
                 memory_digest,
-            ),
+            )
+            + value,
         )
 
 
@@ -493,12 +503,13 @@ def insert_run_with_steps(
     composes the same two INSERTs into one transaction for the async path.
     """
     with closing_transaction(_connect()) as conn:
+        column, placeholder, value = _run_name_fields(conn, run_id)
         conn.execute(
             "INSERT INTO workflow_run "
             "(run_id, workflow_name, spec_snapshot, inputs_json, state, "
             " current_step_id, started_at, finished_at, tier, generation, manifest_json, "
-            " caller_id) "
-            "VALUES (?, ?, ?, ?, ?, NULL, ?, NULL, ?, ?, ?, ?)",
+            f" caller_id{column}) "
+            f"VALUES (?, ?, ?, ?, ?, NULL, ?, NULL, ?, ?, ?, ?{placeholder})",
             (
                 run_id,
                 workflow_name,
@@ -510,7 +521,8 @@ def insert_run_with_steps(
                 generation,
                 manifest_json,
                 caller_id,
-            ),
+            )
+            + value,
         )
         conn.executemany(
             "INSERT OR REPLACE INTO workflow_run_step "
