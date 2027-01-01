@@ -26,13 +26,13 @@ def _is_fresh(read_at: datetime, now: datetime, max_age: timedelta) -> bool:
     return timedelta(0) <= now - read_at <= max_age
 
 
-def _read_history(provider: str, now: datetime) -> Account | None:
+def _read_history(providers: Collection[str], now: datetime) -> dict[str, Account]:
     """Treat unavailable history as a cache miss without logging private paths."""
     try:
-        return history.load_fresh(MAX_AGE, now).get(provider)
+        return history.load_fresh(MAX_AGE, now, providers=providers)
     except OSError as problem:
-        LOGGER.warning(type(problem).__name__)
-        return None
+        LOGGER.warning("quota history read failed: %s", type(problem).__name__)
+        return {}
 
 
 def _write_history(account: Account) -> None:
@@ -40,7 +40,7 @@ def _write_history(account: Account) -> None:
     try:
         history.append((account,))
     except OSError as problem:
-        LOGGER.warning(type(problem).__name__)
+        LOGGER.warning("quota history write failed: %s", type(problem).__name__)
 
 
 class AccountQuotasPlugin(CaoPlugin):
@@ -51,21 +51,27 @@ class AccountQuotasPlugin(CaoPlugin):
         cache: dict[str, Account] = {}
         locks = {provider: anyio.Lock() for provider in READERS}
 
-        async def refresh(provider: str) -> None:
+        def _cache_is_fresh(provider: str, now: datetime) -> bool:
+            """Return whether the in-memory reading for ``provider`` is still fresh."""
+            cached = cache.get(provider)
+            if cached is None:
+                return False
+            max_age = (
+                ERROR_MAX_AGE if cached.error and cached.error != UNLIMITED_NOTICE else MAX_AGE
+            )
+            return _is_fresh(cached.read_at, now, max_age)
+
+        async def refresh(provider: str, stored: Account | None) -> None:
             """Refresh a missing or stale reading under its provider's lock.
 
             :param provider: The account to check.
+            :param stored: Fresh reading preloaded from shared history, if any.
             """
             async with locks[provider]:
                 now = datetime.now(timezone.utc)
-                cached = cache.get(provider)
-                max_age = MAX_AGE
-                if cached and cached.error and cached.error != UNLIMITED_NOTICE:
-                    max_age = ERROR_MAX_AGE
-                if cached is not None and _is_fresh(cached.read_at, now, max_age):
+                if _cache_is_fresh(provider, now):
                     return
-                stored = await anyio.to_thread.run_sync(_read_history, provider, now)
-                if stored is not None:
+                if stored is not None and _is_fresh(stored.read_at, now, MAX_AGE):
                     cache[provider] = stored
                     return
                 fresh = (await read_accounts((provider,)))[provider]
@@ -80,9 +86,12 @@ class AccountQuotasPlugin(CaoPlugin):
             :returns: Supported accounts in reader order.
             """
             needed = [provider for provider in READERS if provider in providers]
+            now = datetime.now(timezone.utc)
+            missing = [provider for provider in needed if not _cache_is_fresh(provider, now)]
+            disk = await anyio.to_thread.run_sync(_read_history, missing, now) if missing else {}
             async with anyio.create_task_group() as group:
                 for provider in needed:
-                    group.start_soon(refresh, provider)
+                    group.start_soon(refresh, provider, disk.get(provider))
             return {provider: cache[provider] for provider in needed}
 
         @mcp.tool(annotations={"readOnlyHint": True})
