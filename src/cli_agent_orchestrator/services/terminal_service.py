@@ -7579,6 +7579,21 @@ def _schedule_deferred_init(
             if header_refusal and e.reason:
                 kind = e.reason.value
                 message = notice = f"The first task was refused ({log_state}). {e}"
+                if task_dispatched:
+                    # The refusal's own text says "did not type" and "send again". That is
+                    # true for the re-send only: the task itself is in the pane (#882).
+                    why = "CAO cannot read which Kiro agent is running"
+                    if e.reason == TerminalInputBlockedReason.AGENT_CHANGED:
+                        why = "the terminal now runs another Kiro agent"
+                        if isinstance(e.__cause__, KiroAgentIdentityError):
+                            why += f", '{e.__cause__.observed}' and not '{e.__cause__.agent}'"
+                    message = notice = (
+                        f"The first task was typed into worker {terminal_id}'s pane at least "
+                        "once, but CAO could not confirm that it started, and a retry was "
+                        f"refused: {why}. The task may still be in the input box, or it may "
+                        "have run. Check the input box and the worker's output before you send "
+                        "the task again."
+                    )
             await asyncio.to_thread(
                 _persist_initial_delivery,
                 terminal_id,

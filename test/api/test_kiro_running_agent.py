@@ -505,3 +505,48 @@ async def test_a_refused_first_task_is_not_reported_as_an_open_prompt(reason, ca
     assert notify.call_args.kwargs["delete_worker"] is False
     for text in (persist.call_args.kwargs["message"], notify.call_args.args[1]):
         assert text == "The first task was refused (task not yet delivered). the header says why"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("screen", "in_composer", "reason", "why"),
+    [
+        (_PLAN, True, _CHANGED, "another Kiro agent, 'Plan' and not 'developer'."),
+        (_PLAN, None, _CHANGED, "another Kiro agent, 'Plan' and not 'developer'."),
+        (_HIDDEN, None, _UNREADABLE, "CAO cannot read which Kiro agent is running."),
+    ],
+    ids=["changed-at-enter", "changed-at-resend", "hidden-at-resend"],
+)
+async def test_a_refused_retry_says_the_first_task_was_typed(
+    terminal, monkeypatch, screen, in_composer, reason, why
+):
+    """The task is in the pane, so "did not type … send again" could run it twice."""
+    ts = terminal_service
+
+    async def no_start(*_args, **_kwargs):
+        terminal.screens = [screen]
+        return False
+
+    persist, notify = MagicMock(), MagicMock()
+    monkeypatch.setattr(terminal.provider, "initialize", AsyncMock(return_value=True))
+    monkeypatch.setattr(ts, "_record_kiro_identity_verified", AsyncMock())
+    monkeypatch.setattr(ts, "_audit_kiro_attestation", AsyncMock())
+    monkeypatch.setattr(ts, "_wait_for_post_dispatch_start", no_start)
+    monkeypatch.setattr(ts, "_worker_is_started_direct", lambda *_a, **_k: False)
+    monkeypatch.setattr(ts, "_message_in_composer", lambda *_a, **_k: in_composer)
+    monkeypatch.setattr(ts, "_clear_deferred_init_external_owner", AsyncMock())
+    monkeypatch.setattr(ts, "_persist_initial_delivery", persist)
+    monkeypatch.setattr(ts, "_notify_caller_of_deferred_failure", notify)
+
+    await ts._schedule_deferred_init(
+        terminal.provider, _TID, "task", OrchestrationType.ASSIGN, None
+    )
+
+    assert (_typed(terminal), _keys(terminal)) == (["task"], [])
+    assert persist.call_args.kwargs["kind"] == reason.value
+    assert persist.call_args.kwargs["typed"] is True
+    assert notify.call_args.kwargs["delete_worker"] is False
+    for text in (persist.call_args.kwargs["message"], notify.call_args.args[1]):
+        assert "was typed into worker" in text and why in text
+        assert "Check the input box and the worker's output before you send the task" in text
+        assert "did not type" not in text and "then send again" not in text
