@@ -1026,7 +1026,8 @@ class ClaudeCodeProvider(BaseProvider):
                 pre_write_hook()
             sock.sendall(data)
             sock.shutdown(socket.SHUT_WR)
-            # Claude closes the connection without sending a receipt.
+            # After SHUT_WR, wait for Claude's EOF because it sends no receipt.
+            # A timeout leaves delivery uncertain. Retrying could send the message twice.
             sock.recv(1024)
 
     @classmethod
@@ -1557,6 +1558,8 @@ class ClaudeCodeProvider(BaseProvider):
                 # A slow pane read must not extend the optional socket probe.
                 try:
                     output = await asyncio.wait_for(history, remaining)
+                except TimeoutError:
+                    break
                 except (
                     LibTmuxException,
                     OSError,
@@ -1571,7 +1574,7 @@ class ClaudeCodeProvider(BaseProvider):
                         self.terminal_id,
                         type(exc).__name__,
                     )
-                    break
+                    return await asyncio.to_thread(self._disable_socket_for_launch, profile)
             for line in output.splitlines():
                 prefix, _, result = line.partition(" ")
                 if prefix != marker:
@@ -1581,6 +1584,9 @@ class ClaudeCodeProvider(BaseProvider):
                 if not version:
                     if required:
                         raise ProviderError(unreadable)
+                    logger.warning(
+                        "Unreadable Claude Code version for %s, using paste", self.terminal_id
+                    )
                     return await asyncio.to_thread(self._disable_socket_for_launch, profile)
                 cli_version = tuple(map(int, version.groups()))
                 for flag, (name, setting) in overrides.items():
@@ -1597,11 +1603,17 @@ class ClaudeCodeProvider(BaseProvider):
                             name,
                         )
                 if check_socket and cli_version < (2, 1, 224):
+                    logger.info(
+                        "Claude Code %s for %s is too old for the inbox socket, using paste",
+                        version.group(),
+                        self.terminal_id,
+                    )
                     return await asyncio.to_thread(self._disable_socket_for_launch, profile)
                 return command
             await asyncio.sleep(min(0.1, deadline - time.monotonic()))
         if required:
             raise ProviderError(unreadable)
+        logger.warning("Claude Code version probe timed out for %s, using paste", self.terminal_id)
         return await asyncio.to_thread(self._disable_socket_for_launch, profile)
 
     @staticmethod

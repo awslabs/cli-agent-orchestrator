@@ -1,6 +1,7 @@
 """Unit tests for Claude Code provider."""
 
 import json
+import logging
 import os
 import re
 import shlex
@@ -1602,11 +1603,59 @@ async def test_initialize_socket_uses_pane_cli(socket_home, monkeypatch, wrapper
 
 
 @pytest.mark.asyncio
-async def test_socket_probe_ignores_a_version_that_arrives_too_late(socket_home, monkeypatch):
+@pytest.mark.parametrize(
+    ("history", "level", "message"),
+    [
+        (
+            "CAO_CONTEXT_00000000 2.1.223",
+            logging.INFO,
+            "Claude Code 2.1.223 for worker is too old for the inbox socket, using paste",
+        ),
+        (
+            "CAO_CONTEXT_00000000 banner",
+            logging.WARNING,
+            "Unreadable Claude Code version for worker, using paste",
+        ),
+        (None, logging.WARNING, "Claude Code version probe timed out for worker, using paste"),
+        (
+            TmuxLookupError("listing failed"),
+            logging.WARNING,
+            "Could not read the Claude Code version for worker, using paste: TmuxLookupError",
+        ),
+    ],
+    ids=["old", "unreadable", "timeout", "read-error"],
+)
+async def test_socket_probe_logs_paste_fallback(socket_home, caplog, history, level, message):
+    """Report exactly one reason when the version probe falls back to paste.
+
+    :param socket_home: Private directory for the provisional socket.
+    :param caplog: Capture the provider's fallback log.
+    :param history: Pane output, a read error, or None for an expired probe.
+    :param level: Expected log severity.
+    :param message: Expected reason and terminal identifier.
+    """
+    provider = ClaudeCodeProvider("worker", "s", "w")
+    command = provider._build_claude_command(None)
+    with (
+        patch.object(claude_code, "uuid4", return_value=UUID(int=0)),
+        patch.object(claude_code, "get_backend") as backend,
+        caplog.at_level(logging.INFO, logger=claude_code.__name__),
+    ):
+        backend.return_value.get_history.side_effect = [history]
+        await provider._check_context_launch(command, timeout=0 if history is None else 1)
+    assert not provider.has_messaging_socket
+    assert caplog.record_tuples == [(claude_code.__name__, level, message)]
+
+
+@pytest.mark.asyncio
+async def test_socket_probe_ignores_a_version_that_arrives_too_late(
+    socket_home, monkeypatch, caplog
+):
     """A slow history read cannot enable the socket after the probe deadline.
 
     :param socket_home: Private socket directory.
     :param monkeypatch: Shorten the optional probe budget and fix its nonce.
+    :param caplog: Capture the timeout while the pane read is still in progress.
     """
     monkeypatch.setattr(claude_code, "_SOCKET_TIMEOUT", 0.05)
     monkeypatch.setattr(claude_code, "uuid4", lambda: UUID(int=0))
@@ -1619,6 +1668,7 @@ async def test_socket_probe_ignores_a_version_that_arrives_too_late(socket_home,
         launch = await provider._check_context_launch(command, timeout=1)
     assert "--messaging-socket-path" not in launch
     assert not provider.has_messaging_socket
+    assert caplog.messages == ["Claude Code version probe timed out for worker, using paste"]
 
 
 @pytest.mark.asyncio
