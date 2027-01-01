@@ -57,10 +57,12 @@ class TerminalInputBlockedError(Exception):
 
     Two raise sites share this one exception, both in services/terminal_service.py's
     send_input(), and each sets ``reason`` so the catcher can tell them apart:
-    1. The terminal's provider process has exited (status ERROR) -- refuse to type into what is
-       now a bare shell, since queued input would execute as arbitrary commands. Raised with
-       ``reason=TerminalInputBlockedReason.PROVIDER_ERROR``. Permanent: no later sweep can
-       deliver into a bare shell, so inbox_service marks the batch FAILED.
+    1. The terminal's status is ERROR: its provider process may have exited -- refuse to type into
+       what may now be a bare shell, since queued input would execute as arbitrary commands.
+       Raised with ``reason=TerminalInputBlockedReason.PROVIDER_ERROR``. ERROR can also be a
+       failed turn of a provider that still runs; only a caller that passes
+       ``allow_failed_turn`` is let through then (#2132). inbox_service treats the refusal as
+       permanent in both cases and marks the batch FAILED.
     2. An orchestrated message -- any ``OrchestrationType`` (assign, handoff, send_message, and
        any member added later; the set is derived from the enum, see #896) -- would answer a
        prompt still showing WAITING_USER_ANSWER -- refuse, since only a real answer_user_prompt

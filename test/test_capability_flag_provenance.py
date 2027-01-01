@@ -71,6 +71,18 @@ LATCH_READERS: dict[str, tuple[str, str]] = {
         "test/services/test_status_monitor.py::TestCopilotStaleWaitingCapture::"
         "test_new_input_invalidates_waiting_capture_evidence",
     ),
+    "_apply_detection_locked": (
+        "lets an opted-in provider release WAITING_USER_ANSWER on PROCESSING only when "
+        "_waiting_observed_this_turn_locked says the dialog was read from the pane",
+        "test/services/test_status_monitor.py::TestStickyLatching::"
+        "test_opted_in_release_ignores_a_waiting_nothing_observed",
+    ),
+    "_waiting_observed_this_turn_locked": (
+        "the provenance rule for WAITING: cached WAITING counts only with a stamp "
+        "newer than the turn's dispatch generation",
+        "test/services/test_status_monitor.py::TestStickyLatching::"
+        "test_opted_in_release_needs_a_waiting_newer_than_the_dispatch",
+    ),
     "_schedule_stale_capture_confirmation.arm": (
         "only decides whether to arm a timer; the confirming read runs the gates in "
         "_fresh_capture_pane_status",
