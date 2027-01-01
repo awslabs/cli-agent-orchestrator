@@ -24,6 +24,7 @@ what is open. If you remove or rename a table, do the same with its line.
 | `backlog_component_schema` | no | none | no | Version numbers of the backlog tables |
 | `backlog_conductors` | yes | from `backlog_workplaces` | yes | The agent that leads a workplace. The key is the workplace name |
 | `backlog_dependencies` | yes | from `backlog_workplaces` | yes | Which item waits for which. The key holds the workplace name |
+| `backlog_github_change_requests` | yes | from `backlog_workplaces` | yes | When a reviewer asked for changes, for the facts in `backlog_github_facts`. The key holds the workplace name |
 | `backlog_github_facts` | yes | from `backlog_workplaces` | yes | What GitHub said about a source. The key holds the workplace name |
 | `backlog_group_approvals` | yes | from `backlog_workplaces` | yes | Approved groups of items. The key holds the workplace name |
 | `backlog_history` | yes | from `backlog_workplaces` | no | Events of a workplace, with a running number and a random id |
