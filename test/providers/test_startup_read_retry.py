@@ -123,7 +123,8 @@ async def test_claude_startup_read_retry(
         (first, original), (second, retry), *_ = read_calls
         assert first.closed and first is not second
         assert original["id"] != retry["id"]
-        assert original["params"] == retry["params"]
+        # The history may hang for minutes; the screen can be read all the same.
+        assert retry["params"] == {**original["params"], "lines": 0}
         after_original = requests.index((first, original)) + 1
         assert [
             (conn, r["method"]) for conn, r in requests[after_original : after_original + 2]

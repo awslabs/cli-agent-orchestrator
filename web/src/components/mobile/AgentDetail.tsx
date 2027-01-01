@@ -71,7 +71,7 @@ export function AgentDetail({ terminalId, onBack }: AgentDetailProps) {
           <div className="flex min-w-0 items-center gap-2">
             <h2 className="truncate text-lg font-semibold text-white">{name}</h2>
             {terminal?.ephemeral === true && <span className="text-[10px] text-amber-300">ephemeral</span>}
-            {terminal && <StatusBadge status={terminal.status} />}
+            {terminal && <StatusBadge status={terminal.status} notice={terminal.history_unavailable} />}
           </div>
           {terminal && !compact && (
             <p className="truncate text-sm text-gray-500">

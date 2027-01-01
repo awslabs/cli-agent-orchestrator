@@ -21,7 +21,7 @@ if TYPE_CHECKING:
     from cli_agent_orchestrator.models.agent_profile import AgentProfile
 
 from cli_agent_orchestrator.agent_plugins.mcp_delivery import with_plugin_mcp as _with_plugin_mcp
-from cli_agent_orchestrator.backends.base import TerminalReplyTimeoutError
+from cli_agent_orchestrator.backends.base import HistoryUnavailableError, TerminalReplyTimeoutError
 from cli_agent_orchestrator.backends.registry import get_backend
 from cli_agent_orchestrator.constants import CAO_HOME_DIR
 from cli_agent_orchestrator.models.provider_context import (
@@ -1757,17 +1757,24 @@ class ClaudeCodeProvider(BaseProvider):
             outer_timeout = get_server_settings()["provider_init_timeout"]
         outer_deadline = time.monotonic() + outer_timeout
         read_retry_available = True
+        screen_only = False
 
         async def read_history(**options: Any) -> str:
-            nonlocal read_retry_available
+            nonlocal read_retry_available, screen_only
             read = get_backend().get_history
+            if screen_only:
+                options = {**options, "visible_only": True}
             try:
                 return await asyncio.to_thread(read, self.session_name, self.window_name, **options)
-            except TerminalReplyTimeoutError:
+            except TerminalReplyTimeoutError as exc:
                 # herdr-app waits up to 10 seconds each for the terminal lookup and screen read.
                 if not read_retry_available or outer_deadline - time.monotonic() < 20:
                     raise
                 read_retry_available = False
+                if isinstance(exc, HistoryUnavailableError):
+                    # No history for now. The screen can be read, and has the prompts.
+                    screen_only = True
+                    options = {**options, "visible_only": True}
                 return await asyncio.to_thread(read, self.session_name, self.window_name, **options)
 
         last_prompt_time = time.monotonic()

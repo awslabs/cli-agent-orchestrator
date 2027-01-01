@@ -293,6 +293,8 @@ export interface Terminal {
   agent_profile: string | null
   status: string | null
   status_generation?: number | null
+  /** Present, in plain words, while CAO can't read the terminal's history. */
+  history_unavailable?: string
   last_active: string | null
 }
 
@@ -316,6 +318,7 @@ export interface TerminalMeta {
   /** Live status, lowercase (`idle`, `processing`, ...). Set by GET /sessions/{name}
       from the status monitor; absent on other routes that return terminal rows. */
   status?: string | null
+  history_unavailable?: string
 }
 
 /**

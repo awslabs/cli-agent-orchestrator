@@ -248,7 +248,9 @@ from cli_agent_orchestrator.services.settings_service import (
 from cli_agent_orchestrator.services.status_monitor import status_monitor
 from cli_agent_orchestrator.services.step_output_store import _validate_key_part
 from cli_agent_orchestrator.services.terminal_service import (
+    HISTORY_UNAVAILABLE,
     TERMINAL_RANGE_MAX_LENGTH,
+    HistoryUnavailableError,
     IdempotencyKeyNotFound,
     IdempotentCreateFailed,
     InputNotSentError,
@@ -6669,6 +6671,9 @@ async def get_terminal_working_directory(
         )
 
 
+_HISTORY_REFUSAL = f"{HISTORY_UNAVAILABLE}. Nothing was typed: try again in a few minutes."
+
+
 class PromptAnswerRequest(BaseModel):
     answer: Optional[str] = None
     key: Optional[str] = None
@@ -6758,6 +6763,8 @@ async def answer_terminal_prompt(
     def dispatch() -> Dict:
         with _hold_prompt_answer_lock(terminal_id):
             terminal = terminal_service.get_terminal(terminal_id)
+            if terminal.get("history_unavailable"):
+                raise HistoryUnavailableError()
             if terminal.get("status") != "waiting_user_answer":
                 raise HTTPException(
                     status_code=409, detail="Terminal is not waiting for a user answer"
@@ -6852,6 +6859,8 @@ async def answer_terminal_prompt(
         raise HTTPException(status_code=404, detail=str(exc))
     except TerminalNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
+    except HistoryUnavailableError:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=_HISTORY_REFUSAL)
     except TerminalInputBlockedError as exc:
         raise HTTPException(status_code=409, detail=str(exc))
     except Exception as exc:
@@ -6932,6 +6941,8 @@ async def send_terminal_input(
         if get_backend().supports_event_inbox():
             boundary = None
         return {"success": True, "dispatch_boundary": boundary}
+    except HistoryUnavailableError:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=_HISTORY_REFUSAL)
     except TerminalInputBlockedError as e:
         if refuse_if_waiting and e.reason == TerminalInputBlockedReason.WAITING_USER_ANSWER:
             raise HTTPException(
@@ -6968,6 +6979,8 @@ async def send_terminal_key(
         # Blocking tmux send-keys — off the loop.
         success = await asyncio.to_thread(terminal_service.send_special_key, terminal_id, key)
         return {"success": success}
+    except HistoryUnavailableError:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=_HISTORY_REFUSAL)
     except TerminalInputBlockedError as e:
         # send_special_key carries typed text (#1074), so it is refused
         # the same way /input is: a conflict with the terminal's state, not a

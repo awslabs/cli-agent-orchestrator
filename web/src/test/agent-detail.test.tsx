@@ -85,6 +85,19 @@ describe('AgentDetail', () => {
       expect(screen.queryByText('ephemeral')).toBeNull()
     }
   })
+  it('says next to the status that the history is missing for now', async () => {
+    const notice = "CAO can't read this terminal's history right now, so messages wait"
+    const get = vi.spyOn(api, 'getTerminal').mockResolvedValue(terminal({ status: 'idle', history_unavailable: notice }))
+    render(<AgentDetail terminalId="review01" onBack={() => {}} />)
+    await settle()
+    expect(screen.getByText('Idle')).toBeInTheDocument()
+    expect(screen.getByText(notice)).toBeInTheDocument()
+    cleanup()
+    get.mockResolvedValue(terminal({ status: 'idle' }))
+    render(<AgentDetail terminalId="review01" onBack={() => {}} />)
+    await settle()
+    expect(screen.queryByText(notice)).toBeNull()
+  })
   it('names the agent, its session and its status in words', async () => {
     vi.spyOn(api, 'getTerminal').mockResolvedValue(terminal())
     render(<AgentDetail terminalId="review01" onBack={() => {}} />)

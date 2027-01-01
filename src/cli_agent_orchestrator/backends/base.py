@@ -31,6 +31,20 @@ class TerminalReplyTimeoutError(TerminalBackendError):
     """The backend request was sent, but its reply did not arrive in time."""
 
 
+# What a person reads about a terminal in this state (API, web page, output).
+HISTORY_UNAVAILABLE = "CAO can't read this terminal's history right now"
+
+
+class HistoryUnavailableError(InputNotSentError, TerminalReplyTimeoutError):
+    """A history read got no answer. Until one works, CAO neither reads history nor types.
+
+    A send raises it only before anything was typed. The same call works later.
+    """
+
+    def __init__(self, message: str = HISTORY_UNAVAILABLE) -> None:
+        super().__init__(message)
+
+
 class TerminalNotFoundError(TerminalBackendError):
     """Raised when a terminal/pane cannot be found or resolved."""
 
@@ -433,6 +447,13 @@ class TerminalBackend(ABC):
             Terminal output as a string
         """
         ...
+
+    def history_unavailable(self, terminal_id: str) -> bool:
+        """Whether history reads and input raise :class:`HistoryUnavailableError` for now.
+
+        ``visible_only`` reads still work. Only herdr-app can get into this state.
+        """
+        return False
 
     @property
     @abstractmethod

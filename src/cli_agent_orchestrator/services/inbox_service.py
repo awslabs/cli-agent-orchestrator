@@ -15,7 +15,11 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional, Set, Tuple
 
-from cli_agent_orchestrator.backends.base import InputNotSentError, TerminalNotFoundError
+from cli_agent_orchestrator.backends.base import (
+    HistoryUnavailableError,
+    InputNotSentError,
+    TerminalNotFoundError,
+)
 from cli_agent_orchestrator.backends.registry import get_backend
 from cli_agent_orchestrator.clients.database import (
     close_edges_replied_by,
@@ -568,6 +572,8 @@ class InboxService:
             return DELIVERY_DEFERRED
 
         # Before the first step with an effect: a held message is left as it is.
+        if terminal_service.history_unavailable(terminal_id) is True:
+            return DELIVERY_DEFERRED
         waits = self._person_is_typing(terminal_id, messages[0].id)
         if waits:
             return DELIVERY_DEFERRED
@@ -772,6 +778,9 @@ class InboxService:
                     payload={"inbox_id": message.id, "attempts": message.delivery_attempts + 1},
                 )
             self._settle_reply_edges(terminal_id, batch)
+        except HistoryUnavailableError:
+            # Not typed, and no failed attempt: the sweep delivers it once history works.
+            requeued_pending = self._put_back(terminal_id, batch, report)
         except TerminalNotFoundError as e:
             # Pane not resolvable yet (e.g. a herdr pane that isn't mapped
             # for this window). Treat as transient: reset to PENDING so the
