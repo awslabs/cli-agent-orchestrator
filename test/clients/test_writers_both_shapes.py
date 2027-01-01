@@ -4,6 +4,7 @@ import json
 import re
 import sqlite3
 from contextlib import closing
+from test.clients.store_sql import check_sql_errors
 from test.clients.test_journal_task_backlog_ownership import _apply
 from test.clients.test_schema_upgrade_from_releases import SCHEMAS, release_db  # noqa: F401
 from test.services.test_backlog import enqueue
@@ -50,12 +51,28 @@ def _owned_defaults(connection):
             migrations.rebuild_table(connection, table, definition, {}, change_columns=changed)
 
 
+@pytest.fixture(autouse=True)
+def store_sql():
+    with check_sql_errors() as errors:
+        yield errors
+
+
 @pytest.fixture(params=(1, 2), ids=("legacy", "owned"))
 def shape(request, release_db, monkeypatch):
     monkeypatch.setattr(plan_requests, "DATABASE_FILE", release_db)
-    settings_service.SETTINGS_FILE.write_text(json.dumps({"events": {"enabled": True}}))
+    settings_service.SETTINGS_FILE.write_text(
+        json.dumps(
+            {
+                "events": {"enabled": True},
+                "memory": {"entities": {"enabled": True}, "learning_enabled": True},
+                "ephemeral": {"enabled": True},
+            }
+        )
+    )
     database.init_db()
     backlog.migrate(release_db)
+    backlog.migrate_attempts(release_db)
+    backlog.migrate_wakes(release_db)
     if request.param == 2:
         step = migrations.Migration(2, "test_owned_defaults", _owned_defaults, True, False)
         monkeypatch.setattr(migrations, "MIGRATIONS", (*migrations.MIGRATIONS, step))
@@ -110,11 +127,17 @@ def test_task_journal_and_session_writers(shape, tmp_path):
             ).fetchall() == [("first",), ("second",)]
 
 
-def test_plan_and_workflow_writers(shape, tmp_path):
+def test_plan_and_workflow_writers(shape, tmp_path, store_sql):
     path, _ = shape
     plan_requests.record_refusal("plan", "first")
     plan_requests.record_refusal("plan", "second")
-    with pytest.raises(sqlite3.IntegrityError):
+    with (
+        store_sql.expect(
+            sqlite3.IntegrityError,
+            "NOT NULL constraint failed: workflow_plan_request.workflow_name",
+        ),
+        pytest.raises(sqlite3.IntegrityError),
+    ):
         plan_requests.record_refusal("plan", None)
     with closing_transaction(sqlite3.connect(path)) as connection:
         assert connection.execute("SELECT workflow_name FROM workflow_plan_request").fetchall() == [

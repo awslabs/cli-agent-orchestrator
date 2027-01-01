@@ -6,6 +6,7 @@ import os
 import uuid
 from contextvars import ContextVar
 from datetime import datetime, timedelta, timezone
+from threading import Lock
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -1085,6 +1086,24 @@ def finalize_launch_record_if_terminal_gone(record_id: int, *, end_reason: str) 
         return False
 
 
+_write_warning_lock = Lock()
+_write_warning_kinds: dict[str, set[str]] = {}
+
+
+def _warn_write_failure(operation: str, error: Exception | None = None) -> None:
+    """Log each failure kind once until a successful call resets it."""
+    with _write_warning_lock:
+        if error is None:
+            _write_warning_kinds.pop(operation, None)
+            return
+        kind = type(error).__name__
+        kinds = _write_warning_kinds.setdefault(operation, set())
+        if kind in kinds:
+            return
+        kinds.add(kind)
+    logger.warning("%s write failed (%s)", operation, kind)
+
+
 def record_launch_status_event(
     terminal_id: str, status: str, observed_at: Optional[datetime] = None
 ) -> None:
@@ -1105,8 +1124,10 @@ def record_launch_status_event(
                 )
             )
             db.commit()
-    except Exception as e:
-        logger.debug(f"Launch status event record failed for {terminal_id}: {e}")
+    except Exception as error:
+        _warn_write_failure("Launch status event", error)
+    else:
+        _warn_write_failure("Launch status event")
 
 
 def _launch_window_lower(db: Any, terminal_id: str) -> Optional[datetime]:
@@ -5513,8 +5534,12 @@ def record_project_alias(project_id: str, alias: str, kind: str) -> None:
                 existing.project_id = project_id
                 existing.kind = kind
                 db.commit()
-    except Exception as e:
-        logger.debug(f"record_project_alias failed (non-fatal): {e}")
+            else:
+                return
+    except Exception as error:
+        _warn_write_failure("Project alias", error)
+    else:
+        _warn_write_failure("Project alias")
 
 
 class ProjectAliasLookupUnavailableError(RuntimeError):
