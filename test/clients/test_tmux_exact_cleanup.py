@@ -74,7 +74,17 @@ def session(name=SESSION, windows=()):
     return obj
 
 
+def list_sessions_result(names=(), *, returncode=0, stderr=()):
+    """A ``server.cmd`` result for ``list-sessions -F #{session_name}``."""
+    result = MagicMock()
+    result.returncode = returncode
+    result.stdout = list(names)
+    result.stderr = list(stderr)
+    return result
+
+
 def use(tmux, sess):
+    tmux.server.cmd.return_value = list_sessions_result([sess.name])
     tmux.server.sessions.get.return_value = sess
 
 
@@ -150,7 +160,18 @@ class TestAbsence:
         assert result.outcome is TerminalCleanupOutcome.ABSENT
 
     def test_absent_when_the_session_is_gone(self, tmux):
+        tmux.server.cmd.return_value = list_sessions_result([])
         tmux.server.sessions.get.return_value = None
+
+        result = tmux.cleanup_terminal_exact("tid-1", SESSION, WINDOW)
+
+        assert result.outcome is TerminalCleanupOutcome.ABSENT
+
+    def test_absent_when_no_tmux_server_is_running(self, tmux):
+        tmux.server.cmd.return_value = list_sessions_result(
+            returncode=1,
+            stderr=["no server running on /tmp/tmux-1000/default"],
+        )
 
         result = tmux.cleanup_terminal_exact("tid-1", SESSION, WINDOW)
 
@@ -165,6 +186,37 @@ class TestAbsence:
 
 
 class TestUnknown:
+    def test_unknown_when_list_sessions_fails_while_window_is_open(self, tmux):
+        """A failed list-sessions must never be collapsed into ABSENT."""
+        live = window(name=WINDOW, terminal_id="tid-1", panes=[pane("%1")])
+        use(tmux, session(windows=[live]))
+        tmux.server.cmd.return_value = list_sessions_result(
+            returncode=1,
+            stderr=["error connecting to /tmp/tmux-1000/default (Permission denied)"],
+        )
+
+        result = tmux.cleanup_terminal_exact("tid-1", SESSION, WINDOW)
+
+        assert result.outcome is TerminalCleanupOutcome.UNKNOWN
+        live.kill.assert_not_called()
+
+    def test_unknown_when_libtmux_returns_none_for_a_live_session(self, tmux):
+        """Libtmux swallows (LibTmuxException, OSError) and returns empty."""
+        tmux.server.cmd.return_value = list_sessions_result([SESSION])
+        tmux.server.sessions.get.return_value = None
+
+        result = tmux.cleanup_terminal_exact("tid-1", SESSION, WINDOW)
+
+        assert result.outcome is TerminalCleanupOutcome.UNKNOWN
+
+    def test_unknown_when_unhinted_libtmux_returns_empty_for_live_sessions(self, tmux):
+        tmux.server.cmd.return_value = list_sessions_result([SESSION])
+        tmux.server.sessions = []
+
+        result = tmux.cleanup_terminal_exact("tid-1")
+
+        assert result.outcome is TerminalCleanupOutcome.UNKNOWN
+
     def test_unknown_when_the_identity_scan_cannot_be_read(self, tmux):
         use(tmux, SwitchableSession())
         tmux.server.sessions.get.return_value.unreadable = True
@@ -206,6 +258,25 @@ class TestUnknown:
             sess.unreadable = True
 
         target.kill.side_effect = kill_then_break_windows
+
+        result = tmux.cleanup_terminal_exact("tid-1", SESSION, WINDOW)
+
+        assert result.outcome is TerminalCleanupOutcome.UNKNOWN
+        target.kill.assert_called_once()
+
+    def test_unknown_when_post_close_list_sessions_fails(self, tmux):
+        target = pane("%5", terminal_id="tid-1", mark=WINDOW)
+        host = window(name="cao-agents", panes=[target])
+        sess = session(windows=[host])
+        use(tmux, sess)
+
+        def kill_then_break_list_sessions():
+            tmux.server.cmd.return_value = list_sessions_result(
+                returncode=1,
+                stderr=["error connecting to /tmp/tmux-1000/default (Permission denied)"],
+            )
+
+        target.kill.side_effect = kill_then_break_list_sessions
 
         result = tmux.cleanup_terminal_exact("tid-1", SESSION, WINDOW)
 

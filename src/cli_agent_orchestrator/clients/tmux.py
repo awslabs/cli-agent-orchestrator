@@ -2563,19 +2563,52 @@ class TmuxClient:
         ``None`` is the only "positively gone" answer here: it means the hinted
         session does not exist, so no pane inside it can carry the id.
 
+        Libtmux's ``Server.sessions`` swallows ``(LibTmuxException, OSError)``
+        and returns an empty ``QueryList``, which would make a failed
+        ``list-sessions`` look identical to a dead server or gone session. Check
+        ``_list_session_names_strict`` first (and re-check if libtmux comes back
+        empty for a name tmux just listed) so a listing failure fails closed.
+
         Raises:
-            TmuxLookupError: The session listing could not be parsed.
+            TmuxLookupError: The session listing failed or could not be parsed.
         """
+        names = self._list_session_names_strict("which tmux sessions exist")
         if session_name:
+            if session_name not in names:
+                return None
             session = self._find_session(session_name)
-            return None if session is None else [session]
+            if session is None:
+                # Either the session vanished between calls or libtmux swallowed
+                # a listing error. Re-check strictly rather than guessing absent.
+                if session_name not in self._list_session_names_strict(
+                    f"whether tmux session '{session_name}' exists"
+                ):
+                    return None
+                raise TmuxLookupError(
+                    f"tmux session '{session_name}' exists but could not be read via libtmux"
+                )
+            return [session]
         # Browser views link the agent's own window, so scanning them would find
         # the same terminal id twice and refuse the cleanup as ambiguous.
-        return [
+        expected = [name for name in names if not is_web_view_session(name)]
+        if not expected:
+            return []
+        sessions = [
             session
             for session in self._read_listing("list-sessions", lambda: list(self.server.sessions))
             if not is_web_view_session(session.name)
         ]
+        if not sessions:
+            remaining = [
+                name
+                for name in self._list_session_names_strict("which tmux sessions exist")
+                if not is_web_view_session(name)
+            ]
+            if remaining:
+                raise TmuxLookupError(
+                    "tmux reported live session(s) but libtmux returned an empty session list"
+                )
+        return sessions
 
     def _scan_terminal_identity(
         self,
@@ -2935,26 +2968,32 @@ class TmuxClient:
                 f"the lookup itself failed with {type(exc).__name__}: {exc}"
             ) from exc
 
-    def _classify_session_lookup(self, session_name: str) -> bool:
-        """``session_exists_strict`` without the exception normalisation."""
+    def _list_session_names_strict(self, description: str) -> List[str]:
+        """List live tmux session names, returning ``[]`` only on confirmed no-server.
+
+        Uses ``Server.cmd`` directly because libtmux's ``Server.sessions``
+        swallows ``(LibTmuxException, OSError)`` and returns an empty
+        ``QueryList``. Raises ``TmuxLookupError`` whenever ``list-sessions``
+        fails without positive evidence that no server is listening.
+        """
         result = self.server.cmd("list-sessions", "-F", "#{session_name}")
 
         if result.returncode == 0:
-            return session_name in result.stdout
+            return [str(line) for line in result.stdout]
 
         stderr_lines = [str(line) for line in result.stderr]
         stderr = " ".join(stderr_lines)
         lowered = stderr.lower()
 
         if any(marker in lowered for marker in _NO_SERVER_STDERR_MARKERS):
-            return False
+            return []
 
         if any(marker in lowered for marker in _SOCKET_MISSING_STDERR_MARKERS):
             socket_path = _connect_error_socket_path(stderr_lines)
             if socket_path is not None:
                 liveness = _tmux_server_liveness(socket_path)
                 if liveness == _SERVER_ABSENT:
-                    return False
+                    return []
                 verdict = (
                     "a tmux server is still bound to it"
                     if liveness == _SERVER_ALIVE
@@ -2962,17 +3001,22 @@ class TmuxClient:
                     "determined on this host"
                 )
                 raise TmuxLookupError(
-                    f"could not determine whether tmux session '{session_name}' "
-                    f"exists: the tmux socket {socket_path} is gone from the "
-                    f"filesystem and {verdict}, so the session may be alive. A "
-                    "tmp-cleaner unlinking the socket does this; "
+                    f"could not determine {description}: the tmux socket {socket_path} "
+                    f"is gone from the filesystem and {verdict}, so the session may be "
+                    "alive. A tmp-cleaner unlinking the socket does this; "
                     "`kill -USR1 <server-pid>` makes the server recreate it."
                 )
 
         raise TmuxLookupError(
-            f"could not determine whether tmux session '{session_name}' exists: "
+            f"could not determine {description}: "
             f"list-sessions exited {result.returncode} "
             f"({stderr or 'no error output'})"
+        )
+
+    def _classify_session_lookup(self, session_name: str) -> bool:
+        """``session_exists_strict`` without the exception normalisation."""
+        return session_name in self._list_session_names_strict(
+            f"whether tmux session '{session_name}' exists"
         )
 
     def get_pane_working_directory(self, session_name: str, window_name: str) -> Optional[str]:
