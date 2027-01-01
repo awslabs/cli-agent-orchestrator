@@ -165,7 +165,7 @@ def _real_writer(rig: ActionsRig, port: int) -> None:
     rig.actions._factory = lambda url, obs: CaoWriter(
         f"http://127.0.0.1:{port}", observer=obs, connect_timeout_not_sent=True
     )
-    rig.actions._start_wait = lambda *_: (0.3, None)  # type: ignore[assignment,method-assign,return-value]
+    rig.actions._start_wait = lambda *_: 0.3  # type: ignore[assignment,method-assign,return-value]
 
 
 def test_a_read_timeout_on_a_real_socket_is_still_starting(tmp_path: Path) -> None:

@@ -50,6 +50,8 @@ _OUTPUT_MODES = ("full", "last", "screen")
 START_REASON_HEADER = "X-CAO-Start-Reason"
 START_PROVIDER_HEADER = "X-CAO-Start-Provider"
 START_INIT_TIMEOUT_FOLLOWS_SETTING_HEADER = "X-CAO-Start-Init-Timeout-Follows-Setting"
+START_INIT_TIMEOUT_SECONDS_HEADER = "X-CAO-Start-Init-Timeout-Seconds"
+START_INIT_TIMEOUT_SETTING_HEADER = "X-CAO-Start-Init-Timeout-Setting"
 
 
 MAX_INIT_TIMEOUT = 86400  # a provider_init_timeout above a day is not believed
@@ -81,9 +83,11 @@ def extract_cao_start_failure(headers: Any) -> Dict[str, Any]:
 
     ``headers`` is the response's headers (anything with a case-insensitive ``get``, as
     ``HTTPError.headers`` is). Returns ``reason`` (a lower-case code), with ``provider`` (a
-    provider name) and ``init_timeout_follows_setting`` (a bool) when CAO said them, and an empty
-    dict for a response that says no reason (an older CAO, or not CAO). The body is never read:
-    CAO's text is not this app's to show.
+    provider name), ``init_timeout_follows_setting`` (a bool), ``init_timeout_seconds`` (the
+    ``provider_init_timeout`` the failed wait read, 1 s to a day) and ``init_timeout_setting``
+    (``server`` or ``profile``: where that value came from) when CAO said them, and an empty dict
+    for a response that says no reason (an older CAO, or not CAO). The body is never read: CAO's
+    text is not this app's to show.
     """
     get = getattr(headers, "get", None)
     if not callable(get):
@@ -98,6 +102,14 @@ def extract_cao_start_failure(headers: Any) -> Dict[str, Any]:
     follows = get(START_INIT_TIMEOUT_FOLLOWS_SETTING_HEADER)
     if follows in ("true", "false"):
         failure["init_timeout_follows_setting"] = follows == "true"
+    seconds = get(START_INIT_TIMEOUT_SECONDS_HEADER)
+    if isinstance(seconds, str) and re.fullmatch(r"[1-9][0-9]{0,5}", seconds):
+        value = init_timeout_value(int(seconds))
+        if value is not None:
+            failure["init_timeout_seconds"] = value
+    setting = get(START_INIT_TIMEOUT_SETTING_HEADER)
+    if setting in ("server", "profile"):
+        failure["init_timeout_setting"] = setting
     return failure
 
 
@@ -590,15 +602,14 @@ class CaoClient:
             raise ShelfError("cao_incompatible", "CAO inbox is not a list")
         return [r for r in data[:100] if isinstance(r, dict)]
 
-    def profile_allowance(
-        self, name: str, read_timeout: float = READ_TIMEOUT
-    ) -> Tuple[int, Optional[int]]:
+    def profile_allowance(self, name: str, read_timeout: float = READ_TIMEOUT) -> int:
         """CAO's ``start_allowance_seconds`` for a Start of profile ``name``
         (``GET /agents/profiles/{name}/start-allowance``, in CAO releases after 2.8.0): how long
-        CAO's own clients wait for ``POST /sessions``, and the ``provider_init_timeout`` that
-        allowance is for (the profile's own when it has one; None when CAO did not say a number
-        this app believes). Anything else raises, a refused read as any other and an answer
-        without the allowance as ``cao_incompatible``: a Start is never sized from a guess."""
+        CAO's own clients wait for ``POST /sessions``. Anything else raises, a refused read as any
+        other and an answer without the number as ``cao_incompatible``: a Start is never sized
+        from a guess. (The ``provider_init_timeout`` that answer says is not the one a failed
+        Start names: CAO's start failure says the value its provider's wait read, pr-review F4 on
+        c2aa71df.)"""
         if not name or len(name) > 200:
             raise ShelfError("invalid_request", "agent_profile must be 1 to 200 characters")
         path = "/agents/profiles/" + urllib.parse.quote(name, safe="") + "/start-allowance"
@@ -610,7 +621,7 @@ class CaoClient:
         )
         if value is None:
             raise ShelfError("cao_incompatible", "CAO did not say how long the start may take")
-        return value, init_timeout_value(data.get("provider_init_timeout"))
+        return value
 
     def list_profiles(self) -> List[Dict[str, Any]]:
         data = self._request("GET", "/agents/profiles")

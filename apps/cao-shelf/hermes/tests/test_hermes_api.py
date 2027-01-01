@@ -560,7 +560,7 @@ class _StubWriter:
         self.allowance_reads.append(name)
         if isinstance(self.allowance, Exception):
             raise self.allowance
-        return self.allowance, 60
+        return self.allowance
 
     def create_session(self, **kwargs):
         self.read_timeouts.append(kwargs["read_timeout"])

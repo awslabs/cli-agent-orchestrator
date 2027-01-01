@@ -501,11 +501,17 @@ installed).
 - **The kiro_cli CLI started but did not become ready within CAO's start limit. Raise CAO's
   provider_init_timeout (now 60 s), or choose another provider.** CAO gave up on the CLI. The
   provider is named (here `kiro_cli`, which CAO uses when neither you nor the profile chose
-  one). The number is the profile's own `provider_init_timeout` when it sets one, else the
-  server's, as that machine's CAO said it for this profile right before the Start; a CAO that did
-  not say it (2.8.0 or earlier) gets the sentence without a number. Set
-  `CAO_PROVIDER_INIT_TIMEOUT` for `cao-server` (or the profile's `provider_init_timeout` when the
-  profile sets one), or type another **Provider**.
+  one). The number is the `provider_init_timeout` the provider's wait read, as that machine's
+  CAO said it with the failure. When CAO says that value was the profile's own, the sentence
+  says **Raise the profile's provider_init_timeout**: set `provider_init_timeout` in the
+  profile. Otherwise set `CAO_PROVIDER_INIT_TIMEOUT` for `cao-server`: `kiro_cli`, `cursor_cli`
+  and `omp` read only that one, whatever the profile sets. A CAO that did not say the number gets
+  the sentence without one. Or type another **Provider**.
+- **The mcode CLI started but did not become ready within its own start limit, which CAO's
+  provider_init_timeout does not change.** The provider waited a fixed time, or a floor above
+  `provider_init_timeout` (MiniMax Code and Kimi 120 s, Qwen and Antigravity 180 s, at CAO's
+  default 60 s), so raising the setting below that floor changes nothing. Check that the CLI
+  starts by itself, or type another **Provider**.
 
 ### Stop a session, or clean up stale ones
 

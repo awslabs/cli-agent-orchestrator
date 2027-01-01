@@ -70,7 +70,7 @@ The package uses only the Python standard library (3.11 or newer). Nothing in it
 | `cao_shelf/validation.py` | Closed-schema validator for request bodies. Unknown fields are rejected. |
 | `cao_shelf/errors.py` | Error envelope and the codes the API contract allows. |
 | `cao_shelf/served.py` | Hermes only: the profile a host served a call in (`served_profile`) and the check of the profile a write expects (`expect_profile`, `wrong_profile`); the backend clock on every RPC answer and on the REST shelf route's (`served_at`; `stamped`) and a write's time limit in it (`expires_at`, `request_expired`), which `actions.py` keeps before each CAO call. |
-| `cao_shelf/options.py` | `HostOptions`: what a host turns on beyond the behaviour every host shares, all off by default. Kiro Crew's server (`http.App`) turns none on, so it behaves as it always has. The Hermes host turns them all on (`hermes/dashboard/plugin_api.py`, `OPTIONS`): `result_unknown` for a write CAO got but did not answer, the ask's check budget and the stop lock wait (`write_bounds`), connecting to `localhost`'s loopback numbers resolved once (`loopback_numbers`), a connect timeout counted as nothing sent (`connect_timeout_not_sent`), the Start wait from CAO's own allowance (`start_wait_from_cao`), a reason per refused Start (`start_error_reasons`) and prompts read with `mode=screen` (`screen_prompts`). See api-contract.md, "Hermes only" and "Host options". |
+| `cao_shelf/options.py` | `HostOptions`: what a host turns on beyond the behaviour every host shares, all off by default. Kiro Crew's server (`http.App`) turns none on, so it behaves as it always has. The Hermes host turns them all on (`hermes/dashboard/plugin_api.py`, `OPTIONS`): `result_unknown` for a write CAO got but did not answer, the ask's check budget and the stop lock wait (`write_bounds`), connecting to `localhost`'s loopback numbers resolved once (`loopback_numbers`), a connect timeout counted as nothing sent (`connect_timeout_not_sent`), the Start wait from CAO's own allowance (`start_wait_from_cao`), a reason per refused Start (`start_error_reasons`), prompts read with `mode=screen` (`screen_prompts`) and Starts run on a worker thread whose result the page reads by key (`start_jobs`: `Actions.start_begin` and `start_result`, the plugin RPC's `start` with `background` and `start.result`). See api-contract.md, "Hermes only" and "Host options". |
 
 ## Files
 
@@ -155,7 +155,8 @@ socket use an in-process fake CAO (`tests/cao_shelf_support.py`).
 * A failed Start returns `cao_error` with `detail.cao_status` and a fixed message. With the
   `start_error_reasons` option (Hermes) it also has `detail.reason`, the reason CAO declared
   on its error (the `X-CAO-Start-Reason` header, with `X-CAO-Start-Provider` and
-  `X-CAO-Start-Init-Timeout-Follows-Setting`, CAO releases after 2.8.0; the list is in
+  `X-CAO-Start-Init-Timeout-Follows-Setting`, `X-CAO-Start-Init-Timeout-Seconds` and
+  `X-CAO-Start-Init-Timeout-Setting`, CAO releases after 2.8.0; the list is in
   [api-contract.md](api-contract.md#status-codes)), and this app's fixed message for that
   reason. A CAO that sends no such header is `unknown`. CAO's body is never read. Start accepts an optional `model` (1 to 128 characters of
   `[A-Za-z0-9._:/-]`). When set, the backend sends it as the `model` query parameter to

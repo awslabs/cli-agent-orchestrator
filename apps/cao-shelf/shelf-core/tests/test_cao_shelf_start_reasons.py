@@ -60,6 +60,8 @@ def _headers(**headers: str) -> WithHeaders:
         "reason": "X-CAO-Start-Reason",
         "provider": "X-CAO-Start-Provider",
         "follows": "X-CAO-Start-Init-Timeout-Follows-Setting",
+        "seconds": "X-CAO-Start-Init-Timeout-Seconds",
+        "setting": "X-CAO-Start-Init-Timeout-Setting",
     }
     return WithHeaders({"detail": "x"}, {names[k]: v for k, v in headers.items()})
 
@@ -186,13 +188,19 @@ def _kiro_cli_missing() -> BaseException:  # providers/kiro_capabilities.py Kiro
     )
 
 
-def _not_ready(provider: str, follows: bool) -> BaseException:
+def _not_ready(
+    provider: str, follows: bool, seconds: Optional[int] = 60, setting: Optional[str] = "server"
+) -> BaseException:
+    """A provider's readiness timeout as its raise site declares it: ``seconds`` is the
+    ``provider_init_timeout`` its wait read, ``setting`` where from (``server``/``profile``)."""
     from cli_agent_orchestrator.utils.start_failure import provider_not_ready_error
 
     return provider_not_ready_error(
         "X initialization timed out after 60s. Pane tail: $ cli --secret-flag",
         provider=provider,
         follows_init_timeout=follows,
+        init_timeout=seconds,
+        init_timeout_setting=setting,  # type: ignore[arg-type]
     )
 
 
@@ -281,52 +289,86 @@ def test_a_keyed_replay_says_the_first_tries_reason(
     assert e.message == message
 
 
-def test_without_a_health_value_the_message_names_no_number(tmp_path: Path) -> None:
-    rig = _rig(tmp_path)
-    _answer(rig, 500, _cao_answer(500, _not_ready("kiro_cli", True)))
+def test_a_failure_without_the_number_names_none(tmp_path: Path) -> None:
+    """No ``X-CAO-Start-Init-Timeout-Seconds`` (a raise site that does not say it): no number,
+    and never one from anywhere else (/health's or the start-allowance lookup's)."""
+    rig = _rig(tmp_path, WITH_ALLOWANCE)
+    _answer(rig, 500, _cao_answer(500, _not_ready("kiro_cli", True, seconds=None, setting=None)))
     e = _start(rig)
     assert "(now" not in e.message
     assert e.message.endswith("Raise CAO's provider_init_timeout, or choose another provider.")
 
 
-def test_the_number_is_the_profiles_own_provider_init_timeout(tmp_path: Path) -> None:
+def test_a_wait_that_read_the_profiles_override_names_the_profiles(tmp_path: Path) -> None:
     """pr-review F2 on 24d821ff: a profile with its own ``provider_init_timeout`` (300 s) waits
-    that, whatever the server's (60 s): the message names the profile's, from CAO's start-allowance
-    lookup for that profile, never the server's from /health."""
+    that, whatever the server's (60 s): CAO's failure says the 300 and that it is the profile's."""
     rig = _rig(tmp_path, WITH_ALLOWANCE)
     rig.cao.start_allowances["analysis_supervisor"] = 1260
     rig.cao.profile_init_timeouts["analysis_supervisor"] = 300
-    _answer(rig, 500, _cao_answer(500, _not_ready("codex", True)))
+    _answer(rig, 500, _cao_answer(500, _not_ready("codex", True, 300, "profile")))
     e = _start(rig)
-    assert "(now 300 s)" in e.message and "60" not in e.message
+    assert e.message == (
+        "The codex CLI started but did not become ready within CAO's start limit. Raise the "
+        "profile's provider_init_timeout (now 300 s), or choose another provider."
+    )
 
 
-def test_the_number_from_the_pages_lookup_is_the_starts(tmp_path: Path) -> None:
-    """The page's lookup with the dialog's key gave the wait and T: the Start uses both."""
+def test_a_provider_that_reads_only_the_servers_value_names_caos(tmp_path: Path) -> None:
+    """pr-review F4 on c2aa71df: kiro_cli reads only the server's provider_init_timeout, so a
+    profile's 300 s override did not set its 60 s wait. CAO's start-allowance lookup says 300
+    (max of the two); the message names CAO's 60, from the failure, never the lookup's 300."""
     rig = _rig(tmp_path, WITH_ALLOWANCE)
-    rig.cao.profile_init_timeouts["analysis_supervisor"] = 240
+    rig.cao.start_allowances["analysis_supervisor"] = 1260
+    rig.cao.profile_init_timeouts["analysis_supervisor"] = 300
     rig.actions.profile_start_timeout("analysis_supervisor", f"{7:032x}")
-    rig.cao.profile_init_timeouts["analysis_supervisor"] = 999  # CAO says another since
-    _answer(rig, 500, _cao_answer(500, _not_ready("codex", True)))
-    assert "(now 240 s)" in _start(rig).message
+    _answer(rig, 500, _cao_answer(500, _not_ready("kiro_cli", True, 60, "server")))
+    e = _start(rig)
+    assert e.message.endswith(
+        "Raise CAO's provider_init_timeout (now 60 s), or choose another provider."
+    )
+    assert "300" not in e.message and "profile's" not in e.message
 
 
-@pytest.mark.parametrize("said", [None, 0, "300", True, 86401])
-def test_a_lookup_without_a_believable_number_names_none(tmp_path: Path, said: Any) -> None:
+def test_a_floor_wait_below_its_floor_names_no_setting(tmp_path: Path) -> None:
+    """pr-review F5 on c2aa71df: MiniMax at CAO's default 60 s waited its 120 s floor, so CAO says
+    the wait does not follow the setting, and the message does not send the user to it."""
+    from cli_agent_orchestrator.utils.start_failure import provider_not_ready_error
+
     rig = _rig(tmp_path, WITH_ALLOWANCE)
-    rig.cao.profile_init_timeouts["analysis_supervisor"] = said
-    _answer(rig, 500, _cao_answer(500, _not_ready("codex", True)))
+    # minimax_code.py: follows_init_timeout=init_timeout >= READY_TIMEOUT_FLOOR_S (60 >= 120)
+    floor = provider_not_ready_error(
+        "x", provider="mcode", follows_init_timeout=False, init_timeout=60,
+        init_timeout_setting="server",
+    )  # fmt: skip
+    _answer(rig, 500, _cao_answer(500, floor))
+    e = _start(rig)
+    assert "Raise" not in e.message and "(now" not in e.message
+    assert "its own start limit" in e.message
+
+
+@pytest.mark.parametrize("said", ["0", "-5", "300s", "86401", "1e3", " 60"])
+def test_a_number_that_is_not_believable_names_none(tmp_path: Path, said: str) -> None:
+    rig = _rig(tmp_path, WITH_ALLOWANCE)
+    _answer(rig, 500, _headers(
+        reason="provider_not_ready", provider="codex", follows="true", seconds=said,
+        setting="profile",
+    ))  # fmt: skip
     e = _start(rig)
     assert "(now" not in e.message
-    assert e.message.endswith("Raise CAO's provider_init_timeout, or choose another provider.")
+    assert e.message.endswith(
+        "Raise the profile's provider_init_timeout, or choose another provider."
+    )
 
 
-def test_an_older_cao_names_no_number_though_health_says_the_servers(tmp_path: Path) -> None:
-    """A CAO whose /health says T but not its allowance (2.8.0 or earlier) has no per-profile
-    lookup, so the profile's T is not known: no number, not the server's."""
-    rig = _rig(tmp_path, {"provider_init_timeout": 60})
-    _answer(rig, 500, _cao_answer(500, _not_ready("codex", True)))
-    assert "(now" not in _start(rig).message
+def test_a_setting_this_app_does_not_know_is_caos(tmp_path: Path) -> None:
+    rig = _rig(tmp_path, WITH_ALLOWANCE)
+    _answer(rig, 500, _headers(
+        reason="provider_not_ready", provider="codex", follows="true", seconds="90",
+        setting="elsewhere",
+    ))  # fmt: skip
+    assert _start(rig).message.endswith(
+        "Raise CAO's provider_init_timeout (now 90 s), or choose another provider."
+    )
 
 
 @pytest.mark.parametrize(
@@ -416,7 +458,7 @@ def test_every_reason_cao_can_say_has_its_message() -> None:
 
     for reason in StartReason:
         headers = StartFailure(reason, provider="codex").as_headers()
-        said, message = _start_error(extract_cao_start_failure(headers), None, 60)
+        said, message = _start_error(extract_cao_start_failure(headers), None)
         if reason is StartReason.UNKNOWN:
             assert (said, message) == ("unknown", GENERIC)
         else:
@@ -435,6 +477,8 @@ def test_the_header_names_are_caos() -> None:
         cao.START_INIT_TIMEOUT_FOLLOWS_SETTING_HEADER
         == start_failure.START_INIT_TIMEOUT_FOLLOWS_SETTING_HEADER
     )
+    assert cao.START_INIT_TIMEOUT_SECONDS_HEADER == start_failure.START_INIT_TIMEOUT_SECONDS_HEADER
+    assert cao.START_INIT_TIMEOUT_SETTING_HEADER == start_failure.START_INIT_TIMEOUT_SETTING_HEADER
 
 
 def test_the_header_names_are_read_in_any_case(tmp_path: Path) -> None:
@@ -444,6 +488,8 @@ def test_the_header_names_are_read_in_any_case(tmp_path: Path) -> None:
         "x-cao-start-reason": "provider_not_ready",
         "x-cao-start-provider": "codex",
         "x-cao-start-init-timeout-follows-setting": "true",
+        "x-cao-start-init-timeout-seconds": "60",
+        "x-cao-start-init-timeout-setting": "server",
     }))  # fmt: skip
     e = _start(rig)
     assert e.detail == {"cao_status": 500, "reason": "provider_not_ready"}
