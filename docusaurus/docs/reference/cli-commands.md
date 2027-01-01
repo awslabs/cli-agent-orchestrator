@@ -649,6 +649,12 @@ removed before their parent). Run inside a CAO worktree, it covers only the
 worktrees nested in that worktree. Outside a git repository it exits with an
 error telling you to run it inside one.
 
+New workers launched from a linked checkout with `use_worktree` are placed
+under the main checkout. Run `cao worktrees clean` from the main checkout to
+find them. Run it from the linked checkout to find workers that older versions
+placed there. If CAO cannot find a safe main checkout for a linked checkout,
+starting an isolated worker there fails.
+
 `--yes` force-removes each listed worktree, discarding any uncommitted or
 untracked files in it. Branches are only safe-deleted (`git branch -d`): a
 `cao/<terminal_id>` branch with unmerged commits is kept and reported, never

@@ -15,6 +15,7 @@ Covers:
 
 from __future__ import annotations
 
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -404,6 +405,182 @@ class TestWorktreeRequestedFromAWorktree:
         created = create_worktree(find_repo_root(str(clone)), "term_b")
 
         assert created == worktree_path_for(find_repo_root(str(clone)), "term_b")
+
+
+class TestWorktreeRequestedFromALinkedCheckout:
+    """A worker started from a checkout that the user made with ``git worktree add``."""
+
+    @staticmethod
+    def _git(cwd: Path | str, *args: str) -> str:
+        return subprocess.run(
+            ["git", *args], cwd=cwd, check=True, capture_output=True, text=True
+        ).stdout.strip()
+
+    @pytest.fixture
+    def linked(self, repo: Path, tmp_path: Path) -> Path:
+        """The user's worktree, one commit ahead of the main checkout."""
+        path = tmp_path / "feature"
+        self._git(repo, "worktree", "add", "-q", "-b", "feature", str(path))
+        self._git(path, "commit", "-q", "--allow-empty", "-m", "on feature")
+        return path
+
+    def _cao_branches(self, repo: Path) -> list[str]:
+        return self._git(
+            repo, "for-each-ref", "--format=%(refname:short)", "refs/heads/cao/"
+        ).splitlines()
+
+    def test_removing_the_linked_checkout_keeps_the_workers_files(
+        self, repo: Path, linked: Path
+    ) -> None:
+        worker = create_worktree(find_repo_root(str(linked)), "term_a")
+        (Path(worker) / "in_progress.txt").write_text("not committed yet\n")
+
+        self._git(repo, "worktree", "remove", str(linked))  # no --force
+
+        assert (Path(worker) / "in_progress.txt").read_text() == "not committed yet\n"
+        # Still a working checkout, not only leftover files.
+        assert find_repo_root(worker) == worker
+
+    def test_worker_goes_below_the_main_checkout_and_starts_from_the_linked_head(
+        self, repo: Path, linked: Path
+    ) -> None:
+        worker = create_worktree(find_repo_root(str(linked)), "term_a")
+
+        assert worker == worktree_path_for(find_repo_root(str(repo)), "term_a")
+        assert self._git(worker, "rev-parse", "HEAD") == self._git(linked, "rev-parse", "HEAD")
+        assert self._git(repo, "status", "--porcelain") == ""
+
+    def test_worker_of_a_worker_starts_from_its_head_below_the_main_checkout(
+        self, repo: Path, linked: Path
+    ) -> None:
+        # Older versions put this first worker inside the linked checkout.
+        older = worktree_path_for(str(linked), "term_a")
+        self._git(linked, "worktree", "add", "-q", "-b", branch_for("term_a"), older)
+        self._git(older, "commit", "-q", "--allow-empty", "-m", "by the worker")
+
+        worker = create_worktree(find_repo_root(older), "term_b")
+
+        assert worker == worktree_path_for(find_repo_root(str(repo)), "term_b")
+        assert self._git(worker, "rev-parse", "HEAD") == self._git(older, "rev-parse", "HEAD")
+
+    def test_branch_ahead_of_main_is_kept(self, repo: Path, linked: Path) -> None:
+        # It starts at the commit of `feature`, which the main checkout's branch lacks.
+        worker = create_worktree(find_repo_root(str(linked)), "term_a")
+
+        remove_worktree(*parse_worktree_path(worker))
+
+        assert not Path(worker).exists()
+        assert self._cao_branches(repo) == [branch_for("term_a")]
+
+    def test_rollback_finds_the_worker_from_the_linked_checkout(
+        self, repo: Path, linked: Path
+    ) -> None:
+        # A failed create rolls back with the root it resolved: the linked checkout.
+        worker = create_worktree(find_repo_root(str(linked)), "term_a")
+
+        remove_worktree(find_repo_root(str(linked)), "term_a")
+
+        assert not Path(worker).exists()
+        assert self._cao_branches(repo) == []
+
+    def test_removes_a_worker_that_an_older_version_put_in_the_linked_checkout(
+        self, repo: Path, linked: Path
+    ) -> None:
+        older = worktree_path_for(str(linked), "term_a")
+        self._git(linked, "worktree", "add", "-q", "-b", branch_for("term_a"), older)
+
+        remove_worktree(*parse_worktree_path(older))
+
+        assert not Path(older).exists()
+        assert linked.exists()
+        assert self._cao_branches(repo) == []
+
+    def test_linked_checkout_of_a_clone_below_the_worktrees_directory(
+        self, repo: Path, tmp_path: Path
+    ) -> None:
+        # The clone is its own repository, so its main checkout is the clone.
+        clone = repo / ".cao" / "worktrees" / "clone"
+        _init_repo(clone)
+        linked = tmp_path / "clone-feature"
+        self._git(clone, "worktree", "add", "-q", "-b", "feature", str(linked))
+
+        worker = create_worktree(find_repo_root(str(linked)), "term_a")
+
+        assert worker == worktree_path_for(find_repo_root(str(clone)), "term_a")
+
+
+class TestRepositoryWithoutAMainCheckoutToUse:
+    """Linked checkouts without a main checkout cannot host isolated workers."""
+
+    _git = staticmethod(TestWorktreeRequestedFromALinkedCheckout._git)
+
+    def _assert_keeps_its_own_directory(self, checkout: Path) -> None:
+        root = find_repo_root(str(checkout))
+        worker = create_worktree(root, "term_a")
+        assert worker == worktree_path_for(root, "term_a")
+        nested = create_worktree(find_repo_root(worker), "term_b")
+        assert nested == worktree_path_for(root, "term_b")
+
+        remove_worktree(*parse_worktree_path(nested))
+        remove_worktree(*parse_worktree_path(worker))
+
+        assert not Path(worker).exists()
+        assert self._git(checkout, "branch", "--list", "cao/*") == ""
+
+    def _assert_rejected(self, checkout: Path) -> None:
+        with pytest.raises(WorktreeError, match="outside the requesting linked worktree"):
+            create_worktree(find_repo_root(str(checkout)), "term_a")
+
+        assert not (checkout / ".cao" / "worktrees").exists()
+        assert self._git(checkout, "branch", "--list", "cao/*") == ""
+
+    @pytest.mark.parametrize("git_dir", ["project.git", "project/.git"])
+    def test_linked_checkout_of_a_bare_repository(
+        self, repo: Path, tmp_path: Path, git_dir: str
+    ) -> None:
+        bare = tmp_path / git_dir
+        self._git(repo, "clone", "-q", "--bare", str(repo), str(bare))
+        linked = tmp_path / "project" / "feature"
+        self._git(bare, "worktree", "add", "-q", "-b", "feature", str(linked))
+
+        self._assert_rejected(linked)
+
+    @pytest.mark.parametrize("linked", [False, True])
+    def test_submodule(self, repo: Path, tmp_path: Path, linked: bool) -> None:
+        library = tmp_path / "library"
+        _init_repo(library)
+        self._git(
+            repo, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(library), "lib"
+        )
+        checkout = repo / "lib"
+        if linked:
+            checkout = tmp_path / "lib-feature"
+            self._git(repo / "lib", "worktree", "add", "-q", "-b", "feature", str(checkout))
+            self._assert_rejected(checkout)
+        else:
+            self._assert_keeps_its_own_directory(checkout)
+
+    # git takes the directory above a git directory named ".git" for the main
+    # checkout, although no checkout was made there.
+    @pytest.mark.parametrize("git_dir", ["store", "store/.git"])
+    def test_separate_git_dir(self, tmp_path: Path, git_dir: str) -> None:
+        (tmp_path / "store").mkdir()
+        checkout = tmp_path / "checkout"
+        self._git(tmp_path, "init", "-q", f"--separate-git-dir={tmp_path / git_dir}", str(checkout))
+        _init_repo(checkout)
+
+        self._assert_keeps_its_own_directory(checkout)
+
+    def test_main_checkout_is_missing(self, tmp_path: Path) -> None:
+        # Its git directory is elsewhere, so the linked checkout still works.
+        main = tmp_path / "main"
+        self._git(tmp_path, "init", "-q", f"--separate-git-dir={tmp_path / 'store.git'}", str(main))
+        _init_repo(main)
+        linked = tmp_path / "feature"
+        self._git(main, "worktree", "add", "-q", "-b", "feature", str(linked))
+        shutil.rmtree(main)
+
+        self._assert_rejected(linked)
 
 
 class TestListWorktrees:
