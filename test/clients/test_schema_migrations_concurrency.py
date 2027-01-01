@@ -154,6 +154,10 @@ def test_lock_timeout_names_lock(tmp_path, monkeypatch, isolated_database):
 
 
 def test_server_lock_blocks_post_baseline_cli(tmp_path, monkeypatch, isolated_database):
+    from click.testing import CliRunner
+
+    from cli_agent_orchestrator.cli.commands import task as task_cli
+
     path = tmp_path / "shared.db"
     monkeypatch.setattr("cli_agent_orchestrator.constants.DATABASE_FILE", path)
     isolated_database(path)
@@ -175,6 +179,9 @@ def test_server_lock_blocks_post_baseline_cli(tmp_path, monkeypatch, isolated_da
         fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
         with pytest.raises(migrations.ServerRunningError, match="restart cao-server"):
             database_module.init_db()
+        monkeypatch.setattr(task_cli, "is_tasks_enabled", lambda: True)
+        result = CliRunner().invoke(task_cli.task, ["list"])
+        assert result.exit_code == 1 and result.output.startswith("Error: restart cao-server")
         database_module.init_db(caller="server")
     finally:
         fcntl.flock(descriptor, fcntl.LOCK_UN)

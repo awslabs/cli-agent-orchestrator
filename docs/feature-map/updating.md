@@ -14,6 +14,7 @@ failures. See [database recovery](../updating.md#database-upgrades-backups-and-r
 The first start with schema version 2 checks space for SQLite temporary files,
 backs up an existing database, and upgrades it for local use. To go back, stop
 CAO and restore the matching snapshot before opening it with an older release.
+Backup listings show a new snapshot only after its integrity check succeeds.
 Follow the [restore steps](../updating.md#go-back-after-upgrading-to-version-2).
 
 ## How a user reaches it

@@ -1,5 +1,6 @@
 """Exercise the production switch and the first restart on disposable files."""
 
+import json
 import multiprocessing
 import os
 import sqlite3
@@ -11,12 +12,70 @@ from test.clients.test_schema_upgrade_from_releases import APPROVED_AT, PLAN_ID
 from types import SimpleNamespace
 
 import pytest
+from click.testing import CliRunner
 
+from cli_agent_orchestrator.cli.commands.db import db
 from cli_agent_orchestrator.clients import database
 from cli_agent_orchestrator.clients import schema_migrations as migrations
 from cli_agent_orchestrator.services import settings_service
 from cli_agent_orchestrator.services.backlog import migration as backlog
 from cli_agent_orchestrator.utils.sqlite_connection import closing_transaction
+
+
+def _exit_during_backup(path):
+    from cli_agent_orchestrator import constants
+
+    constants.DATABASE_FILE = path
+    connect = sqlite3.connect
+
+    class InterruptedSource(sqlite3.Connection):
+        def backup(self, copy):
+            def stop(_status, remaining, total):
+                if 0 < remaining < total:
+                    os._exit(17)
+
+            super().backup(copy, pages=1, progress=stop)
+
+    def connect_with_interrupt(database_path, *args, **kwargs):
+        if database_path == path:
+            kwargs["factory"] = InterruptedSource
+        return connect(database_path, *args, **kwargs)
+
+    sqlite3.connect = connect_with_interrupt
+    database.init_db(caller="server")
+
+
+def test_process_exit_during_backup_keeps_snapshot_hidden(release_db, monkeypatch):
+    database.init_db()
+    process = multiprocessing.get_context("spawn").Process(
+        target=_exit_during_backup, args=(release_db,)
+    )
+    process.start()
+    try:
+        process.join(timeout=30)
+        assert process.exitcode == 17
+    finally:
+        if process.is_alive():
+            process.kill()
+            process.join(timeout=5)
+
+    backups = release_db.parent / "backups"
+    runner = CliRunner()
+    listed = runner.invoke(db, ["backups"])
+    assert listed.exit_code == 0 and listed.output == "no backups\n"
+    status = runner.invoke(db, ["status", "--json"])
+    assert status.exit_code == 0 and json.loads(status.output)["backups"] == []
+    assert list(backups.glob("*.partial"))
+
+    register_test_ownership(monkeypatch)
+    database.init_db(caller="server")
+    (snapshot,) = backups.iterdir()
+    assert ".v1-to-v2." in snapshot.name and snapshot.suffix == ".db"
+    with closing(sqlite3.connect(snapshot)) as copy:
+        assert copy.execute("PRAGMA quick_check").fetchone() == ("ok",)
+        assert migrations.applied_schema_version(copy) == 1
+    with closing(sqlite3.connect(release_db)) as live:
+        assert migrations.applied_schema_version(live) == 2
 
 
 def _exit_after_ddl(path):

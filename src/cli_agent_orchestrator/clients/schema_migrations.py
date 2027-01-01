@@ -1228,6 +1228,8 @@ _RETRYABLE_UPGRADE_CODES = frozenset(
 
 
 _UPGRADE_RETRY_ADVICE = {
+    sqlite3.SQLITE_BUSY: "stop other database writers before retrying",
+    sqlite3.SQLITE_LOCKED: "stop other database writers before retrying",
     sqlite3.SQLITE_FULL: "SQLite ran out of space, free space and retry",
     sqlite3.SQLITE_NOMEM: "free memory and retry",
     sqlite3.SQLITE_PERM: "correct the database and directory permissions before retrying",
@@ -1412,6 +1414,24 @@ def _backup_is_readable(path: str) -> bool:
         return False
 
 
+def backup_staging_paths(path: Path) -> tuple[Path, ...]:
+    directory = path.parent / "backups"
+    return tuple(
+        directory / (path.name + ".partial" + suffix) for suffix in ("", "-journal", "-wal", "-shm")
+    )
+
+
+def _discard_staged_backup(path: Path) -> None:
+    staged = backup_staging_paths(path)
+    if staged[0].parent.is_symlink():
+        return
+    try:
+        for file in staged:
+            file.unlink(missing_ok=True)
+    except OSError as error:
+        raise SchemaBackupError(f"Cannot remove interrupted backup of {path}: {error}") from error
+
+
 def _backup(
     source: sqlite3.Connection, path: Path, from_version: int, *, check_space: bool = True
 ) -> Path:
@@ -1420,6 +1440,7 @@ def _backup(
         f"{path.stem}.v{from_version}-to-v{HEAD}."
         f"{datetime.now(timezone.utc):{_BACKUP_TIMESTAMP}}.db"
     )
+    partial = backup_staging_paths(path)[0]
     try:
         size = path.stat().st_size
         if check_space and shutil.disk_usage(path.parent).free < 2 * size:
@@ -1427,12 +1448,14 @@ def _backup(
                 f"Insufficient free space for schema backup of {path}: need at least "
                 f"{2 * size} bytes; clear space, including old backups in {backup_dir}, and retry"
             )
+        if backup_dir.is_symlink():
+            raise SchemaBackupError(f"Backup directory is a symbolic link: {backup_dir}")
         backup_dir.mkdir(mode=0o700, exist_ok=True)
         os.chmod(backup_dir, 0o700)
-        descriptor = os.open(destination, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        descriptor = os.open(partial, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
         os.close(descriptor)
         try:
-            with closing(sqlite3.connect(destination)) as copy:
+            with closing(sqlite3.connect(partial)) as copy:
                 with copy:
                     source.backup(copy)
                     if copy.execute("PRAGMA quick_check").fetchone()[0] != "ok":
@@ -1441,8 +1464,11 @@ def _backup(
                             "restore a known-good copy or recover with sqlite3 .recover "
                             "(see docs/updating.md)"
                         )
+            if destination.exists() or destination.is_symlink():
+                raise SchemaBackupError(f"Schema backup already exists at {destination}")
+            partial.rename(destination)
         except BaseException:
-            destination.unlink(missing_ok=True)
+            partial.unlink(missing_ok=True)
             raise
         return destination
     except (OSError, sqlite3.Error) as error:
@@ -1778,6 +1804,9 @@ def migrate(*, caller: str = "cli") -> None:
             except sqlite3.DatabaseError as error:
                 raise _schema_read_error(error, path) from error
             current, fresh, pending_backup = _classify_safe(connection, path)
+            _discard_staged_backup(path)
+            if pending_backup and pending_backup.endswith(".partial"):
+                pending_backup = None
             steps = [step for step in MIGRATIONS if step.version > current]
             if caller != "server" and any(step.version > 1 for step in steps):
                 _check_server()
@@ -1806,8 +1835,8 @@ def migrate(*, caller: str = "cli") -> None:
                 ):
                     # This snapshot is useful for recovery but cannot be matched by the file header.
                     counter = None
-                connection.execute("BEGIN IMMEDIATE")
                 try:
+                    connection.execute("BEGIN IMMEDIATE")
                     connection.execute(
                         "CREATE TABLE IF NOT EXISTS cao_schema_migration_backups ("
                         "target_version INTEGER PRIMARY KEY, from_version INTEGER NOT NULL, "
@@ -1830,9 +1859,14 @@ def migrate(*, caller: str = "cli") -> None:
                         (HEAD, current, backup_path, None if counter is None else counter + 1),
                     )
                     connection.execute("COMMIT")
-                except BaseException:
+                except BaseException as error:
                     if connection.in_transaction:
                         connection.execute("ROLLBACK")
+                    if isinstance(error, sqlite3.DatabaseError):
+                        backup_refusal = _numbered_upgrade_retry(
+                            error, path, str(error), redacted=False
+                        )
+                        raise (backup_refusal or _schema_read_error(error, path)) from error
                     raise
             connection.execute(CREATE_RECORD)
             for step in steps:

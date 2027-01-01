@@ -31,8 +31,12 @@ def task() -> None:
     if not is_tasks_enabled():
         raise click.ClickException("tasks.enabled must be true")
     from cli_agent_orchestrator.clients.database import init_db
+    from cli_agent_orchestrator.clients.schema_migrations import SchemaError
 
-    init_db()
+    try:
+        init_db()
+    except SchemaError as error:
+        raise click.ClickException(str(error)) from error
 
 
 def _user_actor() -> str:

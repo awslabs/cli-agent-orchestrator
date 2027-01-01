@@ -225,13 +225,18 @@ current database. An interrupted transaction is rolled back by SQLite.
 
 1. Stop the server and all CAO processes that use the database.
 2. With the new CLI, use `cao db status` and `cao db backups` to find the snapshot
-   from before the upgrade. Choose the snapshot from the release you want to
-   return to. It contains data only up to its timestamp.
+   from before the upgrade. `cao db status` shows the recorded backup path
+   next to the migration version. A `v0-to-v2` snapshot is for CAO 2.7 or
+   earlier. A `v1-to-v2` snapshot is for a CAO 3.0 beta. The snapshot contains
+   data only up to its timestamp.
 3. Move `CAO_HOME_DIR/db/cli-agent-orchestrator.db` and any matching `-journal`,
    `-wal` and `-shm` files to a safe location. Copy the chosen snapshot to
    `CAO_HOME_DIR/db/cli-agent-orchestrator.db`. Keep the snapshot and moved files.
 4. Reinstall and start the matching older release after the copy is in place.
-   CAO 2.7 has no schema version check and can change a version 2 database.
+   Never open the version 2 file in CAO 2.7.0. It starts successfully, empties
+   the `project_aliases` cache, and removes the owner columns from
+   `memory_metadata`. The memory rows stay, but new tasks, events, and plan
+   requests then fail.
 
 ### Normal restart
 
