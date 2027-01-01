@@ -60,13 +60,6 @@ class _Board:
     def active(self):
         return self.tmux("display-message", "-p", "-t", self.window, "#{pane_id}")[0].strip()
 
-    def windows(self):
-        return sorted(
-            line.strip()
-            for line in self.tmux("list-windows", "-t", self.session, "-F", "#{window_name}")
-            if line.strip()
-        )
-
     def in_mode(self, pane):
         return self.tmux("display-message", "-p", "-t", pane, "#{pane_in_mode}")[0].strip() == "1"
 
