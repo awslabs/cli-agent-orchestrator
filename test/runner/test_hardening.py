@@ -99,20 +99,11 @@ def _row(terminal_id, session="s1", window="w", runner_id=None):
 
 class TestRunnerIdColumn:
     def _legacy_db(self, path):
-        table = db_mod.Base.metadata.tables["terminals"]
-        from sqlalchemy.dialects import sqlite
-        from sqlalchemy.schema import CreateTable
-
-        ddl = str(CreateTable(table).compile(dialect=sqlite.dialect()))
-        legacy = ddl.replace("\trunner_id VARCHAR, \n", "")
-        assert legacy != ddl and "runner_id" not in legacy
         engine = create_engine(f"sqlite:///{path}")
         try:
-            db_mod.Base.metadata.create_all(
-                engine, tables=[t for t in db_mod.Base.metadata.sorted_tables if t is not table]
-            )
+            db_mod.create_legacy_orm_tables(engine)
             with engine.begin() as conn:
-                conn.exec_driver_sql(legacy)
+                conn.exec_driver_sql("ALTER TABLE terminals DROP COLUMN runner_id")
         finally:
             engine.dispose()
         with closing_transaction(sqlite3.connect(str(path))) as conn:

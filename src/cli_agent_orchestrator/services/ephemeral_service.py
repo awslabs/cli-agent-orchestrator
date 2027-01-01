@@ -687,7 +687,7 @@ def _live_names(session: str, now: Any) -> int:
     with database.SessionLocal() as db:
         return cast(
             int,
-            db.query(table)
+            db.query(table.name)
             .filter(
                 table.session_name == session,
                 or_(

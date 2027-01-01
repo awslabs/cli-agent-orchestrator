@@ -83,7 +83,7 @@ def cao(isolated, monkeypatch):
 
     database, settings = isolated
     engine = create_engine(f"sqlite:///{database}", connect_args={"check_same_thread": False})
-    db_client.Base.metadata.create_all(bind=engine)
+    db_client.create_legacy_orm_tables(engine)
     monkeypatch.setattr(db_client, "SessionLocal", sessionmaker(bind=engine))
     monkeypatch.setattr(event_store, "DATABASE_FILE", database)
     task_service.migrate()

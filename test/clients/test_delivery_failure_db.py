@@ -265,11 +265,7 @@ class TestInitDbOnALegacyDatabase:
     @pytest.fixture
     def legacy_home(self, tmp_path, monkeypatch):
         path = tmp_path / "legacy.db"
-        skip = {"inbox", "delegation_edges"}
         engine = create_engine(f"sqlite:///{path}", connect_args={"check_same_thread": False})
-        Base.metadata.create_all(
-            engine, tables=[t for t in Base.metadata.sorted_tables if t.name not in skip]
-        )
         with engine.begin() as conn:
             conn.exec_driver_sql(_LEGACY_EDGES_DDL)
             conn.exec_driver_sql(_LEGACY_INBOX_DDL)
@@ -282,6 +278,7 @@ class TestInitDbOnALegacyDatabase:
                 "created_at) VALUES (1, 'sup', 'w1', 'assign', 'open', 'no_callback', "
                 "'2026-11-17 10:00:00.000000')"
             )
+        database.create_legacy_orm_tables(engine)
         monkeypatch.setattr(database, "engine", engine)
         monkeypatch.setattr(database, "SessionLocal", sessionmaker(bind=engine))
         monkeypatch.setattr("cli_agent_orchestrator.constants.DATABASE_FILE", path, raising=False)

@@ -26,7 +26,7 @@ from cli_agent_orchestrator.utils.sqlite_connection import closing_transaction
 def isolated_db(tmp_path, monkeypatch):
     db_path = tmp_path / "vault-schema.db"
     engine = create_engine(f"sqlite:///{db_path}", connect_args={"check_same_thread": False})
-    db_mod.Base.metadata.tables["terminals"].create(engine)
+    db_mod.create_legacy_orm_tables(engine, tables=("terminals",))
     monkeypatch.setattr("cli_agent_orchestrator.constants.DATABASE_FILE", db_path, raising=True)
     monkeypatch.setattr(db_mod, "engine", engine)
     monkeypatch.setattr(db_mod, "SessionLocal", sessionmaker(bind=engine))

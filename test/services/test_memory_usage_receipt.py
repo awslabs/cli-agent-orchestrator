@@ -73,7 +73,7 @@ class Home:
         self.db = tmp_path / "state.db"
         # A short wait for CAO's own counters, so a locked-database test measures the receipt.
         self.engine = fast_engine(self.db, timeout=0.05)
-        database.Base.metadata.create_all(bind=self.engine)
+        database.create_legacy_orm_tables(self.engine)
         factory = sessionmaker(autocommit=False, autoflush=False, bind=self.engine)
         monkeypatch.setenv("CAO_PROJECT_ID", "parity-project")
         monkeypatch.delenv("CAO_MEMORY_API_URL", raising=False)

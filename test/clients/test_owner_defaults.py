@@ -90,8 +90,31 @@ def test_restart_refuses_an_owned_table_with_a_missing_owner_column(release_db, 
     database.init_db(caller="server")
     with closing_transaction(sqlite3.connect(release_db)) as connection:
         connection.execute("ALTER TABLE terminals DROP COLUMN owner_principal_id")
-    with pytest.raises(migrations.MigrationFailedError, match=r"terminals\.owner_principal_id"):
+    with pytest.raises(
+        migrations.MigrationFailedError, match=r"terminals\.owner_principal_id"
+    ) as refusal:
         database.init_db(caller="server")
+    message = str(refusal.value)
+    assert str(release_db) in message
+    assert "Do not restore the backup over it" in message
+    assert "docs/updating.md#version-2-database-changed-by-an-older-cao" in message
+
+
+def test_fresh_database_has_every_mapped_column(tmp_path, monkeypatch, request):
+    path = tmp_path / "fresh.db"
+    request.addfinalizer(use_database_file(monkeypatch, path).dispose)
+    monkeypatch.setattr(event_store, "DATABASE_FILE", path)
+    database.init_db(caller="server")
+    with closing(sqlite3.connect(path)) as connection:
+        for table in database.Base.metadata.sorted_tables:
+            columns = {
+                row[0]
+                for row in connection.execute(
+                    "SELECT name FROM pragma_table_info(?, 'main')", (table.name,)
+                )
+            }
+            missing = set(table.c.keys()) - columns
+            assert not missing, f"{table.name} is missing mapped columns {sorted(missing)}"
 
 
 def test_copy_keeps_defaults_and_reupgraded_backup_gets_new_ones(release_db, tmp_path, monkeypatch):

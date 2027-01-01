@@ -163,7 +163,7 @@ def _check_local_installation(connection: sqlite3.Connection) -> None:
         )
 
 
-def _check_mapped_owners(connection: sqlite3.Connection) -> None:
+def _check_mapped_owners(connection: sqlite3.Connection, path: Path) -> None:
     from cli_agent_orchestrator.clients.database import _OWNERSHIP_COLUMNS, Base
 
     missing: list[str] = []
@@ -176,11 +176,17 @@ def _check_mapped_owners(connection: sqlite3.Connection) -> None:
                     "SELECT name FROM pragma_table_info(?, 'main')", (table.name,)
                 )
             }
-            missing.extend(f"{table.name}.{name}" for name in sorted(expected - actual))
+            if not actual:
+                missing.append(f"the {table.name} table")
+            else:
+                missing.extend(f"{table.name}.{name}" for name in sorted(expected - actual))
     if missing:
         raise MigrationFailedError(
-            f"Version 2 is missing ownership columns: {', '.join(missing)}. "
-            "Keep the current database and report this (see docs/updating.md)."
+            f"Cannot start with version 2 database {path}. Missing {', '.join(missing)}. "
+            "An older CAO may have changed the file. CAO stopped before startup repairs. "
+            "Keep this file to preserve writes made after the upgrade backup. "
+            "Do not restore the backup over it. "
+            "See docs/updating.md#version-2-database-changed-by-an-older-cao."
         )
 
 
@@ -2057,7 +2063,7 @@ def migrate(*, caller: str = "cli") -> None:
 
             if OWNERSHIP in MIGRATIONS and (current >= OWNERSHIP.version or OWNERSHIP in steps):
                 _check_local_installation(connection)
-                _check_mapped_owners(connection)
+                _check_mapped_owners(connection, path)
                 _repair_needs_you_after_upgrade(path)
 
             _restrict_db_file_permissions()

@@ -239,10 +239,19 @@ current database. An interrupted transaction is rolled back by SQLite.
    `-wal` and `-shm` files to a safe location. Copy the chosen snapshot to
    `CAO_HOME_DIR/db/cli-agent-orchestrator.db`. Keep the snapshot and moved files.
 4. Reinstall and start the matching older release after the copy is in place.
-   Never open the version 2 file in CAO 2.7.0. It starts successfully, empties
-   the `project_aliases` cache, and removes the owner columns from
-   `memory_metadata`. The memory rows stay, but new tasks, events, and plan
-   requests then fail.
+   Keep older releases away from the version 2 file.
+
+### Version 2 database changed by an older CAO
+
+CAO 2.7.0, 2.6.0 and 2.4.1 can open a version 2 database and remove ownership
+columns from `memory_metadata` or `project_aliases`. CAO 2.7.0 also empties the
+project alias cache. New tasks, events, and plan requests then fail in 2.7.0.
+
+If startup names a version 2 file and missing columns or tables, stop any older
+CAO processes using that file. The current release stops before startup repairs.
+Keep the current database and its journal files. They hold writes made after
+the upgrade backup. Do not restore that backup over the current database.
+Report the startup error to the CAO maintainers for repair guidance.
 
 ### Normal restart
 

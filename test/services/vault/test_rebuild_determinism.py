@@ -13,11 +13,11 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 from cli_agent_orchestrator.clients.database import (
-    Base,
     MemoryMetadataModel,
     MemoryRelationshipModel,
     VaultNoteAliasModel,
     VaultNoteModel,
+    create_legacy_orm_tables,
 )
 from cli_agent_orchestrator.services.vault.reconcile import rebuild, reconcile
 
@@ -267,7 +267,7 @@ def _assert_fixed_mtimes(fixture) -> None:
 
 def _database(path, monkeypatch, reconcile_module, relationship_module):
     engine = create_engine(f"sqlite:///{path}")
-    Base.metadata.create_all(engine)
+    create_legacy_orm_tables(engine)
     Session = sessionmaker(bind=engine)
     monkeypatch.setattr(reconcile_module, "SessionLocal", Session)
     monkeypatch.setattr(relationship_module, "SessionLocal", Session)

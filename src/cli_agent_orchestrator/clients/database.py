@@ -100,6 +100,7 @@ Base: Any = declarative_base()
 class TenantColumns:
     # Legacy and scratch databases can omit the columns. On version 2 the database
     # supplies its own defaults, without asking SQLite to return them on INSERT.
+    # Count a key column explicitly. query(Model).count() includes deferred columns.
     tenant_id: Mapped[str | None] = mapped_column(
         Text, deferred=True, server_default=FetchedValue()
     )
@@ -1978,7 +1979,7 @@ def _create_orm_tables() -> None:
     create_legacy_orm_tables(engine)
 
 
-def create_legacy_orm_tables(target_engine: Any) -> None:
+def create_legacy_orm_tables(target_engine: Any, *, tables: Collection[str] | None = None) -> None:
     """Create missing version 1 tables from their fixed definitions."""
     schema = (
         files("cli_agent_orchestrator.clients")
@@ -1991,7 +1992,7 @@ def create_legacy_orm_tables(target_engine: Any) -> None:
         # Legacy repairs handle tables that already exist, including their indexes.
         for block in schema.strip().split("\n\n"):
             table = block.split(maxsplit=3)[2]
-            if not inspector.has_table(table):
+            if (tables is None or table in tables) and not inspector.has_table(table):
                 for statement in block.removesuffix(";").split(";\n"):
                     connection.exec_driver_sql(statement)
 
@@ -4578,7 +4579,7 @@ def count_runtime_allocated_terminals() -> int:
 
     with SessionLocal() as db:
         return int(
-            db.query(TerminalModel)
+            db.query(TerminalModel.id)
             .filter(TerminalModel.deferred_init_runtime_reclaimed.is_(False))
             .count()
         )
