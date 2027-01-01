@@ -63,6 +63,7 @@ _SETTINGS_WRITE_LOCK = threading.Lock()
 # the only reason CAO ever writes ~/.claude/settings.json.
 BYPASS_PERMISSIONS_FLAG = "--dangerously-skip-permissions"
 _SOCKET_TIMEOUT = 2.0
+_SOCKET_FALLBACK_ROOT = Path("/tmp")
 
 
 class SocketPreWriteError(OSError):
@@ -88,7 +89,7 @@ def _socket_directories(uid: Optional[int]) -> list[Path]:
                 mode = root.st_mode
                 if stat.S_ISDIR(mode) and root.st_uid == uid and stat.S_IMODE(mode) == 0o700:
                     directories.append(runtime / name)
-        directories.append(Path("/tmp") / name)
+        directories.append(_SOCKET_FALLBACK_ROOT / name)
     return directories
 
 

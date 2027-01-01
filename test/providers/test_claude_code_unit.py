@@ -14,7 +14,7 @@ from pathlib import Path
 from test.providers.claude_bypass_dialog import ASKS_FOR_BYPASS, DIALOG, frames
 from test.providers.claude_ready_screen import READY_SCREEN
 from unittest.mock import MagicMock, call, patch
-from uuid import UUID, uuid4
+from uuid import UUID
 
 import pyte
 import pytest
@@ -1414,12 +1414,13 @@ Map<String, List<Integer>> nested = getMap();
 def socket_home(monkeypatch):
     """Keep even the runtime fallback short enough for a macOS socket.
 
-    :param monkeypatch: Redirect both private socket roots.
+    :param monkeypatch: Redirect the home, runtime and fallback socket roots.
     :yields: The isolated CAO home.
     """
     with tempfile.TemporaryDirectory(dir="/tmp") as home:
         monkeypatch.setattr(claude_code, "CAO_HOME_DIR", Path(home))
         monkeypatch.setenv("XDG_RUNTIME_DIR", home)
+        monkeypatch.setattr(claude_code, "_SOCKET_FALLBACK_ROOT", Path(home) / "fallback")
         yield Path(home)
 
 
@@ -1476,8 +1477,7 @@ def test_socket_untrusted_runtime_falls_back_to_tmp(socket_home, monkeypatch, re
     elif reason == "unusable":
         runtime.mkdir(mode=0o700)
         (runtime / child).touch()
-    terminal_id = uuid4().hex
-    assert claude_code._prepare_socket(terminal_id) == Path("/tmp") / child / f"{terminal_id}.sock"
+    assert claude_code._prepare_socket("worker") == socket_home / "fallback" / child / "worker.sock"
     assert not (runtime / child).is_dir()
     if reason == "missing":
         assert not runtime.exists()
