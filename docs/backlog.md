@@ -1024,10 +1024,13 @@ step is someone else's. CAO wakes the conductor when the next step is yours:
 The item's pull request is one that its check names, or one that it waits for with a hold on
 `pr:owner/name:N:merged` or `pr:owner/name:N:review`. So an item whose check is a file comes back
 too, if it's held until its pull request merges. For a pull request that only a hold names, the
-first two rows apply. A hold on `:merged` ends when it closes, and the item is `ready` then.
+first two rows apply. A hold on `:merged` ends when it closes, and the item is `ready` then. A hold
+on `:review` doesn't end, so the item comes back when its pull request is closed or merged: release
+the hold, or ask for something else.
 
 A hold can also wait for a pull request that somebody else has to fix. CAO can't see that, so the
-feeder says it with `"ours": false`. Without it, the pull request counts as yours.
+feeder says it with `"ours": false`. Without it, the pull request counts as yours. A pull request
+that ended wakes in both cases, because what waits for it is your item.
 
 The last two wake only when they keep the whole check from passing. In an `any` of two pull
 requests, a closed one is quiet while the other can still pass.
@@ -1046,6 +1049,7 @@ event stands, a reminder follows every 24 hours. A [message](#waking-an-idle-con
 `failed`, `orphaned` or `lost` didn't tell the event: CAO tries again after `spacing_seconds`, up to
 three times in all, and then the reminder follows. Gates 1, 3 and 6 don't apply, because nothing is started. The other gates and
 limits do. An item that came back for two reasons gets a wake for each.
+A message that still waits in the inbox is taken back when one of the events it names is over.
 
 CAO knows only what your feeder files:
 
@@ -1061,9 +1065,8 @@ A fix-CI item, which becomes `ready` when CI fails, is woken as ready work, as b
 item tells the failure. Other items that wait for the same pull request stay quiet about it. If the
 fix-CI item is parked, on hold or without approval, they tell it. The other events are told by the
 item that waits for the pull request in its check, not by the fix-CI item as well. Items that only
-have a hold on the pull request tell an event only if no other open item names it in its check, and
-then only the one with the oldest hold does. Two items whose checks wait for the same merge each get
-their wake, usually in the same note.
+have a hold on the pull request tell an event only if no other open item names it in its check.
+Of several items that could tell an event, the first in wake order does, once for all of them.
 
 ### Handing work to the conductor
 

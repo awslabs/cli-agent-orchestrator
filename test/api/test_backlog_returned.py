@@ -421,6 +421,20 @@ def test_a_publish_item_comes_back_with_the_pull_request_it_waits_for(
         assert len(ledger(database)) == 2
 
 
+def test_a_publish_item_is_ready_and_wakes_when_its_pull_request_closes_unmerged(
+    dry, tmp_path, clock
+):
+    """The close ends the hold, so the item wakes as ready work, not as a returned pull request."""
+    database, _ = dry
+    with client() as api:
+        publishing(api, tmp_path, clock)
+        read(api, clock, 300, pr(state="closed"), pr(6))
+        assert outcome(api, "publish")[:2] == ("ready", "eligible")
+        assert last_woken(database) == ["publish"]
+        (entry,) = preview(api)["items"]
+        assert "returned" not in entry
+
+
 @pytest.mark.parametrize(
     "holds",
     [
@@ -476,23 +490,86 @@ def test_a_pull_request_of_somebody_else_asks_for_nothing(dry, tmp_path, clock, 
 
 
 def test_an_event_has_one_teller(dry, tmp_path, clock):
-    """The item that names the pull request in its check, or else the item that held for it first."""
+    """The item that names the pull request in its check, or else one of those that only wait."""
     database, _ = dry
     with client() as api:
-        publishing(api, tmp_path, clock, key="z-first")
-        clock[0] += 1_000
-        publish(api, "a-later")
+        publishing(api, tmp_path, clock, key="a-1")
+        publish(api, "b-1")
         read(api, clock, 1, pr(ci="red"))
-        assert [woken(database, row[0]) for row in ledger(database)] == [["z-first"]]
+        assert [woken(database, row[0]) for row in ledger(database)] == [["a-1"]]
         approved_check(api, "merge", pr_check())
         read(api, clock, 1_800, pr(ci="red", head=NEXT))
         assert last_woken(database) == ["merge"]
-        assert set(decisions(api)) == {"z-first", "a-later", "merge"}
+        assert set(decisions(api)) == {"a-1", "b-1", "merge"}
         # Its own hold on the user keeps the pull request quiet. The others don't go round it.
         submit(api, "hold", key="merge", who="user", on="none", ask="Wait")
         before = len(ledger(database))
         read(api, clock, 1_800, asked(clock, ci="red", head=NEXT))
         assert len(ledger(database)) == before
+
+
+@pytest.mark.parametrize("size", [1, 3])
+def test_two_items_that_wait_for_one_merge_hear_of_an_event_once(cao, tmp_path, clock, size):
+    database, settings, _ = cao
+    configure(settings, DRY | {"max_items": size})
+    with client() as api:
+        start(api, tmp_path, clock)
+        approved_check(api, "a-1", pr_check())
+        approved_check(api, "b-1", pr_check())
+        read(api, clock, 0, pr(ci="pending"))
+        for _ in range(4):
+            read(api, clock, 1_800, pr(ci="red"))
+        assert [woken(database, row[0]) for row in ledger(database)] == [["a-1"]]
+        # The one that told it is gone, and the event is still the same.
+        submit(api, "cancel", key="a-1")
+        read(api, clock, 1_800, pr(ci="red"))
+        assert len(ledger(database)) == 1
+        read(api, clock, DAY, pr(ci="red"))
+        assert last_woken(database) == ["b-1"]
+
+
+def test_an_item_that_cannot_tell_an_event_leaves_it_to_the_other(dry, tmp_path, clock):
+    database, _ = dry
+    with client() as api:
+        start(api, tmp_path, clock)
+        approved_check(api, "a-1", pr_check())
+        approved_check(api, "b-1", pr_check())
+        submit(api, "park", key="a-1", reason="Later")
+        read(api, clock, 300, pr(ci="red"))
+        assert last_woken(database) == ["b-1"]
+
+
+def test_an_item_added_later_does_not_tell_the_event_again(dry, tmp_path, clock):
+    database, _ = dry
+    with client() as api:
+        publishing(api, tmp_path, clock)
+        read(api, clock, 300, pr(ci="red"))
+        assert last_woken(database) == ["publish"]
+        approved_check(api, "merge", pr_check())
+        for _ in range(3):
+            read(api, clock, 1_800, pr(ci="red"))
+        assert len(ledger(database)) == 1
+
+
+@pytest.mark.parametrize(
+    "state, why",
+    [
+        ("closed", "closed without a merge"),
+        ("merged", "merged, but the hold still waits for a review"),
+    ],
+)
+@pytest.mark.parametrize("ours", [True, False])
+def test_a_hold_on_a_review_that_cannot_come_wakes_once(dry, tmp_path, clock, state, why, ours):
+    """Releasing the hold is the workplace's step, whoever the pull request belongs to."""
+    database, _ = dry
+    with client() as api:
+        publishing(api, tmp_path, clock, ("maintainers", "pr:owner/repo:5:review"))
+        ended = pr(state=state, ours=ours)
+        for _ in range(4):
+            read(api, clock, 1_800, ended)
+        assert [woken(database, row[0]) for row in ledger(database)] == [["publish"]]
+        (entry,) = preview(api)["items"]
+        assert entry["returned"] == f"owner/repo#5, {why}"
 
 
 def test_a_fix_ci_item_and_a_publish_item_tell_each_event_once(dry, tmp_path, clock):
@@ -629,6 +706,23 @@ def test_a_message_goes_back_when_the_pull_request_is_answered(cao, box, tmp_pat
         assert outcomes(database) == ["withdrawn", "pasted"]
         read(api, clock, 1_800, pr(ci="red", head=NEXT))
         assert len(outcomes(database)) == 2
+
+
+def test_a_waiting_message_never_names_an_event_that_is_over(cao, box, tmp_path, clock):
+    database, settings, _ = cao
+    configure(settings, SENDING, mcp=True)
+    with client() as api:
+        start(api, tmp_path, clock)
+        approved_check(api, "one", pr_check())
+        approved_check(api, "two", pr_check(6))
+        read(api, clock, 300, pr(ci="red"), pr(6, ci="red"))
+        assert "owner/repo#5" in inbox(database)[0][4] and "owner/repo#6" in inbox(database)[0][4]
+        # A push answers the first one. The note about both goes, and one about the second follows.
+        for _ in range(2):
+            read(api, clock, 60, pr(ci="pending", head=NEXT), pr(6, ci="red"))
+        assert outcomes(database) == ["withdrawn", "queued"]
+        assert "owner/repo#5" not in inbox(database)[1][4]
+        assert "owner/repo#6" in inbox(database)[1][4]
 
 
 def undelivered(database, how):

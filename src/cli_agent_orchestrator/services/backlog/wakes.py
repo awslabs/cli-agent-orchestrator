@@ -224,6 +224,7 @@ _WAITING = ("github_pending", "ci_repo_wide", "attempt_delivered", "active_hold"
 _HANDLING = ("eligible", "attempt_reserved", "attempt_active", "attempt_external")
 CHANGES_REQUESTED = "changes requested"
 CHECK_FAILED = "a check failed"
+CLOSED = "closed without a merge"
 
 
 def _fixes_ci(check: dict) -> set[tuple[str, int]]:
@@ -265,9 +266,20 @@ def _checked_events(
         found[name] = _events(pr)
         if stuck and _ended(leaf, pr):
             closed = pr.state == "closed"
-            why = "closed without a merge" if closed else "merged, but the check doesn't pass"
+            why = CLOSED if closed else "merged, but the check doesn't pass"
             found[name].append((why, pr.head))
     return found
+
+
+def _held_events(pr: GitHubPullRequest, waits_for: str) -> list[tuple[str, str]]:
+    """The events of a pull request that only a hold names.
+
+    A hold on the merge ends with the pull request. One on a review doesn't, and none may come.
+    """
+    if pr.state == "open" or waits_for != "review":
+        return _events(pr)
+    merged = pr.state == "merged"
+    return [("merged, but the hold still waits for a review" if merged else CLOSED, pr.head)]
 
 
 def returned_work(
@@ -282,10 +294,11 @@ def returned_work(
 
     Where several items know of one event, a fix-CI item that can act tells a failed check, and the
     items whose check waits for the pull request tell the rest. A hold alone comes last, and only if
-    no other open item has the pull request in its check: that item's own blockers count then.
+    no other open item has the pull request in its check: that item's own blockers count then. Of
+    equal items all are returned, and ``evaluate`` takes one.
 
-    The episode is made from the event, so the same event has the same count whenever it's read:
-    after a rerun, a gap in the readings or a restart.
+    The episode is made from the event, so the same event has the same count whenever it's read,
+    after a rerun, a gap in the readings or a restart, and whichever item tells it.
     """
     pull_requests = facts.github_prs(store.load_sources(connection, slug), now)
     if not pull_requests:
@@ -293,15 +306,14 @@ def returned_work(
     named: set[tuple[str, int]] = set()
     handled: set[tuple[str, int]] = set()
     # By event: the items that could tell it, by what they know it from.
-    tellers: dict[tuple[tuple[str, int], str, str], dict[str, list[tuple[int, str, str]]]] = {}
+    tellers: dict[tuple[tuple[str, int], str, str], dict[str, list[str]]] = {}
 
-    def tell(name: tuple[str, int], event: tuple[str, str], source: str, at: int, row: Any) -> None:
-        known = tellers.setdefault((name, *event), {})
-        known.setdefault(source, []).append((at, row["item_key"], row["item_id"]))
+    def tell(name: tuple[str, int], event: tuple[str, str], source: str, item_id: str) -> None:
+        tellers.setdefault((name, *event), {}).setdefault(source, []).append(item_id)
 
     for row in connection.execute(
-        """SELECT p.item_id, p.rule, p.hold_ids, p.dependency_ids, i.item_key, i.check_spec,
-                  i.approved_at, i.park_reason
+        """SELECT p.item_id, p.rule, p.hold_ids, p.dependency_ids, i.check_spec, i.approved_at,
+                  i.park_reason
            FROM backlog_projection p JOIN backlog_items i
              ON i.workplace=p.workplace AND i.item_id=p.item_id
            WHERE p.workplace=? AND p.state NOT IN ('done','cancelled')
@@ -328,13 +340,13 @@ def returned_work(
         for name, events in _checked_events(check, pull_requests).items():
             if all(wait is not None and wait[1:3] == name for _, wait in waits):
                 for event in events:
-                    tell(name, event, "fix" if name in fixes else "check", 0, row)
+                    tell(name, event, "fix" if name in fixes else "check", row["item_id"])
         if any(wait is None or wait[3] not in ("merged", "review") for _, wait in waits):
             continue
-        for hold, wait in waits:
+        for _, wait in waits:
             if wait is not None and wait[1:3] not in checked and wait[1:3] in pull_requests:
-                for event in _events(pull_requests[wait[1:3]]):
-                    tell(wait[1:3], event, "hold", hold["created_at"], row)
+                for event in _held_events(pull_requests[wait[1:3]], wait[3]):
+                    tell(wait[1:3], event, "hold", row["item_id"])
 
     found = {}
     for (name, why, what), known in tellers.items():
@@ -345,11 +357,9 @@ def returned_work(
         source = next((source for source in order if source in known), None)
         if source is None:
             continue
-        # Each item whose check waits for the pull request tells it. Of the others, one is enough.
-        told = known[source] if source == "check" else [min(known[source])]
         label = f"{name[0]}#{name[1]}"
         episode = str(uuid5(NAMESPACE_URL, f"{label} {why} {what}"))
-        for _, _, item_id in told:
+        for item_id in known[source]:
             found[item_id, episode] = f"{label}, {why}"
     return found
 
@@ -375,6 +385,7 @@ def candidates(
     came_back: dict[str, list[str]] = {}
     for item_id, episode_id in returned:
         came_back.setdefault(item_id, []).append(episode_id)
+    events = {episode_id for _, episode_id in returned}
     episodes = {
         (row["item_id"], row["episode_id"]): row
         for row in connection.execute(
@@ -382,10 +393,20 @@ def candidates(
                       dry_run_last_at, late_reason, dry_run_late_reason
                FROM backlog_wake_episodes
                WHERE workplace=? AND (closed_at IS NULL
-                 OR item_id IN ({",".join("?" for _ in came_back)}))""",
-            (slug, *came_back),
+                 OR episode_id IN ({",".join("?" for _ in events)}))""",
+            (slug, *events),
         )
     }
+    # Each mode reads its own columns: dry-run never touches a real count or time.
+    prefix, when = ("dry_run_", "dry_run_last_at") if settings.simulated else ("", "last_wake_at")
+    counter = "dry_run_count" if settings.simulated else "wake_count"
+    # An event is counted over all items that told it, also those that are done by now.
+    shared: dict[str, tuple[int, int | None]] = {}
+    for (_, event), row in episodes.items():
+        if event in events:
+            count, last = shared.get(event, (0, None))
+            times = [at for at in (last, row[when]) if at is not None]
+            shared[event] = count + row[counter], max(times, default=None)
     rows = connection.execute(
         f"""SELECT p.item_id, p.state, p.rule, p.priority, p.ready_since, p.episode_id,
                   p.computed_at, i.item_key, i.weight, i.check_spec, i.source_key, i.title
@@ -417,16 +438,13 @@ def candidates(
         )
         counts = episodes.get((candidate.item_id, candidate.episode_id))
         if counts is not None:
-            # Each mode reads its own columns: dry-run never touches a real count or time.
-            if settings.simulated:
-                candidate.count, candidate.last = counts["dry_run_count"], counts["dry_run_last_at"]
-                candidate.late = counts["dry_run_late_reason"]
-            else:
-                candidate.count, candidate.last = counts["wake_count"], counts["last_wake_at"]
-                candidate.late = counts["late_reason"]
+            candidate.count, candidate.last = counts[counter], counts[when]
+            candidate.late = counts[f"{prefix}late_reason"]
             if candidate.returned is not None:
                 candidate.ready_since = counts["ready_since"]
-                candidate.told = settings.simulated or (row["item_id"], episode_id) in told
+        if candidate.returned is not None:
+            candidate.count, candidate.last = shared.get(episode_id, (0, None))
+            candidate.told = settings.simulated or episode_id in told
         found.append(candidate)
     found.sort(
         key=lambda c: (
@@ -445,12 +463,12 @@ def _limit(candidate: Candidate, settings: WakeSettings) -> int:
     return 1 if candidate.told else MAX_TRIES
 
 
-def _told(connection: sqlite3.Connection, slug: str) -> set[tuple[str, str]]:
-    """The (item, episode) pairs with a real wake that isn't known to have failed."""
+def _told(connection: sqlite3.Connection, slug: str) -> set[str]:
+    """The episodes with a real wake that isn't known to have failed."""
     return {
-        (row["item_id"], row["episode_id"])
+        row["episode_id"]
         for row in connection.execute(
-            """SELECT DISTINCT i.item_id, i.episode_id
+            """SELECT DISTINCT i.episode_id
                FROM backlog_wake_items i JOIN backlog_wakes w
                  ON w.workplace=i.workplace AND w.wake_id=i.wake_id
                WHERE i.workplace=? AND w.path!='dry_run'
@@ -497,9 +515,11 @@ def evaluate(
         heavy = candidate.weight == "heavy" and candidate.returned is None
         if heavy and max_heavy - heavy_live - heavy_taken <= 0:
             candidate.decision, candidate.ready_before_counts = "heavy_capacity", False
-        # An item that came back for two reasons is named once in a wake, for one of them.
+        # An item that came back for two reasons is named once in a wake, for one of them. An event
+        # that two items wait for is told by the first.
         elif len(selection) < settings.max_items and all(
-            candidate.item_id != other.item_id for other in selection
+            candidate.item_id != other.item_id and candidate.episode_id != other.episode_id
+            for other in selection
         ):
             selection.append(candidate)
             heavy_taken += heavy
@@ -1088,8 +1108,8 @@ def _answer(connection: sqlite3.Connection, slug: str, wake_id: str) -> dict[str
         f"""SELECT t.item_id, i.item_key, t.weight, i.title, t.episode_id, w.created_at,
                   (SELECT COUNT(*) FROM backlog_wake_items o JOIN backlog_wakes v
                      ON v.workplace=o.workplace AND v.wake_id=o.wake_id
-                   WHERE o.workplace=t.workplace AND o.item_id=t.item_id
-                     AND o.episode_id=t.episode_id AND v.rowid<=w.rowid
+                   WHERE o.workplace=t.workplace AND o.episode_id=t.episode_id
+                     AND v.rowid<=w.rowid
                      AND {_COUNTED.format(launch='w.conductor_launch_id')}) AS wake_count
            FROM backlog_wakes w
            JOIN backlog_wake_items t ON t.workplace=w.workplace AND t.wake_id=w.wake_id
@@ -1319,11 +1339,15 @@ def _take_back(
             ready = {(c.item_id, c.episode_id, c.last) for c in found if c.ready_before_counts}
             due = []
             for row in waiting:
-                items = _wake_items(connection, slug, row["wake_id"])
-                if row["conductor_launch_id"] != launch or not any(
-                    (item["item_id"], item["episode_id"], row["created_at"]) in ready
-                    for item in items
-                ):
+                current = {
+                    item["episode_id"]: (item["item_id"], item["episode_id"], row["created_at"])
+                    in ready
+                    for item in _wake_items(connection, slug, row["wake_id"])
+                }
+                # A ready item that was started since is harmless in the text. A failed check that
+                # was answered since would send the conductor after nothing.
+                over = any(_is_returned(key) and not stands for key, stands in current.items())
+                if row["conductor_launch_id"] != launch or over or not any(current.values()):
                     due.append((row["message_id"], WITHDRAWN))
                 elif not stays and not _within(row["created_at"], now, settings.spacing_ms):
                     due.append((row["message_id"], WITHDRAWN_STALE))
