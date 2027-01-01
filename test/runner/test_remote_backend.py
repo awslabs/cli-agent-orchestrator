@@ -352,10 +352,14 @@ class TestRouting:
         backend.create_session("s1", "w", "aaaaaaaa")
         r.stop()
         wait_for(lambda: "a" not in hub.connected_runners())
-        # Restart the same runner state on a new connection.
-        replacement = RunnerThread(f"ws://127.0.0.1:{hub.port}", "a", str(tmp_path / "a2"))
-        replacement.runner._terminals = dict(r.runner._terminals)
-        replacement.local.windows = r.local.windows
+        # Restart the same runner state on a new connection. Hosted from the
+        # start: set after the thread starts, a quick hello reports nothing.
+        replacement = RunnerThread(
+            f"ws://127.0.0.1:{hub.port}",
+            "a",
+            str(tmp_path / "a2"),
+            hosting=dict(r.runner._terminals),
+        )
         try:
             wait_for(lambda: "a" in hub.connected_runners())
             assert hub.route("s1", "w") == ("a", "aaaaaaaa")
