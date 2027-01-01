@@ -806,7 +806,9 @@ def get_server_settings() -> Dict[str, Any]:
             else:
                 result[key] = value
     _server_settings_cache = result
-    _server_settings_signature = signature
+    # A read inside the two-second window is not trusted later: a same-size
+    # rewrite in the same tick after it would match its signature.
+    _server_settings_signature = None if recent else signature
     return dict(result)
 
 

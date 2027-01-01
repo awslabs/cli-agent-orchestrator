@@ -649,11 +649,9 @@ class TestGetServerSettings:
     def test_state_buffer_max_env_override(self, settings_file, monkeypatch):
         from cli_agent_orchestrator.services.settings_service import get_server_settings
 
-        # Write the (empty) file so SETTINGS_FILE.exists() is True and this
-        # test's mtime is distinct from a prior test's -- get_server_settings()
-        # caches purely on file mtime, and a nonexistent file always hashes to
-        # mtime_ns=-1, so two tests that never call _save() could otherwise
-        # collide on the cache and silently return a stale prior result.
+        # Write the (empty) file so this test reads a settings file of its own.
+        # get_server_settings() caches on the path and its stat signature, and
+        # the settings_file fixture resets that cache before each test.
         _save({})
         monkeypatch.setenv("CAO_STATE_BUFFER_MAX", "65536")
         result = get_server_settings()
@@ -686,18 +684,20 @@ class TestGetServerSettingsCacheSignature:
     """
 
     def test_replaced_file_with_the_same_mtime_is_read_again(self, settings_file):
+        """Both mtimes are older than two seconds, so only the signature can catch it."""
         from cli_agent_orchestrator.services.settings_service import get_server_settings
 
         settings_file.write_text(json.dumps({"server": {"provider_init_timeout": 90}}))
-        first = settings_file.stat()
+        old_ns = settings_file.stat().st_mtime_ns - 10_000_000_000
+        os.utime(settings_file, ns=(old_ns, old_ns))
         assert get_server_settings()["provider_init_timeout"] == 90
 
         # A new inode, the way locked_atomic_write replaces settings.json.
         replacement = settings_file.with_name("settings.json.new")
         replacement.write_text(json.dumps({"server": {"provider_init_timeout": 240}}))
-        os.utime(replacement, ns=(first.st_atime_ns, first.st_mtime_ns))
+        os.utime(replacement, ns=(old_ns, old_ns))
         os.replace(replacement, settings_file)
-        assert settings_file.stat().st_mtime_ns == first.st_mtime_ns
+        assert settings_file.stat().st_mtime_ns == old_ns
 
         assert get_server_settings()["provider_init_timeout"] == 240
 
@@ -715,6 +715,29 @@ class TestGetServerSettingsCacheSignature:
         assert (after.st_ino, after.st_size) == (first.st_ino, first.st_size)
 
         assert get_server_settings()["provider_init_timeout"] == 91
+
+    def test_a_read_inside_the_window_is_not_trusted_after_it(self, settings_file):
+        """A read in the two seconds after a write must not be cached as final.
+
+        A same-size rewrite in the same tick after that read would leave the
+        signature equal, so the first read after the window has to load again.
+        """
+        from cli_agent_orchestrator.services.settings_service import get_server_settings
+
+        settings_file.write_text(json.dumps({"server": {"provider_init_timeout": 90}}))
+        written_ns = settings_file.stat().st_mtime_ns
+        clock = SimpleNamespace(time_ns=lambda: written_ns)
+
+        with (
+            patch.object(settings_service, "time", clock),
+            patch.object(settings_service, "_load", wraps=settings_service._load) as load,
+        ):
+            assert get_server_settings()["provider_init_timeout"] == 90
+            clock.time_ns = lambda: written_ns + 3_000_000_000
+            assert get_server_settings()["provider_init_timeout"] == 90
+            assert load.call_count == 2
+            assert get_server_settings()["provider_init_timeout"] == 90
+            assert load.call_count == 2
 
     def test_an_older_file_is_read_once(self, settings_file):
         from cli_agent_orchestrator.services.settings_service import get_server_settings
