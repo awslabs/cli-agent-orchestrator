@@ -1483,6 +1483,34 @@ def test_socket_untrusted_runtime_falls_back_to_tmp(socket_home, monkeypatch, re
         assert not runtime.exists()
 
 
+def test_socket_without_uid_uses_only_the_private_home(socket_home):
+    """Exclude shared roots when ownership cannot be verified.
+
+    :param socket_home: Isolated home with an otherwise suitable runtime directory.
+    """
+    assert claude_code._socket_directories(None) == [socket_home / "tmp"]
+
+
+def test_socket_skips_linked_fallback_on_launch_and_restore(socket_home, monkeypatch):
+    """A linked fallback cannot redirect cleanup or delivery to another socket.
+
+    :param socket_home: Private home containing a live socket outside the fallback.
+    :param monkeypatch: Force the fallback by removing the runtime and using a long home.
+    """
+    monkeypatch.delenv("XDG_RUNTIME_DIR")
+    monkeypatch.setattr(claude_code, "CAO_HOME_DIR", socket_home / ("x" * 96))
+    fallback = socket_home / "fallback" / f"cao-sock-{os.getuid()}"
+    fallback.parent.mkdir()
+    fallback.symlink_to(socket_home)
+    path = socket_home / "worker.sock"
+    provider = ClaudeCodeProvider("worker", "s", "w")
+    with socket.socket(socket.AF_UNIX) as server:
+        server.bind(str(path))
+        assert claude_code._prepare_socket("worker") is None
+        provider.restore_messaging_socket()
+        assert path.is_socket() and not provider.has_messaging_socket
+
+
 @pytest.mark.parametrize("reason", ["symlink", "container"])
 def test_socket_disabled(socket_home, reason):
     """Keep unsafe and container launches on the PTY across repeated builds.
@@ -1591,6 +1619,52 @@ async def test_socket_probe_ignores_a_version_that_arrives_too_late(socket_home,
         launch = await provider._check_context_launch(command, timeout=1)
     assert "--messaging-socket-path" not in launch
     assert not provider.has_messaging_socket
+
+
+@pytest.mark.asyncio
+async def test_socket_cleanup_during_probe_keeps_paste_fallback(socket_home, caplog):
+    """Forget an unusable socket even if cleanup overlaps an optional probe.
+
+    :param socket_home: Isolated home for the provisional socket.
+    :param caplog: Capture the failure to remove a directory at the socket path.
+    """
+    provider = ClaudeCodeProvider("worker", "s", "w")
+    command = provider._build_claude_command(None)
+    path = socket_home / "tmp" / "worker.sock"
+    path.mkdir()
+
+    def close_during_read(*args, **kwargs):
+        """Simulate the terminal closing before the version arrives.
+
+        :param args: Session and window.
+        :param kwargs: Pane read options.
+        :raises TerminalBackendError: The pane closed during the read.
+        """
+        provider.cleanup()
+        raise TerminalBackendError("pane closed")
+
+    with patch.object(claude_code, "get_backend") as backend:
+        backend.return_value.get_history.side_effect = close_during_read
+        launch = await provider._check_context_launch(command, timeout=1)
+    assert "Could not remove Claude Code socket" in caplog.text
+    assert path.is_dir() and not provider.has_messaging_socket
+    assert "--messaging-socket-path" not in launch and "crossSessionInbound" not in launch
+
+
+@pytest.mark.asyncio
+async def test_required_context_probe_cannot_time_out_to_paste(socket_home):
+    """An expired version check cannot silently bypass a requested cache lifetime.
+
+    :param socket_home: Private directory for the optional socket.
+    """
+    profile = AgentProfile(name="dev", description="d", claudeConfig={"prompt_cache_ttl": "5m"})
+    provider = ClaudeCodeProvider("worker", "s", "w")
+    command = provider._build_claude_command(profile)
+    with (
+        patch.object(claude_code, "get_backend"),
+        pytest.raises(ProviderError, match="prompt_cache_ttl"),
+    ):
+        await provider._check_context_launch(command, timeout=0, profile=profile)
 
 
 @pytest.mark.parametrize("runtime", [False, True])
