@@ -12,17 +12,18 @@ from test.api.test_backlog import (  # noqa: F401
 )
 from test.api.test_backlog_agents import agent_submit
 from test.api.test_backlog_attempts import clock  # noqa: F401
-from test.api.test_backlog_conductor import (  # noqa: F401
+from test.api.test_backlog_conductor import cao  # noqa: F401
+from test.api.test_backlog_conductor import (
     CONDUCTOR,
     bind,
-    cao,
     drop_row,
     end_launch,
-    start as start_work,
-    terminal,
 )
-from test.api.test_backlog_github import approved_check, pr, pr_check
+from test.api.test_backlog_conductor import start as start_work
+from test.api.test_backlog_conductor import terminal
+from test.api.test_backlog_github import approved_check
 from test.api.test_backlog_github import file as observe_github
+from test.api.test_backlog_github import pr, pr_check
 from test.api.test_backlog_late import needs
 from test.api.test_backlog_wakes import configure, preview, ready, small
 from test.fixtures.backlog_refresh import only_the_tests_own_passes  # noqa: F401

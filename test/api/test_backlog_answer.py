@@ -2,7 +2,6 @@
 
 import json
 import re
-
 from test.api.test_backlog import WORKPLACE, client, isolated, refresh, show, submit  # noqa: F401
 from test.api.test_backlog_attempts import clock  # noqa: F401
 from test.api.test_backlog_conductor import cao  # noqa: F401
