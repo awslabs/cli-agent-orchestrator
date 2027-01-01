@@ -1463,6 +1463,13 @@ notes. Check the per-file actions and reasons before committing a large import.
   `description` fields are retained. Provider wikilinks remain in the body and
   can become content links when `memory.relationships.content_links` is enabled.
 - **Conflicts and dry runs:** Same-key and highly similar notes are skipped.
+  Only the description and the text below the frontmatter are compared, not the name.
+  Two notes are similar when at least 85% of their words, in any script, are the
+  same, and at least 85% of their runs of the letters a-z and digits are too.
+  When those parts of a note have no letter a-z or digit, it is never similar to
+  another note, so even exact copies of it are both imported. Many near copies in
+  Chinese, Japanese and Thai are imported too, because these scripts put no spaces
+  between words.
   Existing indexed notes are scanned for similarity, so larger stores take
   longer, even in dry-run mode. `--dry-run` writes no note files or note metadata
   rows; project-scope resolution may record one project alias row.

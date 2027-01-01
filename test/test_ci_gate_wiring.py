@@ -119,6 +119,7 @@ GATE_CASE_DATA = [
         for result in ("success", "failure", "cancelled", "timed_out", "skipped")
         for event_name, repository in (
             ("push", UPSTREAM_REPOSITORY),
+            ("merge_group", UPSTREAM_REPOSITORY),
             ("pull_request", UPSTREAM_REPOSITORY),
             ("pull_request", "fork-owner/cli-agent-orchestrator"),
         )
@@ -416,6 +417,14 @@ def test_ci_gate_must_run_with_minimal_permissions_and_no_checkout():
             if isinstance(step, dict)
         )
         assert "${{" not in gate["steps"][0]["run"]
+
+
+def test_dependency_review_job_matches_the_gate_skip_rule():
+    """The job must run exactly when ci-gate requires its result."""
+    job = _ci_jobs()["dependency-review"]
+    assert job["if"] == (
+        "github.event_name == 'pull_request' && " f"github.repository == '{UPSTREAM_REPOSITORY}'"
+    )
 
 
 @pytest.mark.parametrize(("needs", "event_name", "repository"), GATE_CASE_DATA)

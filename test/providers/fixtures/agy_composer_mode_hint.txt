@@ -1,0 +1,6 @@
+> Reply with exactly the word ok and nothing else. Do not read any files.
+  ok
+────────────────────────────────────────
+> Auto mode: edits & safe commands auto-approved (shift+tab to cycle)
+────────────────────────────────────────
+? for shortcuts                                   auto · Gemini Helium · low

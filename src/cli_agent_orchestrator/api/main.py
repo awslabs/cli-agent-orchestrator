@@ -56,6 +56,7 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
+from fastapi.requests import HTTPConnection
 from fastapi.responses import JSONResponse, Response
 from pydantic import (
     BaseModel,
@@ -74,6 +75,7 @@ from cli_agent_orchestrator.backends.registry import get_backend
 from cli_agent_orchestrator.cli.commands.agent_plugin import UNTRUSTED_CONTENT_WARNING
 from cli_agent_orchestrator.cli.commands.init import seed_default_skills
 from cli_agent_orchestrator.clients.database import (
+    TerminalRecordCorruptError,
     create_delegation_edge,
     create_inbox_message,
     find_any_edge,
@@ -82,6 +84,7 @@ from cli_agent_orchestrator.clients.database import (
     get_launch_record,
     get_terminal_metadata,
     init_db,
+    unreadable_terminal_row,
     upsert_handoff_result,
 )
 from cli_agent_orchestrator.constants import (
@@ -169,9 +172,12 @@ from cli_agent_orchestrator.security.auth import (
     SCOPE_READ,
     SCOPE_WRITE,
     SCOPES_SUPPORTED,
+    RunStepCaller,
     _extract_bearer,
     extract_scopes_from_token,
     get_authorization_servers,
+    get_run_step_caller,
+    get_run_step_scopes,
     is_auth_enabled,
     is_idp_configured,
     require_any_scope,
@@ -2286,11 +2292,18 @@ async def lifespan(app: FastAPI):
     herdr_inbox_task: Optional[asyncio.Task] = None
     backend = get_backend()
     if isinstance(backend, HerdrBackend):
+        svc: HerdrInboxService
 
         def deliver_inbox(terminal_id: str, source: str = "herdr") -> int:
-            # Runs on the event loop too, and a teardown can hold the lock for seconds.
+            # Runs on the event loop too, where a wait blocks events for every terminal.
+            # So do not wait for the delivery lock, and when the readiness gate is
+            # closed, schedule the read of a held pane instead of doing it here.
             return inbox_service.deliver_pending(
-                terminal_id, registry=registry, source=source, wait_for_lock=False
+                terminal_id,
+                registry=registry,
+                source=source,
+                wait_for_lock=False,
+                deferred_pane_hold_check=svc.schedule_pane_hold_check,
             )
 
         svc = HerdrInboxService(
@@ -2576,6 +2589,23 @@ async def _settings_unreadable(request: Request, exc: SettingsUnreadableError) -
     return JSONResponse(
         status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
         content={"detail": exc.redacted_detail()},
+    )
+
+
+@app.exception_handler(TerminalRecordCorruptError)
+async def _terminal_row_unreadable(
+    conn: HTTPConnection, exc: TerminalRecordCorruptError
+) -> JSONResponse:
+    """A stored terminal row cannot be read, on a route with no catch-all of its own.
+
+    Starlette calls this for ``/terminals/{id}/ws`` too, whose connection has no
+    ``method``. The row is read there before accept, so the response rejects the
+    handshake.
+    """
+    logger.error(f"{conn.scope.get('method', 'WebSocket')} {conn.url.path} failed: {exc}")
+    return JSONResponse(
+        status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+        content={"detail": str(exc)},
     )
 
 
@@ -6371,7 +6401,19 @@ async def get_terminal(
         # wait_until_terminal_status, so run it off the loop to keep the
         # server responsive under concurrent orchestration.
         terminal = await asyncio.to_thread(terminal_service.get_terminal, terminal_id)
-        return Terminal(**terminal)
+        try:
+            return Terminal(**terminal)
+        except ValidationError as e:
+            # A ValueError too, but the row exists: a 404 here would report a live
+            # worker as deleted, and ``cao launch`` stops polling on a 4xx.
+            # Two fields are not named after their column; the detail names the column.
+            columns = {"name": "tmux_window", "session_name": "tmux_session"}
+            fields = "; ".join(
+                f"{'.'.join(str(columns.get(str(part), part)) for part in error['loc'])}: "
+                f"{error['msg']}"
+                for error in e.errors()
+            )
+            raise unreadable_terminal_row(terminal_id, fields) from e
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
     except TerminalNotFoundError as e:
@@ -6740,7 +6782,12 @@ async def answer_terminal_prompt(
                 nonlocal may_have_sent
                 try:
                     terminal_service.send_special_key(terminal_id, key)
-                except (ValueError, TerminalInputBlockedError, InputNotSentError):
+                except (
+                    ValueError,
+                    TerminalInputBlockedError,
+                    InputNotSentError,
+                    TerminalRecordCorruptError,  # the row is read before the key is sent
+                ):
                     raise
                 except Exception:
                     may_have_sent = True
@@ -7146,7 +7193,14 @@ async def run_step(
     response: Response,
     background_tasks: BackgroundTasks,
     body: RunStepRequest,
-    _scopes: List[str] = Depends(require_any_scope(SCOPE_WRITE, SCOPE_ADMIN)),
+    # Issue #829: this is the ONE route that also accepts a run token, the
+    # credential of a script-tier workflow run (``security/run_tokens.py``).
+    # ``caller`` and ``_scopes`` come from one resolution of the bearer: FastAPI
+    # calls ``get_run_step_caller`` once per request.
+    caller: RunStepCaller = Depends(get_run_step_caller),
+    _scopes: List[str] = Depends(
+        require_any_scope(SCOPE_WRITE, SCOPE_ADMIN, scopes_from=get_run_step_scopes)
+    ),
 ) -> RunStepResponse | JSONResponse:
     """Run a single agent step through the shared substrate (N0, #312).
 
@@ -7216,6 +7270,64 @@ async def run_step(
             check_memory_pack(body.memory_pack)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from None
+
+    # Issue #829: a run token serves its own run and nothing else. The request
+    # must name the run and generation the token was minted for; a request that
+    # names another run, another generation or no run at all (a plain handoff)
+    # is refused before any state is read or written. The generation fence and
+    # the live-record check below then run as for every script-tier call,
+    # because both keys are now known to be present.
+    #
+    # On a request, FastAPI has resolved ``caller`` or already answered 401. A
+    # direct in-process call of this function (no request, so no bearer to
+    # check) leaves it as the unresolved ``Depends`` default, like ``_scopes``,
+    # and has no grant.
+    run_grant = caller.run_grant if isinstance(caller, RunStepCaller) else None
+    if run_grant is not None:
+        claimed = body.env_vars or {}
+        if (
+            claimed.get("CAO_WORKFLOW_RUN_ID") != run_grant.run_id
+            or claimed.get("CAO_WORKFLOW_GENERATION") != run_grant.generation
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=(
+                    "run token is bound to one workflow run and generation; the request "
+                    "must carry that CAO_WORKFLOW_RUN_ID and CAO_WORKFLOW_GENERATION"
+                ),
+            )
+        # The token also fixes WHO is calling: the run's own starter, recorded
+        # on the live record when the run began. ``caller_id`` in the body is an
+        # assertion, and ``create_terminal`` bounds a new terminal by it ahead
+        # of the run's recorded starter, so a script could otherwise name a
+        # terminal with a wider delegation ceiling and launch its step under
+        # that ceiling, with that terminal as the step's supervisor. Under a run
+        # token it may only repeat the recorded starter. The handoff-only fields
+        # are refused too: a script step is not a handoff, and none of them is
+        # sent by the ``cao_workflow`` package.
+        from cli_agent_orchestrator.services.script_runner import (
+            fields_refused_under_run_token,
+        )
+
+        refused = fields_refused_under_run_token(
+            run_grant.run_id,
+            caller_id=body.caller_id,
+            caller_ceiling=body.caller_ceiling,
+            handoff_fields={
+                "orchestration_type": body.orchestration_type,
+                "delegation_message": body.delegation_message,
+                "claim_id": body.claim_id,
+                "job_id": body.job_id,
+            },
+        )
+        if refused:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=(
+                    "run token serves its own run's steps only; the request must not set "
+                    + ", ".join(refused)
+                ),
+            )
 
     # BR-31: for a script-tier run-step call, record the live terminal into the
     # shared ScriptRunRecord's step_states as soon as it exists, so U4's orphan sweep

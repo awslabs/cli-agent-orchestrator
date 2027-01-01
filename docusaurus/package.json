@@ -68,7 +68,7 @@
     },
     "http-cache-semantics": "^4.3.0",
     "image-size": "npm:image-size-safe@2.0.3",
-    "js-yaml": "^4.3.2",
+    "js-yaml": "^4.3.3",
     "nanoid": "^3.3.17",
     "parse5": "^8.1.1",
     "picomatch": "$picomatch",

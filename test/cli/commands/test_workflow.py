@@ -664,6 +664,148 @@ def test_wait_unknown_404(runner):
 
 
 # ---------------------------------------------------------------------------
+# wait --timeout (#1663) — bound the wait without touching the run
+# ---------------------------------------------------------------------------
+class _FakeClock:
+    """A monotonic clock that only moves when the code sleeps or a request takes time."""
+
+    def __init__(self):
+        self.now = 1000.0
+        self.sleeps = []
+
+    def monotonic(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.sleeps.append(seconds)
+        self.now += seconds
+
+
+@pytest.fixture
+def clock():
+    fake = _FakeClock()
+    with patch("cli_agent_orchestrator.cli.commands.workflow.time", fake):
+        yield fake
+
+
+def _patch_get(**kwargs):
+    # Patches only ``get`` so the real ``api_http`` exception classes stay in place.
+    return patch("cli_agent_orchestrator.cli.commands.workflow.api_http.get", **kwargs)
+
+
+def test_wait_timeout_exits_124_with_last_state(runner, clock):
+    """A run stuck on ``running`` ends the wait at the deadline, not later."""
+    # Bounded so that a missing deadline fails the test instead of hanging it.
+    with _patch_get(side_effect=[_resp(200, _snap("running"))] * 20):
+        result = runner.invoke(workflow, ["wait", "run1", "--timeout", "5"])
+    assert result.exit_code == 124
+    assert clock.now == 1005.0
+    assert "run1" in result.stderr
+    assert "last known state: running" in result.stderr
+    assert "cao workflow status run1" in result.stderr
+
+
+def test_wait_timeout_run_finishes_before_deadline(runner, clock):
+    with _patch_get(side_effect=[_resp(200, _snap("running")), _resp(200, _snap("completed"))]):
+        result = runner.invoke(workflow, ["wait", "run1", "--timeout", "5"])
+    assert result.exit_code == 0
+    assert "completed" in result.stdout
+
+
+@pytest.mark.parametrize("state, exit_code", [("completed", 0), ("failed", 1)])
+def test_wait_timeout_terminal_state_on_last_poll_wins(runner, clock, state, exit_code):
+    """The last response lands exactly on the deadline and is terminal: not a timeout."""
+
+    def slow_get(url, timeout):
+        clock.now += timeout
+        return _resp(200, _snap(state))
+
+    with _patch_get(side_effect=slow_get):
+        result = runner.invoke(workflow, ["wait", "run1", "--timeout", "5"])
+    assert clock.now == 1005.0
+    assert result.exit_code == exit_code
+    assert state in result.stdout
+
+
+def test_wait_timeout_json_stdout_is_one_object(runner, clock):
+    with _patch_get(side_effect=[_resp(200, _snap("running"))] * 20):
+        result = runner.invoke(workflow, ["wait", "run1", "--timeout", "3", "--json"])
+    assert result.exit_code == 124
+    assert json.loads(result.stdout) == {"run_id": "run1", "state": "running", "timed_out": True}
+
+
+def test_wait_without_timeout_has_no_deadline(runner, clock):
+    """Default behavior is unchanged: full sleeps, full request timeout, no limit."""
+    responses = [_resp(200, _snap("running"))] * 500 + [_resp(200, _snap("completed"))]
+    with _patch_get(side_effect=responses) as get:
+        result = runner.invoke(workflow, ["wait", "run1"])
+    assert result.exit_code == 0
+    assert clock.sleeps == [WORKFLOW_POLL_INTERVAL_SECONDS] * 500
+    assert {call.kwargs["timeout"] for call in get.call_args_list} == {MCP_REQUEST_TIMEOUT}
+
+
+@pytest.mark.parametrize("value", ["0", "-1", "1.5"])
+def test_wait_timeout_rejects_invalid_values(runner, value):
+    with _patch_get() as get:
+        result = runner.invoke(workflow, ["wait", "run1", "--timeout", value])
+    assert result.exit_code == 2
+    get.assert_not_called()
+
+
+def test_wait_timeout_request_cut_short_is_not_lost_contact(runner, clock):
+    """A request that outlives the deadline is reported as a timeout (124), even though
+    it surfaces as a transport error, and its timeout is capped to the time left."""
+    request_timeouts = []
+
+    def get(url, timeout):
+        request_timeouts.append(timeout)
+        if len(request_timeouts) == 1:
+            return _resp(200, _snap("running"))
+        clock.now += timeout
+        raise requests.exceptions.ReadTimeout("read timed out")
+
+    with _patch_get(side_effect=get):
+        result = runner.invoke(workflow, ["wait", "run1", "--timeout", "5"])
+    assert result.exit_code == 124
+    assert request_timeouts == [5.0, 4.0]
+    assert "last known state: running" in result.stderr
+    assert "lost contact" not in result.stderr
+
+
+def test_wait_timeout_with_no_successful_poll_reports_unknown_state(runner, clock):
+    def get(url, timeout):
+        clock.now += timeout
+        raise requests.exceptions.ConnectTimeout("connect timed out")
+
+    with _patch_get(side_effect=get):
+        result = runner.invoke(workflow, ["wait", "run1", "--timeout", "2", "--json"])
+    assert result.exit_code == 124
+    assert json.loads(result.stdout) == {"run_id": "run1", "state": None, "timed_out": True}
+    assert "last known state: unknown" in result.stderr
+
+
+def test_wait_timeout_lost_contact_before_deadline_still_exits_0(runner, clock):
+    """An unreachable server is still lost contact when the deadline has not passed."""
+    with _patch_get(side_effect=requests.exceptions.ConnectionError("refused")):
+        result = runner.invoke(workflow, ["wait", "run1", "--timeout", "60"])
+    assert result.exit_code == 0
+    assert "lost contact" in result.stderr
+
+
+def test_wait_timeout_caps_retry_sleep_to_deadline(runner, clock):
+    """The transport-error retry path sleeps only for the time left."""
+
+    def get(url, timeout):
+        clock.now += 1.75
+        raise requests.exceptions.ConnectionError("refused")
+
+    with _patch_get(side_effect=get):
+        result = runner.invoke(workflow, ["wait", "run1", "--timeout", "2"])
+    assert result.exit_code == 124
+    assert clock.sleeps == [0.25]
+
+
+# ---------------------------------------------------------------------------
 # result (T10) — retained run result
 # ---------------------------------------------------------------------------
 def test_result_happy(runner):

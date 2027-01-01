@@ -104,9 +104,12 @@ class TestRedactableTail:
 
         It relies on three facts: no value holds a line end, only blanks, ``:`` and ``=``
         can fill a gap that has no bound, and no keyword part is longer than
-        ``_KEYWORD_MAX_CHARS``. Check them for the new pattern, add its keyword to
-        ``_MATCH_STARTS`` in ``secret_gate`` and to ``CONTEXTS``, ``LOST`` and ``KEYWORDS``
-        here, then update this list.
+        ``_KEYWORD_MAX_CHARS``. ``_LOST_MATCH`` relies on the first two as well. Check them
+        for the new pattern, add its keyword to ``_MATCH_STARTS`` in ``secret_gate`` and to
+        ``CONTEXTS``, ``LOST`` and ``KEYWORDS`` here, then update this list. The second search
+        of ``redact_secrets`` has its own lists in ``secret_gate``. Add the keyword there too:
+        to ``_TOKEN_WORDS`` or ``_PASSWORD_WORDS``, from which ``_KEYWORD_AT_END`` and
+        ``_KEYWORD_OR_BLANK`` are built.
         """
         found = {
             name: pattern.pattern
@@ -185,7 +188,10 @@ class TestRedactableTail:
         assert hidden and (shown or always_hidden), "the cases must include both answers"
 
     def test_the_missing_text_can_end_inside_another_value(self):
-        """The rest of that value holds a keyword. It is part of the value, so it is none."""
+        """The rest of that value holds a keyword. It is part of the value, so it is none.
+
+        That is so on one line. The next test has the other case.
+        """
         for lost, first, second, value in (
             ("token=" + "0" * 16, "token:", "token", VALUE[:20]),
             ("password=" + "0" * 6, "password:", "password=", VALUE[:8]),
@@ -194,6 +200,44 @@ class TestRedactableTail:
             assert value in redact_secrets(rest)[0]
             assert value not in redact_secrets(lost + rest)[0]
             assert redactable_tail(rest.encode(), dropped=True) == self.AFTER
+
+    @pytest.mark.parametrize("above", ["token=\n", "Bearer\r\n", "pwd=\r", "api_key \n\n"])
+    @pytest.mark.parametrize(
+        "line",
+        [
+            f"{'0' * 16}token:{'0' * 16}password=",
+            f"{'0' * 16}token:{'0' * 16}password=\n" + " " * 300,
+            f"password=token:{'0' * 16}pwd:",
+            f"{'0' * 16}token: {'0' * 16}secret={'0' * 16}passwd=",
+        ],
+        ids=["same-value", "gap-below", "keyword-first", "next-value"],
+    )
+    def test_a_keyword_inside_a_value_counts_below_a_match_over_a_line_end(self, above, line):
+        """What is left of the text shows the value. The full text hides it, at every cut."""
+        value = VALUE[:8]
+        whole = f"{above}{line}\n{value}\n{self.AFTER}"
+        assert value not in redact_secrets(whole)[0]
+        needed = 0
+        for cut in range(1, len(above + line) + 1):
+            rest = whole[cut:]
+            needed += value in redact_secrets(rest)[0]
+            assert value not in redact_secrets(redactable_tail(rest.encode(), dropped=True))[0], cut
+        assert needed, "the case must include a cut where the rest alone shows the value"
+
+    def test_a_keyword_inside_a_value_does_not_count_below_ordinary_text(self):
+        """The missing text can not reach it, so nothing more than the first line goes."""
+        kept = f"step ok\n{'0' * 16}token:{'0' * 16}password=\n{VALUE[:8]}\n{self.AFTER}"
+        data = f"rest of a line\n{kept}".encode()
+        assert redactable_tail(data, dropped=True) == kept
+        at_value = data.index(VALUE[:8].encode())
+        shown = f"{VALUE[:8]}\n{self.AFTER}"
+        assert redactable_tail(data, at_value, dropped=True) == shown
+        # The same line at the start of what is left: a match above it could reach the value.
+        below = data[data.index(b"0" * 16) :]
+        assert redactable_tail(below, dropped=True) == self.AFTER
+        # With nothing missing, there is no such match.
+        start = below.index(VALUE[:8].encode())
+        assert redactable_tail(below, start, dropped=False) == shown
 
     def test_only_a_text_that_misses_nothing_keeps_its_first_line(self):
         text = "first\nsecond\n"
