@@ -1259,6 +1259,13 @@ test('settings: the fields are off while a save is pending, so a later edit is n
   assert.equal(url().value, 'http://localhost:9890')
 })
 
+test('Copilot 5109518017: the notice line is shown, not the shared 1px screen-reader box', async () => {
+  await mount({ 'GET /shelf': () => tiered([session('a')]) })
+  const live = document.querySelector('[data-testid=live-region]')
+  assert.equal(live.classList.contains('cs-live-region'), false)
+  assert.equal(document.querySelectorAll('.cs-live-region').length, 0, 'no notice of the page is clipped')
+})
+
 test('live region: live, needs you, live, needs you again is said twice', async () => {
   let data = tiered([session('a')])
   await mount({ 'GET /shelf': () => data })
@@ -1969,6 +1976,48 @@ test('answer box: a refused answer shows the backend message on the card', async
   await type(input('Type an answer...'), 'y')
   await click(button('Send answer'))
   assert.ok(card('ap').querySelector('[role=alert]').textContent.includes('CAO said no'))
+})
+
+test('Copilot 5109518080: an answer refused after a poll removed its box is said in the page notice', async () => {
+  const state = { tail: ['Allow? [y/n]'] }
+  let waiting = true
+  let refuse
+  await mount({
+    'GET /shelf': () => (waiting ? waitingShelf() : shelf(UP, [session('ap')])),
+    'GET /terminals/w1/prompt': promptRoute(state),
+    'POST /terminals/w1/answer': () => new Promise((_, reject) => { refuse = reject })
+  })
+  await type(input('Type an answer...'), 'y')
+  await click(button('Send answer'))
+  waiting = false
+  await poll()
+  assert.equal(input('Type an answer...'), null, 'the poll removed the answer box')
+  await act(async () => refuse({ error: { code: 'cao_error', message: 'CAO said no' } }))
+  await flush()
+  assert.ok(document.querySelector('[data-testid=live-region]').textContent.includes('CAO said no'), 'the refusal was lost with the box')
+})
+
+test('Copilot 5109518107: an Ask refused after its form was closed is said in the page notice', async () => {
+  for (const [error, said] of [
+    [{ code: 'conflict_changed', message: 'the conductor changed' }, 'pay: This session changed, reload. Nothing was sent.'],
+    [{ code: 'cao_error', message: 'CAO said no' }, 'pay: CAO said no'],
+  ]) {
+    let refuse
+    await mount({
+      'GET /shelf': () => shelf(UP, [session('pay')]),
+      'POST /sessions/pay/ask': () => new Promise((_, reject) => { refuse = reject })
+    })
+    await click(button('Ask'))
+    await type(input('Ask the conductor...'), 'status?')
+    await click(button('Send'))
+    await click(button('Ask')) // close the form while the Ask is on its way
+    assert.equal(input('Ask the conductor...'), null)
+    await act(async () => refuse({ error }))
+    await flush()
+    assert.ok(document.querySelector('[data-testid=live-region]').textContent.includes(said), `${error.code} was lost with the form`)
+    await act(async () => root.unmount())
+    root = null
+  }
 })
 
 // --------------------------------------------------------------------- gap 9: banners, empty states

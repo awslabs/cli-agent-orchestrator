@@ -197,6 +197,7 @@ export function AnswerBox({ session, ask }: { session: string; ask: Ask }) {
         // the terminal shows a form the shelf cannot answer (another page may not know it yet)
         clearSent()
         setError(se.message)
+        announce(`${ask.label}: ${se.message}`) // the box may be gone by now (Copilot 5109518080)
         setReads(n => n + 1)
       } else if (resultUnknown(e)) {
         // it may have been typed (the backend keeps it as answered): read the question again
@@ -205,7 +206,13 @@ export function AnswerBox({ session, ask }: { session: string; ask: Ask }) {
         announce(se.message)
         setReads(n => n + 1)
         refresh()
-      } else setError(se.message || 'The answer was not sent.')
+      } else {
+        // said in the page notice too: a poll that removes this box, or a switch of page kind,
+        // while the answer is on its way must not lose why it was not sent (Copilot 5109518080)
+        const said = se.message || 'The answer was not sent.'
+        setError(said)
+        announce(`${ask.label}: ${said}`)
+      }
     } finally {
       setBusy(false)
     }

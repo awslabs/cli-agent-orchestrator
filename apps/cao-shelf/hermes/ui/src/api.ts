@@ -1,6 +1,8 @@
 import type { ShelfApi } from 'shelf-core-ui/api'
 import type { ShelfError } from './shared/api'
 import { MACHINE_TEXT } from './shared/machines'
+// used at call time only (rpc.ts imports this module): the stop budgets by session count
+import { rpcTimeoutMs } from './rpc'
 import type {
   AnswerRequest,
   AnswerResponse,
@@ -208,6 +210,19 @@ function startFailure(e: unknown): unknown {
   return Object.assign(new Error(text), { error: { code: 'result_unknown', message: text, retryable: false } })
 }
 
+/** A REST stop's failure as the page reads it (Copilot 5109518054), as a Start's
+ *  (`startFailure`): an answer of its backend or a 4xx is known; any other failure (the host's
+ *  deadline, a transport failure) may have stopped sessions, so it is `result_unknown` and the
+ *  dialog offers no second press. */
+function stopFailure(e: unknown): unknown {
+  if (e instanceof GateRefused) return e // nothing was sent
+  const env = e as { error?: { code?: unknown } } | null
+  if (env?.error && typeof env.error.code === 'string') return e
+  if (/^4\d\d: /.test(bareMessage(e))) return e
+  const text = MACHINE_TEXT.stopUnknown
+  return Object.assign(new Error(text), { error: { code: 'result_unknown', message: text, retryable: false } })
+}
+
 /** The REST adapter. `gate`: asked right before each request (`RestGate`); none: every request goes. */
 export function makeApi(rest: PluginRest, gate?: RestGate): ShelfApi {
   const req = <T,>(path: string, options?: RestOptions) => call<T>(rest, path, options, gate)
@@ -253,8 +268,15 @@ export function makeApi(rest: PluginRest, gate?: RestGate): ShelfApi {
         },
       )
     },
-    stopPlan: (body: StopPlanRequest) => req<StopPlan>('/stop/plan', { method: 'POST', body }),
-    stopExecute: (body: StopExecuteRequest) => req<StopExecuteResponse>('/stop/execute', { method: 'POST', body }),
+    // a plan reads each session, a stop reads and stops each: the host's 30 s default is shorter
+    // than 16 two-second reads, so each gets the RPC door's budget for its sessions (Copilot
+    // 5109518054)
+    stopPlan: (body: StopPlanRequest) =>
+      req<StopPlan>('/stop/plan', { method: 'POST', body, timeoutMs: rpcTimeoutMs('stop.plan', { body }) }),
+    stopExecute: (body: StopExecuteRequest) =>
+      req<StopExecuteResponse>('/stop/execute', { method: 'POST', body, timeoutMs: rpcTimeoutMs('stop.execute', { body }) }).catch(
+        (e: unknown) => { throw stopFailure(e) },
+      ),
     getConfig: () => req<Config>('/config'),
     putConfig: (body: ConfigPatch) => req<Config>('/config', { method: 'PUT', body }),
     relays: () => req<RelayList>('/relays'),

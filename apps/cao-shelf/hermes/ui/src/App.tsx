@@ -386,7 +386,9 @@ function ShelfPage({ door, machines, others = [] }: { door: boolean; machines: H
             message={`Showing the last snapshot, ${snapshotAge} old. Actions are off until it answers.`}
           />
         ) : null}
-        <div className="cs-live-region" role="status" aria-live="polite" data-testid="live-region">
+        {/* shown, as on the machines page (Copilot 5109518017): a notice such as a failed Stop
+            plan's is said only here, so the shared screen-reader-only box would hide it */}
+        <div className="text-(--ui-text-secondary)" role="status" aria-live="polite" data-testid="live-region">
           {notice ? <div>{notice}</div> : null}
           {needsNotice ? <div data-testid="needs-notice">{needsNotice}</div> : null}
         </div>

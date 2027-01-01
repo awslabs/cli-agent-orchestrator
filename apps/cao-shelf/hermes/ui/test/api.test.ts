@@ -147,6 +147,30 @@ describe('makeApi', () => {
     expect(starts()[0].o?.timeoutMs).toBe((1275 + START_TIMEOUT_MARGIN_SECONDS) * 1000)
   })
 
+  it('Copilot 5109518054: a REST stop plan and stop get the budget for their sessions, not the host default', async () => {
+    const seen: Array<{ path: string; o?: RestOptions }> = []
+    const api = makeApi(vi.fn((path: string, o?: RestOptions) => { seen.push({ path, o }); return Promise.resolve({}) }))
+    const item = (name: string) => ({ name, terminal_ids: [] })
+    await api.stopPlan({ scope: 'stale' })
+    await api.stopPlan({ scope: 'named', sessions: ['a', 'b'] })
+    await api.stopExecute({ plan_id: 'p', sessions: Array.from({ length: 8 }, (_, i) => item(`s${i}`)) } as never)
+    // one read of 2 + 10 s per session and 15 s; a stop: 30 s for another stop, then a read and a
+    // delete per session. 16 two-second reads or 8 read/delete pairs are past the host's 30 s.
+    expect(seen.map(c => c.o?.timeoutMs)).toEqual([25 * 12000 + 15000, 2 * 12000 + 15000, 30000 + 8 * 2 * 12000 + 15000])
+  })
+
+  it('Copilot 5109518054: a REST stop with no answer may have stopped: result_unknown, no second press', async () => {
+    const stop = (e: unknown) => makeApi(vi.fn(() => Promise.reject(e))).stopExecute({ plan_id: 'p', sessions: [] } as never).catch(x => x)
+    const unanswered = await stop(new Error('Request timed out after 30000ms'))
+    expect(resultUnknown(unanswered)).toBe(true)
+    expect(toShelfError(unanswered).message).toBe(MACHINE_TEXT.stopUnknown)
+    // the backend's own answer, or a 4xx before the plugin ran, is a known failure
+    const answered = await stop(new Error(`409: ${JSON.stringify({ error: { code: 'plan_expired', message: 'expired', retryable: false } })}`))
+    expect(resultUnknown(answered)).toBe(false)
+    expect(toShelfError(answered).code).toBe('plan_expired')
+    expect(resultUnknown(await stop(new Error('401: Unauthorized')))).toBe(false)
+  })
+
   it('a failed wait lookup is the Start error, and no Start is sent', async () => {
     // Copilot on #2048: never a shorter server-only wait when the profile's own could not be read
     const failed = { status: 504, error: { code: 'cao_timeout', message: 'CAO did not answer in time', retryable: true } }

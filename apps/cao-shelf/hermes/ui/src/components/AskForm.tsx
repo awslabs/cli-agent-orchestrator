@@ -9,6 +9,8 @@ import { resultUnknown } from '../rpc'
 import { machineOf } from '../starts'
 import { ErrorNotice } from './kit'
 
+const CHANGED_TEXT = 'This session changed, reload. Nothing was sent.'
+
 /** The Ask form under a card, opened by its Ask button: focus goes to the field, Escape closes it.
  *
  *  The draft is held by the page owner under a known route (`useDraft`), so a switch between one
@@ -68,14 +70,16 @@ export function AskForm({ session, onClose }: { session: Session; onClose: () =>
       refresh()
     } catch (err) {
       const se = toShelfError(err)
-      if (se.code === 'conflict_changed') setChanged(true)
-      else {
+      // each outcome is said in the page notice too: closing the form while the Ask is on its way
+      // unmounts it, and its own state goes with it (Copilot 5109518107)
+      if (se.code === 'conflict_changed') {
+        setChanged(true)
+        announce(`${session.name}: ${CHANGED_TEXT}`)
+      } else {
         const said = se.message || 'The message was not sent.'
         setError(said)
-        if (resultUnknown(err)) {
-          clearSent() // it may have been sent: no blind resend
-          announce(said)
-        }
+        if (resultUnknown(err)) clearSent() // it may have been sent: no blind resend
+        announce(resultUnknown(err) ? said : `${session.name}: ${said}`)
       }
     } finally {
       pending(false)
@@ -117,7 +121,7 @@ export function AskForm({ session, onClose }: { session: Session; onClose: () =>
       ) : null}
       {changed ? (
         <ErrorNotice
-          message="This session changed, reload. Nothing was sent."
+          message={CHANGED_TEXT}
           footer={
             <Button variant="outline" size="sm" onClick={refresh}>
               Reload

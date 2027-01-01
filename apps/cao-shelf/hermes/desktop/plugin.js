@@ -351,159 +351,6 @@ function directoryOn(label) {
 function machineNotice(label, message) {
   return `${label}: ${message}`;
 }
-const START_TIMEOUT_MARGIN_SECONDS = 15;
-const START_WAIT_UNKNOWN_MESSAGE = "The CAO Shelf backend did not say how long a Start may take, so the Start was not sent. Try again.";
-function isSeconds(seconds) {
-  return typeof seconds === "number" && Number.isFinite(seconds) && seconds > 0;
-}
-function startWaitOf(reply) {
-  const seconds = reply?.start_timeout_seconds;
-  if (!isSeconds(seconds)) throw { error: { code: "internal", message: START_WAIT_UNKNOWN_MESSAGE, retryable: true } };
-  return seconds;
-}
-const OLDER_BACKEND_START_WAIT_SECONDS = 30;
-function routeMissing(e) {
-  const env = e;
-  return !(env?.error && typeof env.error.code === "string") && /^404: /.test(bareMessage(e));
-}
-function startTimeoutMs(seconds) {
-  return Math.round((seconds + START_TIMEOUT_MARGIN_SECONDS) * 1e3);
-}
-function toShelfError(e) {
-  const err = e;
-  if (err?.error && typeof err.error.code === "string") {
-    return {
-      status: err.status ?? null,
-      code: err.error.code,
-      message: String(err.error.message ?? ""),
-      retryable: !!err.error.retryable,
-      detail: err.error.detail
-    };
-  }
-  return {
-    status: null,
-    code: "backend_unreachable",
-    message: err?.message ? String(err.message) : "Cannot reach the CAO Shelf backend.",
-    retryable: true
-  };
-}
-function messageOf(err) {
-  const e = err;
-  if (e?.error?.message) return e.error.message;
-  if (e?.message) return String(e.message);
-  return String(err);
-}
-const enc = encodeURIComponent;
-function bareMessage(e) {
-  const message = String((e && typeof e === "object" ? e.message : void 0) ?? "");
-  return message.replace(/^Error invoking remote method '[^']+': (?:\w*Error: )?/, "").replace(/^\w*Error: /, "").trim();
-}
-const isObject = (v) => Boolean(v) && typeof v === "object" && !Array.isArray(v);
-const SERVED_AT = /* @__PURE__ */ new WeakMap();
-function servedAt(answer) {
-  return answer && typeof answer === "object" ? SERVED_AT.get(answer) ?? null : null;
-}
-function apartFromClock(answer) {
-  if (!isObject(answer) || !("served_at" in answer)) return answer;
-  const { served_at: at, ...data } = answer;
-  if (typeof at === "number" && Number.isFinite(at)) SERVED_AT.set(data, at);
-  return data;
-}
-function restEnvelope(e) {
-  const m = /^(\d{3}): (\{[\s\S]*\})$/.exec(bareMessage(e));
-  if (!m) return null;
-  let body;
-  try {
-    body = JSON.parse(m[2]);
-  } catch {
-    return null;
-  }
-  const error = body.error;
-  if (!isObject(error) || typeof error.code !== "string" || typeof error.message !== "string" || typeof error.retryable !== "boolean" || error.detail !== void 0 && !isObject(error.detail)) return null;
-  return { status: Number(m[1]), error };
-}
-class GateRefused extends Error {
-}
-const REST_DEADLINES = /* @__PURE__ */ new WeakMap();
-function restDeadline(body) {
-  return body && typeof body === "object" ? REST_DEADLINES.get(body) : void 0;
-}
-async function call(rest, path, options, gate, sending) {
-  const refused = gate?.() ?? null;
-  if (refused !== null) throw new GateRefused(refused);
-  sending?.();
-  let result;
-  try {
-    result = await rest(path, options);
-  } catch (e) {
-    throw restEnvelope(e) ?? e;
-  }
-  const r = result;
-  if (r?.error && typeof r.error.code === "string") throw r;
-  return result;
-}
-function startFailure(e) {
-  if (e instanceof GateRefused) return e;
-  const env = e;
-  if (env?.error && typeof env.error.code === "string") return e;
-  if (/^4\d\d: /.test(bareMessage(e))) return e;
-  const text = MACHINE_TEXT.startUnknown;
-  return Object.assign(new Error(text), { error: { code: "result_unknown", message: text, retryable: false } });
-}
-function makeApi(rest, gate) {
-  const req = (path, options) => call(rest, path, options, gate);
-  return {
-    // the shelf route names the backend's clock (`served_at`): for the Start anyway mark only
-    shelf: (since) => req(since === null ? "/shelf" : `/shelf?since=${since}`).then(apartFromClock),
-    history: (name) => req(`/sessions/${enc(name)}/history`),
-    historyRows: (name, terminalId) => req(`/sessions/${enc(name)}/history/${enc(terminalId)}/rows`),
-    allHistory: () => req("/history"),
-    prompt: (id) => req(`/terminals/${enc(id)}/prompt`),
-    ask: (name, body) => req(`/sessions/${enc(name)}/ask`, { method: "POST", body }),
-    answer: (id, body) => req(`/terminals/${enc(id)}/answer`, { method: "POST", body }),
-    profiles: () => req("/profiles"),
-    // Only the Start waits past the host's default: CAO answers it after the CLI is ready. Its wait
-    // is asked for right before each Start, with the dialog's idempotency key, and the backend's
-    // Start with that key waits exactly that many seconds (Actions._start_wait), so the page, which
-    // waits START_TIMEOUT_MARGIN_SECONDS longer, never gives up first. When the wait cannot be read,
-    // the Start is not sent: the lookup's error shows in the Start dialog, where it can be retried.
-    // A backend from before the lookup has no such route (pr-review F1 on c2aa71df): its Start is
-    // sent with that backend's fixed wait.
-    start: async (body) => {
-      const path = `/profiles/${enc(body.agent_profile)}/start-timeout?idempotency_key=${enc(body.idempotency_key)}`;
-      let told = true;
-      const seconds = await req(path).then(startWaitOf, (e) => {
-        if (!routeMissing(e)) throw e;
-        told = false;
-        return OLDER_BACKEND_START_WAIT_SECONDS;
-      });
-      const timeoutMs = startTimeoutMs(seconds);
-      const startPath = told ? `/sessions?start_timeout_seconds=${seconds}` : "/sessions";
-      const send = () => {
-        REST_DEADLINES.set(body, performance.now() + timeoutMs);
-      };
-      return call(rest, startPath, { method: "POST", body, timeoutMs }, gate, send).then(
-        (r) => {
-          REST_DEADLINES.delete(body);
-          return r;
-        },
-        (e) => {
-          const failure = startFailure(e);
-          if (failure === e) REST_DEADLINES.delete(body);
-          throw failure;
-        }
-      );
-    },
-    stopPlan: (body) => req("/stop/plan", { method: "POST", body }),
-    stopExecute: (body) => req("/stop/execute", { method: "POST", body }),
-    getConfig: () => req("/config"),
-    putConfig: (body) => req("/config", { method: "PUT", body }),
-    relays: () => req("/relays"),
-    relayCreate: (body) => req("/relays", { method: "POST", body }),
-    relayEnd: (id, body) => req(`/relays/${enc(id)}/end`, { method: "POST", body }),
-    relayTakeover: (id, body) => req(`/relays/${enc(id)}/takeover`, { method: "POST", body })
-  };
-}
 function resultUnknown$1(e) {
   return e?.code === "result_unknown";
 }
@@ -784,6 +631,174 @@ function withRestFallback(rpc, rest, reaches, now = () => Date.now()) {
     };
   }
   return out;
+}
+const START_TIMEOUT_MARGIN_SECONDS = 15;
+const START_WAIT_UNKNOWN_MESSAGE = "The CAO Shelf backend did not say how long a Start may take, so the Start was not sent. Try again.";
+function isSeconds(seconds) {
+  return typeof seconds === "number" && Number.isFinite(seconds) && seconds > 0;
+}
+function startWaitOf(reply) {
+  const seconds = reply?.start_timeout_seconds;
+  if (!isSeconds(seconds)) throw { error: { code: "internal", message: START_WAIT_UNKNOWN_MESSAGE, retryable: true } };
+  return seconds;
+}
+const OLDER_BACKEND_START_WAIT_SECONDS = 30;
+function routeMissing(e) {
+  const env = e;
+  return !(env?.error && typeof env.error.code === "string") && /^404: /.test(bareMessage(e));
+}
+function startTimeoutMs(seconds) {
+  return Math.round((seconds + START_TIMEOUT_MARGIN_SECONDS) * 1e3);
+}
+function toShelfError(e) {
+  const err = e;
+  if (err?.error && typeof err.error.code === "string") {
+    return {
+      status: err.status ?? null,
+      code: err.error.code,
+      message: String(err.error.message ?? ""),
+      retryable: !!err.error.retryable,
+      detail: err.error.detail
+    };
+  }
+  return {
+    status: null,
+    code: "backend_unreachable",
+    message: err?.message ? String(err.message) : "Cannot reach the CAO Shelf backend.",
+    retryable: true
+  };
+}
+function messageOf(err) {
+  const e = err;
+  if (e?.error?.message) return e.error.message;
+  if (e?.message) return String(e.message);
+  return String(err);
+}
+const enc = encodeURIComponent;
+function bareMessage(e) {
+  const message = String((e && typeof e === "object" ? e.message : void 0) ?? "");
+  return message.replace(/^Error invoking remote method '[^']+': (?:\w*Error: )?/, "").replace(/^\w*Error: /, "").trim();
+}
+const isObject = (v) => Boolean(v) && typeof v === "object" && !Array.isArray(v);
+const SERVED_AT = /* @__PURE__ */ new WeakMap();
+function servedAt(answer) {
+  return answer && typeof answer === "object" ? SERVED_AT.get(answer) ?? null : null;
+}
+function apartFromClock(answer) {
+  if (!isObject(answer) || !("served_at" in answer)) return answer;
+  const { served_at: at, ...data } = answer;
+  if (typeof at === "number" && Number.isFinite(at)) SERVED_AT.set(data, at);
+  return data;
+}
+function restEnvelope(e) {
+  const m = /^(\d{3}): (\{[\s\S]*\})$/.exec(bareMessage(e));
+  if (!m) return null;
+  let body;
+  try {
+    body = JSON.parse(m[2]);
+  } catch {
+    return null;
+  }
+  const error = body.error;
+  if (!isObject(error) || typeof error.code !== "string" || typeof error.message !== "string" || typeof error.retryable !== "boolean" || error.detail !== void 0 && !isObject(error.detail)) return null;
+  return { status: Number(m[1]), error };
+}
+class GateRefused extends Error {
+}
+const REST_DEADLINES = /* @__PURE__ */ new WeakMap();
+function restDeadline(body) {
+  return body && typeof body === "object" ? REST_DEADLINES.get(body) : void 0;
+}
+async function call(rest, path, options, gate, sending) {
+  const refused = gate?.() ?? null;
+  if (refused !== null) throw new GateRefused(refused);
+  sending?.();
+  let result;
+  try {
+    result = await rest(path, options);
+  } catch (e) {
+    throw restEnvelope(e) ?? e;
+  }
+  const r = result;
+  if (r?.error && typeof r.error.code === "string") throw r;
+  return result;
+}
+function startFailure(e) {
+  if (e instanceof GateRefused) return e;
+  const env = e;
+  if (env?.error && typeof env.error.code === "string") return e;
+  if (/^4\d\d: /.test(bareMessage(e))) return e;
+  const text = MACHINE_TEXT.startUnknown;
+  return Object.assign(new Error(text), { error: { code: "result_unknown", message: text, retryable: false } });
+}
+function stopFailure(e) {
+  if (e instanceof GateRefused) return e;
+  const env = e;
+  if (env?.error && typeof env.error.code === "string") return e;
+  if (/^4\d\d: /.test(bareMessage(e))) return e;
+  const text = MACHINE_TEXT.stopUnknown;
+  return Object.assign(new Error(text), { error: { code: "result_unknown", message: text, retryable: false } });
+}
+function makeApi(rest, gate) {
+  const req = (path, options) => call(rest, path, options, gate);
+  return {
+    // the shelf route names the backend's clock (`served_at`): for the Start anyway mark only
+    shelf: (since) => req(since === null ? "/shelf" : `/shelf?since=${since}`).then(apartFromClock),
+    history: (name) => req(`/sessions/${enc(name)}/history`),
+    historyRows: (name, terminalId) => req(`/sessions/${enc(name)}/history/${enc(terminalId)}/rows`),
+    allHistory: () => req("/history"),
+    prompt: (id) => req(`/terminals/${enc(id)}/prompt`),
+    ask: (name, body) => req(`/sessions/${enc(name)}/ask`, { method: "POST", body }),
+    answer: (id, body) => req(`/terminals/${enc(id)}/answer`, { method: "POST", body }),
+    profiles: () => req("/profiles"),
+    // Only the Start waits past the host's default: CAO answers it after the CLI is ready. Its wait
+    // is asked for right before each Start, with the dialog's idempotency key, and the backend's
+    // Start with that key waits exactly that many seconds (Actions._start_wait), so the page, which
+    // waits START_TIMEOUT_MARGIN_SECONDS longer, never gives up first. When the wait cannot be read,
+    // the Start is not sent: the lookup's error shows in the Start dialog, where it can be retried.
+    // A backend from before the lookup has no such route (pr-review F1 on c2aa71df): its Start is
+    // sent with that backend's fixed wait.
+    start: async (body) => {
+      const path = `/profiles/${enc(body.agent_profile)}/start-timeout?idempotency_key=${enc(body.idempotency_key)}`;
+      let told = true;
+      const seconds = await req(path).then(startWaitOf, (e) => {
+        if (!routeMissing(e)) throw e;
+        told = false;
+        return OLDER_BACKEND_START_WAIT_SECONDS;
+      });
+      const timeoutMs = startTimeoutMs(seconds);
+      const startPath = told ? `/sessions?start_timeout_seconds=${seconds}` : "/sessions";
+      const send = () => {
+        REST_DEADLINES.set(body, performance.now() + timeoutMs);
+      };
+      return call(rest, startPath, { method: "POST", body, timeoutMs }, gate, send).then(
+        (r) => {
+          REST_DEADLINES.delete(body);
+          return r;
+        },
+        (e) => {
+          const failure = startFailure(e);
+          if (failure === e) REST_DEADLINES.delete(body);
+          throw failure;
+        }
+      );
+    },
+    // a plan reads each session, a stop reads and stops each: the host's 30 s default is shorter
+    // than 16 two-second reads, so each gets the RPC door's budget for its sessions (Copilot
+    // 5109518054)
+    stopPlan: (body) => req("/stop/plan", { method: "POST", body, timeoutMs: rpcTimeoutMs("stop.plan", { body }) }),
+    stopExecute: (body) => req("/stop/execute", { method: "POST", body, timeoutMs: rpcTimeoutMs("stop.execute", { body }) }).catch(
+      (e) => {
+        throw stopFailure(e);
+      }
+    ),
+    getConfig: () => req("/config"),
+    putConfig: (body) => req("/config", { method: "PUT", body }),
+    relays: () => req("/relays"),
+    relayCreate: (body) => req("/relays", { method: "POST", body }),
+    relayEnd: (id, body) => req(`/relays/${enc(id)}/end`, { method: "POST", body }),
+    relayTakeover: (id, body) => req(`/relays/${enc(id)}/takeover`, { method: "POST", body })
+  };
 }
 let starts = [];
 let version = 0;
@@ -1907,6 +1922,7 @@ function AnswerBox({ session, ask }) {
       } else if (se.code === "answer_in_terminal") {
         clearSent();
         setError(se.message);
+        announce(`${ask.label}: ${se.message}`);
         setReads((n) => n + 1);
       } else if (resultUnknown(e)) {
         clearSent();
@@ -1914,7 +1930,11 @@ function AnswerBox({ session, ask }) {
         announce(se.message);
         setReads((n) => n + 1);
         refresh();
-      } else setError(se.message || "The answer was not sent.");
+      } else {
+        const said = se.message || "The answer was not sent.";
+        setError(said);
+        announce(`${ask.label}: ${said}`);
+      }
     } finally {
       setBusy(false);
     }
@@ -2031,6 +2051,7 @@ function deliveryText(delivery, name) {
   const tpl = DELIVERY[delivery] ?? DELIVERY.unknown;
   return tpl.replace("{name}", name);
 }
+const CHANGED_TEXT = "This session changed, reload. Nothing was sent.";
 function AskForm({ session, onClose }) {
   const { api, disabledReason, announce, refresh } = useShelfCtx();
   const id = useId();
@@ -2078,14 +2099,14 @@ function AskForm({ session, onClose }) {
       refresh();
     } catch (err) {
       const se = toShelfError(err);
-      if (se.code === "conflict_changed") setChanged(true);
-      else {
+      if (se.code === "conflict_changed") {
+        setChanged(true);
+        announce(`${session.name}: ${CHANGED_TEXT}`);
+      } else {
         const said = se.message || "The message was not sent.";
         setError(said);
-        if (resultUnknown(err)) {
-          clearSent();
-          announce(said);
-        }
+        if (resultUnknown(err)) clearSent();
+        announce(resultUnknown(err) ? said : `${session.name}: ${said}`);
       }
     } finally {
       pending(false);
@@ -2128,7 +2149,7 @@ function AskForm({ session, onClose }) {
     changed2 ? /* @__PURE__ */ jsx(
       ErrorNotice,
       {
-        message: "This session changed, reload. Nothing was sent.",
+        message: CHANGED_TEXT,
         footer: /* @__PURE__ */ jsx(Button, { variant: "outline", size: "sm", onClick: refresh, children: "Reload" })
       }
     ) : null,
@@ -3409,7 +3430,7 @@ ${readProfile ?? ""}
           message: `Showing the last snapshot, ${snapshotAge} old. Actions are off until it answers.`
         }
       ) : null,
-      /* @__PURE__ */ jsxs("div", { className: "cs-live-region", role: "status", "aria-live": "polite", "data-testid": "live-region", children: [
+      /* @__PURE__ */ jsxs("div", { className: "text-(--ui-text-secondary)", role: "status", "aria-live": "polite", "data-testid": "live-region", children: [
         notice ? /* @__PURE__ */ jsx("div", { children: notice }) : null,
         needsNotice ? /* @__PURE__ */ jsx("div", { "data-testid": "needs-notice", children: needsNotice }) : null
       ] }),
