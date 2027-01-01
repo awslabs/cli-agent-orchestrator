@@ -7,6 +7,7 @@ and legacy changes made before v2 require a corresponding manifest update.
 
 from __future__ import annotations
 
+import errno
 import fcntl
 import logging
 import os
@@ -1472,11 +1473,24 @@ def _backup(
             partial.rename(destination)
             # Persist the published name and the backup directory if it was just created.
             for directory in (backup_dir, path.parent):
-                descriptor = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
                 try:
-                    os.fsync(descriptor)
-                finally:
-                    os.close(descriptor)
+                    descriptor = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+                    try:
+                        os.fsync(descriptor)
+                    finally:
+                        os.close(descriptor)
+                except OSError as error:
+                    if error.errno not in (
+                        errno.EINVAL,
+                        errno.ENOTSUP,
+                        errno.EOPNOTSUPP,
+                        errno.EACCES,
+                        errno.EPERM,
+                    ):
+                        raise
+                    logger.warning(
+                        "Cannot sync directory %s for schema backup: %s", directory, error
+                    )
         except BaseException:
             partial.unlink(missing_ok=True)
             raise

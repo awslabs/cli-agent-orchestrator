@@ -1,5 +1,6 @@
 """Exercise the production switch and the first restart on disposable files."""
 
+import errno
 import json
 import multiprocessing
 import os
@@ -112,6 +113,61 @@ def test_published_backup_is_synced_before_ownership_upgrade(release_db, monkeyp
     monkeypatch.setattr(os, "fsync", track_directory)
     monkeypatch.setattr(migrations, "seed_local_identity", require_synced_snapshot)
     database.init_db(caller="server")
+
+
+@pytest.mark.parametrize(
+    ("failure", "code", "continues"),
+    [
+        ("sync backups", errno.EINVAL, True),
+        ("sync backups", errno.ENOTSUP, True),
+        ("open parent", errno.EACCES, True),
+        ("open parent", errno.EPERM, True),
+        ("sync backups", errno.EIO, False),
+        ("sync backups", errno.ENOSPC, False),
+    ],
+)
+def test_backup_directory_sync_errors(release_db, monkeypatch, caplog, failure, code, continues):
+    database.init_db()
+    register_test_ownership(monkeypatch)
+    parent = release_db.parent
+    backups = parent / "backups"
+    real_open, real_fsync = os.open, os.fsync
+    attempted = []
+
+    def open_directory(path, flags, *args, **kwargs):
+        if path == parent and flags & os.O_DIRECTORY:
+            attempted.append(parent)
+            if failure == "open parent":
+                raise OSError(code, os.strerror(code))
+        return real_open(path, flags, *args, **kwargs)
+
+    def sync_directory(descriptor):
+        if os.path.samestat(os.fstat(descriptor), backups.stat()):
+            attempted.append(backups)
+            if failure == "sync backups":
+                raise OSError(code, os.strerror(code))
+        real_fsync(descriptor)
+
+    monkeypatch.setattr(os, "open", open_directory)
+    monkeypatch.setattr(os, "fsync", sync_directory)
+    if continues:
+        database.init_db(caller="server")
+        database.init_db(caller="server")
+        assert attempted == [backups, parent]
+        warned = [message for message in caplog.messages if "for schema backup" in message]
+        directory = parent if failure == "open parent" else backups
+        assert len(warned) == 1 and str(directory) in warned[0]
+    else:
+        with pytest.raises(migrations.SchemaBackupError) as refusal:
+            database.init_db(caller="server")
+        assert refusal.value.__cause__.errno == code
+        assert attempted == [backups]
+
+    (snapshot,) = backups.iterdir()
+    assert snapshot.suffix == ".db"
+    with closing(sqlite3.connect(snapshot)) as copy, closing(sqlite3.connect(release_db)) as live:
+        assert copy.execute("PRAGMA quick_check").fetchone() == ("ok",)
+        assert migrations.applied_schema_version(live) == (2 if continues else 1)
 
 
 def _exit_after_ddl(path):
