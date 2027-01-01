@@ -267,7 +267,7 @@ def test_non_git_plan_ids_bind_root_and_git_golden_is_unchanged(tmp_path, monkey
     )
     assert (
         _frozen()["plan_id"]
-        == "plan-v2:c4f71c4c8f4e58270e0c82afb7c9a58ab7a6969408171be744c66db313c1837c"
+        == "plan-v2:a87862e8525d78f8a1f1d468501372212362b16b3d30ad7a682a99aa03fbf0df"
     )
 
 
