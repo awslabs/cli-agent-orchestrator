@@ -361,6 +361,11 @@ function startWaitOf(reply) {
   if (!isSeconds(seconds)) throw { error: { code: "internal", message: START_WAIT_UNKNOWN_MESSAGE, retryable: true } };
   return seconds;
 }
+const OLDER_BACKEND_START_WAIT_SECONDS = 30;
+function routeMissing(e) {
+  const env = e;
+  return !(env?.error && typeof env.error.code === "string") && /^404: /.test(bareMessage(e));
+}
 function startTimeoutMs(seconds) {
   return Math.round((seconds + START_TIMEOUT_MARGIN_SECONDS) * 1e3);
 }
@@ -462,9 +467,14 @@ function makeApi(rest, gate) {
     // Start with that key waits exactly that many seconds (Actions._start_wait), so the page, which
     // waits START_TIMEOUT_MARGIN_SECONDS longer, never gives up first. When the wait cannot be read,
     // the Start is not sent: the lookup's error shows in the Start dialog, where it can be retried.
+    // A backend from before the lookup has no such route (pr-review F1 on c2aa71df): its Start is
+    // sent with that backend's fixed wait.
     start: async (body) => {
       const path = `/profiles/${enc(body.agent_profile)}/start-timeout?idempotency_key=${enc(body.idempotency_key)}`;
-      const seconds = startWaitOf(await req(path));
+      const seconds = await req(path).then(startWaitOf, (e) => {
+        if (routeMissing(e)) return OLDER_BACKEND_START_WAIT_SECONDS;
+        throw e;
+      });
       const timeoutMs = startTimeoutMs(seconds);
       const send = () => {
         REST_DEADLINES.set(body, performance.now() + timeoutMs);
@@ -687,15 +697,22 @@ function makeRpcApi(request, profile, clock2 = () => performance.now(), sleep = 
     profiles: () => call2("profiles", {}),
     // The Start wait is asked of the machine the Start goes to, right before it, with the dialog's
     // key (#2048): that machine's backend then waits exactly that for its own CAO, and this call
-    // waits longer (`startRpcTimeoutMs`). A lookup that fails sends no Start. Before the first
-    // answer a Start is refused with no call at all, the lookup included (`NoClock`), as each write is.
+    // waits longer (`startRpcTimeoutMs`). A lookup that fails sends no Start, but for one the
+    // gateway does not serve (pr-review F1 on c2aa71df, Copilot 5097499200): a backend from before
+    // the lookup reads CAO for its fixed CAO_START_READ_S, so its Start gets the fixed
+    // `RPC_TIMEOUT_MS.start`, and the machine is not taken for one without the plugin (a Start
+    // that also finds no method is still that: `withRestFallback`). Before the first answer a Start
+    // is refused with no call at all, the lookup included (`NoClock`), as each write is.
     start: async (body) => {
       if (backend === null) throw new NoClock();
-      const wait = await call2("profiles.start_timeout", {
+      const ms = await call2("profiles.start_timeout", {
         name: body.agent_profile,
         idempotency_key: body.idempotency_key
+      }).then((wait) => startRpcTimeoutMs(startWaitOf(wait)), (e) => {
+        if (e instanceof BackendMissing) return RPC_TIMEOUT_MS.start;
+        throw e;
       });
-      const first = await call2("start", { body, background: true }, true, startRpcTimeoutMs(startWaitOf(wait)));
+      const first = await call2("start", { body, background: true }, true, ms);
       return startOutcome(first, body);
     },
     stopPlan: (body) => call2("stop.plan", { body }),
@@ -2461,9 +2478,10 @@ function StartDialog({ onClose, onNotice, machines, defaultMachine: defaultMachi
   const canStart = !moved && !sent && listed && Boolean(api) && complete;
   const dirty = provider !== "" || cwd !== "" || message !== "" || name !== "" || model !== "";
   const chosenProfile = profiles ? profiles.find((p) => p.name === profile) : void 0;
+  const pending = useRef(false);
   const start = (e) => {
     e?.preventDefault();
-    if (busy || !canStart) return;
+    if (busy || pending.current || !canStart) return;
     const chosenModel = startModel(model);
     const request = api ? {
       api,
@@ -2484,6 +2502,7 @@ function StartDialog({ onClose, onNotice, machines, defaultMachine: defaultMachi
       onRouteMoved?.();
       return;
     }
+    pending.current = true;
     setBusy(true);
     setError(null);
     setSent(request);
@@ -2512,7 +2531,10 @@ function StartDialog({ onClose, onNotice, machines, defaultMachine: defaultMachi
       setError(text);
       notify(text);
       setSpent(true);
-    }).finally(() => setBusy(false));
+    }).finally(() => {
+      pending.current = false;
+      setBusy(false);
+    });
   };
   if (notApplied) {
     return /* @__PURE__ */ jsx(Dialog, { open: true, onOpenChange: (open) => {
@@ -2644,8 +2666,8 @@ function StartDialog({ onClose, onNotice, machines, defaultMachine: defaultMachi
           !moved && focusUnknown?.() ? /* @__PURE__ */ jsx(ErrorNotice, { message: MACHINE_TEXT.startFocusUnknown }) : null
         ] }),
         /* @__PURE__ */ jsxs(DialogFooter, { children: [
-          /* @__PURE__ */ jsx(Button, { variant: "outline", disabled: busy, onClick: onClose, children: "Cancel" }),
-          /* @__PURE__ */ jsx(Button, { disabled: busy || !canStart, onClick: () => start(), children: busy ? "Starting..." : "Start" })
+          /* @__PURE__ */ jsx(Button, { type: "button", variant: "outline", disabled: busy, onClick: onClose, children: "Cancel" }),
+          /* @__PURE__ */ jsx(Button, { type: "submit", form: `${id}-f`, disabled: busy || !canStart, children: busy ? "Starting..." : "Start" })
         ] })
       ] })
     }

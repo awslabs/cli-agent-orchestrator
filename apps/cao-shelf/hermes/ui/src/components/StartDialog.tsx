@@ -1,5 +1,5 @@
 import { Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, Input, Textarea } from '@hermes/plugin-sdk'
-import { useContext, useEffect, useId, useState } from 'react'
+import { useContext, useEffect, useId, useRef, useState } from 'react'
 import type { ShelfApi } from 'shelf-core-ui/api'
 import { MACHINE_TEXT, directoryOn, machineNotice } from '../shared/machines'
 import { modelNotApplied, modelProblem, NAME_RE, newStartKey, startModel } from 'shelf-core-ui/logic/shelf'
@@ -161,9 +161,12 @@ export function StartDialog({ onClose, onNotice, machines, defaultMachine, onRou
   const dirty = provider !== '' || cwd !== '' || message !== '' || name !== '' || model !== ''
   const chosenProfile = profiles ? profiles.find(p => p.name === profile) : undefined
 
+  // set at once, where `busy` waits for the next render: a second submit in the same tick (a
+  // click and Enter) sends nothing
+  const pending = useRef(false)
   const start = (e?: React.FormEvent) => {
     e?.preventDefault()
-    if (busy || !canStart) return
+    if (busy || pending.current || !canStart) return
     const chosenModel = startModel(model)
     // keys that are not set are left out: an empty provider or model lets CAO use the profile's
     const request: SentStart | null = api ? {
@@ -188,6 +191,7 @@ export function StartDialog({ onClose, onNotice, machines, defaultMachine, onRou
       onRouteMoved?.()
       return
     }
+    pending.current = true
     setBusy(true)
     setError(null)
     setSent(request)
@@ -223,7 +227,10 @@ export function StartDialog({ onClose, onNotice, machines, defaultMachine, onRou
         notify(text)
         setSpent(true)
       })
-      .finally(() => setBusy(false))
+      .finally(() => {
+        pending.current = false
+        setBusy(false)
+      })
   }
 
   if (notApplied) {
@@ -375,10 +382,12 @@ export function StartDialog({ onClose, onNotice, machines, defaultMachine, onRou
           {!moved && focusUnknown?.() ? <ErrorNotice message={MACHINE_TEXT.startFocusUnknown} /> : null}
         </form>
         <DialogFooter>
-          <Button variant="outline" disabled={busy} onClick={onClose}>
+          <Button type="button" variant="outline" disabled={busy} onClick={onClose}>
             Cancel
           </Button>
-          <Button disabled={busy || !canStart} onClick={() => start()}>
+          {/* the form's submit button (Copilot 5116296635): its one path is the form's onSubmit, so
+              a click sends one wait lookup and one Start, as Enter in a field does */}
+          <Button type="submit" form={`${id}-f`} disabled={busy || !canStart}>
             {busy ? 'Starting...' : 'Start'}
           </Button>
         </DialogFooter>

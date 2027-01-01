@@ -360,6 +360,29 @@ test("start: the wait is asked with the dialog's key right before each Start, an
   assert.equal(sent('/sessions')[0].timeoutMs, (1275 + 15) * 1000)
 })
 
+test('start: one click on Start sends one wait lookup and one Start (Copilot 5116296635)', async () => {
+  // the Start button is the form's submit button, with no onClick of its own: a click submits the
+  // form once; a submit from Enter in the same tick sends nothing more
+  await mount({
+    'GET /shelf': () => shelf(UP, []),
+    'GET /profiles': () => ({ profiles: [{ name: 'dev' }] }),
+    'POST /sessions': () => new Promise(() => {})
+  })
+  await click(button('Start session'))
+  await type(field('Working directory (required)'), '/tmp/x')
+  const start = button('Start')
+  assert.equal(start.type, 'submit')
+  assert.equal(start.form, dialog().querySelector('form'), 'the Start button submits the dialog form')
+  await act(async () => {
+    start.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }))
+    start.form.dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }))
+  })
+  await flush()
+  assert.equal(calls.filter(c => c.path.startsWith('/profiles/dev/start-timeout')).length, 1, 'one wait lookup')
+  assert.equal(sent('/sessions').length, 1, 'one Start')
+  assert.equal(button('Cancel').type, 'button')
+})
+
 test('start: a wait lookup that fails sends no Start and shows its error in the dialog, ready to retry', async () => {
   // Copilot on #2048: a transient lookup failure must not leave the page with a shorter wait
   let lookups = 0
