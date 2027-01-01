@@ -283,8 +283,9 @@ class TestEveryProviderIsRefusedIntoABareShell:
     on that attribute, so no provider type can be special-cased out of it.
 
     What this does NOT test (#1018 review, P3-1): that every provider records a
-    baseline. Each case sets ``shell_baseline`` itself. In production only codex,
-    kiro_cli and omp capture one in ``initialize()``; the other providers reach
+    baseline. Each case sets ``shell_baseline`` itself. In production only
+    claude_code (see test_claude_exit_guard.py), codex, kiro_cli, omp, opencode_cli
+    and vibe capture one in ``initialize()``; the other providers reach
     ``dispatch_input`` with ``shell_baseline`` None and get the status-only
     guard, as the CHANGELOG states. Capturing the baseline for every provider in
     ``terminal_service`` before ``provider.initialize()`` is the follow-up that

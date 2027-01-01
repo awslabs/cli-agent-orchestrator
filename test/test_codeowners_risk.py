@@ -65,6 +65,7 @@ EXPECTED_PATHS = {
     "/test/_support/workflow_secrets.py",
     "/test/scripts/test_release_key_proof.py",
     "/test/scripts/test_publish_chain.py",
+    "/test/_support/release_key_pins.py",
     "/apps/cao-shelf/kiro-crew/ui/vitest.config.ts",
     "/apps/cao-shelf/kiro-crew/ui/eslint.config.js",
     "/apps/cao-shelf/kiro-crew/ui/package.json",

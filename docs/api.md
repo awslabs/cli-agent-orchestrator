@@ -1083,7 +1083,16 @@ The spec-route scope checks apply when authentication is enabled.
   step is then bounded by that terminal's recorded delegation ceiling. It is persisted on
   the run's journal row, so a resume re-binds to the original caller. A script-tier
   `POST /terminals/run-step` whose run has no live record (server restarted) is
-  refused with 403.
+  refused with 403. When authentication is enabled, the script sends the run token
+  the server gave it (`CAO_WORKFLOW_RUN_TOKEN`) as its bearer. That token is valid
+  on this route only and for its own run and generation only: a request that names
+  another run is refused with 403, and a token that is no longer valid (the script
+  exited, the run was cancelled or resumed, or the server restarted) with 401. Under
+  a run token the body cannot change the caller either: a `caller_id` other than the
+  run's own starter, a `caller_ceiling` on a run that has a starter, and the handoff
+  fields (`orchestration_type`, `delegation_message`, `claim_id`, `job_id`) are
+  refused with 403. See
+  [Servers with API authentication](workflow-scripts-authoring-guide.md#servers-with-api-authentication).
 - `POST /workflows/runs:submit` starts a run **asynchronously**: it returns `202` with
   `{run_id, state, links}` as soon as the run is durably journaled, then drives the run in
   the background. The `links` map always carries `self`/`status`/`result`/`cancel`;
@@ -1135,7 +1144,8 @@ The spec-route scope checks apply when authentication is enabled.
      `cao workflow result <run_id>`, `GET /workflows/runs` and the result that MCP
      `workflow_wait` returns still show the row's non-terminal state, and
      `cao workflow events` keeps following the run. Ctrl-C stops `cao workflow wait`
-     or `cao workflow events` without cancelling the run.
+     or `cao workflow events` without cancelling the run, and so does
+     `--timeout <seconds>` on `cao workflow wait`.
   2. Note the terminal state now. It is held only in memory: after a restart the
      status route reads the row again and reports the run as running.
   3. Cancel and delete are refused until a restart: `cao workflow cancel` answers
@@ -1143,7 +1153,8 @@ The spec-route scope checks apply when authentication is enabled.
      /workflows/runs/{run_id}` answers `409` because the row is not.
   4. Fix what made the write fail (the logged error names it), then restart
      cao-server. Until step 5, the status route reports the run as running, so
-     `cao workflow wait` on it polls until you press Ctrl-C.
+     `cao workflow wait` on it polls until you press Ctrl-C or its `--timeout`
+     expires.
   5. Cancel the run. The row is marked `cancelled`, even for a run that had
      completed, and the status and result routes then agree.
      - Script run: `cao workflow cancel <run_id>` marks the row `cancelled` at any
@@ -1441,6 +1452,8 @@ WebSocket close frame. The handler uses these server-side refusal codes:
 - `4403`: the browser Origin is not allowed.
 - `4401`: authentication is enabled and the token is missing, invalid, or
   grants neither `cao:write` nor `cao:admin`.
+- `4409`: the Kiro terminal's deferred initialization failed and CAO reclaimed
+  its untrusted runtime.
 
 After the connection is accepted:
 

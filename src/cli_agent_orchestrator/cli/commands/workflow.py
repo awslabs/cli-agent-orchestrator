@@ -65,6 +65,10 @@ def _attach_terminal_caller(payload: dict) -> None:
 # members without importing the engine model — C-2 keeps this a thin HTTP client).
 _TERMINAL_RUN_STATES = frozenset({"completed", "failed", "cancelled"})
 
+# ``wait --timeout`` exit code: the value the ``timeout`` utility uses, distinct from
+# 1 (run failed / request errored) and 2 (Click usage error).
+_WAIT_TIMEOUT_EXIT_CODE = 124
+
 
 def _authentication_failure_detail(
     response: api_http.Response,
@@ -1091,7 +1095,27 @@ def _machine_mode(as_json):
     return bool(as_json) or not sys.stdout.isatty()
 
 
-def _poll_to_terminal(run_id, as_json):
+class _WaitTimeout(Exception):
+    """The wait deadline passed before the run reached a terminal state.
+
+    ``last_state`` is the last state the server reported, or ``None`` if no poll
+    succeeded.
+    """
+
+    def __init__(self, last_state):
+        super().__init__(last_state)
+        self.last_state = last_state
+
+
+def _sleep_between_polls(deadline):
+    """Sleep one poll interval, but never past ``deadline`` (``None`` = no deadline)."""
+    delay = WORKFLOW_POLL_INTERVAL_SECONDS
+    if deadline is not None:
+        delay = min(delay, max(0, deadline - time.monotonic()))
+    time.sleep(delay)
+
+
+def _poll_to_terminal(run_id, as_json, timeout=None):
     """Poll ``GET /workflows/runs/{run_id}`` until the run reaches a terminal state.
 
     ADR-4 Option A: a fixed-interval poll of the snapshot route (NOT the events
@@ -1109,19 +1133,36 @@ def _poll_to_terminal(run_id, as_json):
     prints a "lost contact ... run continues" hint and returns ``None`` so the
     caller can exit 0 (a lost socket must never be reported as a failed run).
     Returns the terminal state string, or ``None`` on lost contact.
+
+    ``timeout`` bounds the whole wait in seconds; ``None`` waits without a limit.
+    When it expires, raises ``_WaitTimeout``. The deadline is checked before each
+    poll, so a terminal state from the last poll still counts as finished.
     """
     transport_failures = 0
+    # Kept apart from ``last_state``, which tracks printed progress and is not set
+    # under ``as_json``.
+    known_state = None
     last_state = None
     last_step = None
+    deadline = None if timeout is None else time.monotonic() + timeout
     while True:
+        request_timeout = MCP_REQUEST_TIMEOUT
+        if deadline is not None:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise _WaitTimeout(known_state)
+            request_timeout = min(request_timeout, remaining)
         try:
             response = api_http.get(
                 f"{API_BASE_URL}/workflows/runs/{run_id}",
-                timeout=MCP_REQUEST_TIMEOUT,
+                timeout=request_timeout,
             )
         except api_http.AuthNotConfiguredError as exc:
             raise _auth_not_configured(exc, as_json)
         except api_http.exceptions.RequestException as e:
+            # A request cut short by the deadline is a timeout, not lost contact.
+            if deadline is not None and time.monotonic() >= deadline:
+                raise _WaitTimeout(known_state) from e
             transport_failures += 1
             if transport_failures > 1:
                 # One bounded retry exhausted — a lost socket is not a failed run.
@@ -1131,7 +1172,7 @@ def _poll_to_terminal(run_id, as_json):
                     err=True,
                 )
                 return None
-            time.sleep(WORKFLOW_POLL_INTERVAL_SECONDS)
+            _sleep_between_polls(deadline)
             continue
 
         if response.status_code == 404:
@@ -1146,6 +1187,7 @@ def _poll_to_terminal(run_id, as_json):
         transport_failures = 0
         snapshot = response.json()
         state = snapshot.get("state")
+        known_state = state
         current = snapshot.get("current_step_id") or "(none)"
         # Print on a change of EITHER the run state OR the current step (FP-6). Run
         # state alone is not enough to be a progress display: it is ``running`` for
@@ -1161,7 +1203,7 @@ def _poll_to_terminal(run_id, as_json):
 
         if state in _TERMINAL_RUN_STATES:
             return state
-        time.sleep(WORKFLOW_POLL_INTERVAL_SECONDS)
+        _sleep_between_polls(deadline)
 
 
 @workflow.command(name="run")
@@ -1444,10 +1486,17 @@ def runs_cmd(state, limit, as_json):
 @click.option(
     "--json", "as_json", is_flag=True, default=False, help="Emit the terminal state as JSON."
 )
-def wait_cmd(run_id, as_json):
+@click.option(
+    "--timeout",
+    type=click.IntRange(min=1),
+    default=None,
+    help="Stop waiting after this many seconds. Default: no limit.",
+)
+def wait_cmd(run_id, as_json, timeout):
     """Wait for an existing run to finish.
 
-    Polls the run's status until it reaches a terminal state.
+    Polls the run's status until it reaches a terminal state. With `--timeout`,
+    stops waiting when the time is up; the run itself is not cancelled.
 
     Requires a running cao-server.
 
@@ -1455,8 +1504,24 @@ def wait_cmd(run_id, as_json):
     Exit codes (identical on a TTY, a non-TTY, and under `--json`):
       0  run reached COMPLETED (or contact with the server was lost mid-follow)
       1  run reached FAILED / CANCELLED, or the request errored
+      124  `--timeout` expired before the run reached a terminal state
     """
-    terminal_state = _poll_to_terminal(run_id, as_json)
+    try:
+        terminal_state = _poll_to_terminal(run_id, as_json, timeout=timeout)
+    except _WaitTimeout as exc:
+        click.echo(
+            f"stopped waiting for run '{run_id}' after {timeout}s "
+            f"(last known state: {exc.last_state or 'unknown'}); the run was not "
+            f"cancelled — use `cao workflow status {run_id}` to check it.",
+            err=True,
+        )
+        if as_json:
+            click.echo(
+                _json.dumps(
+                    {"run_id": run_id, "state": exc.last_state, "timed_out": True}, indent=2
+                )
+            )
+        raise click.exceptions.Exit(_WAIT_TIMEOUT_EXIT_CODE)
     # FP-3: lost contact is not run death — the helper printed the hint; exit 0.
     if terminal_state is None:
         return
