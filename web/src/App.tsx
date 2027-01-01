@@ -64,6 +64,20 @@ const MORE_DESCRIPTION: Partial<Record<TabKey, string>> = {
 // What a hash shows (see router.ts): a tab, and maybe one agent's screen on top
 // of it. An unknown hash, or the hash of a gated tab (Plugins behind its build
 // flag), shows Home.
+// An agent screen this page opened has its own history entry, marked here, so the
+// screen's Back can pop it instead of adding one. The mark rides with the entry:
+// after a chain of agents opened from the Team graph, or the browser's own Back
+// and Forward, each entry still says whether this page pushed it. An entry the page
+// did not push (a typed or reloaded agent hash) has no mark, and Back stays in the app.
+const OPENED_HERE = 'caoOpenedHere'
+function markOpenedHere() {
+  window.history.replaceState({ [OPENED_HERE]: true }, '')
+}
+function openedHere(): boolean {
+  const state: unknown = window.history.state
+  return typeof state === 'object' && state !== null && (state as Record<string, unknown>)[OPENED_HERE] === true
+}
+
 function screenFromHash(hash: string): { tab: ShellKey | null; agentId: string | null } {
   const route = parseRoute(hash)
   if (!route) return { tab: 'home', agentId: null }
@@ -118,9 +132,6 @@ export default function App() {
   const [agentId, setAgentId] = useState<string | null>(() => screenFromHash(window.location.hash).agentId)
   const tabRef = useRef(tab)
   tabRef.current = tab
-  // True when this page opened the agent screen itself, so Back can pop that
-  // history entry instead of adding one.
-  const openedAgentHere = useRef(false)
   const openedSpawnHere = useRef(false)
 
   // The ONLY way any surface changes tabs. Refuses while an in-flight
@@ -145,15 +156,15 @@ export default function App() {
   const [agentView, setAgentView] = useState<AgentView>('output')
   const openAgent = (id: string, view: AgentView = 'output') => {
     if (useStore.getState().navLockCount > 0) return
-    openedAgentHere.current = true
     setAgentView(view)
     setAgentId(id)
+    const before = window.location.hash
     window.location.hash = routeHash({ kind: 'agent', id })
+    if (window.location.hash !== before) markOpenedHere()
   }
 
   const closeAgent = () => {
-    if (openedAgentHere.current) {
-      openedAgentHere.current = false
+    if (openedHere()) {
       window.history.back()
       return
     }
@@ -232,7 +243,6 @@ export default function App() {
         setAgentId(next.agentId)
         return
       }
-      openedAgentHere.current = false
       const nextTab = next.tab ?? 'home'
       if (nextTab !== tabRef.current && useStore.getState().navLockCount > 0) {
         window.history.replaceState(null, '', routeHash({ kind: 'tab', tab: tabRef.current }))

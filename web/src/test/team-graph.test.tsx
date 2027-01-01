@@ -73,6 +73,14 @@ describe('TeamGraph', () => {
     expect(screen.getByText("Couldn't load the team. Retrying…")).toBeInTheDocument()
   })
 
+  it('says a refresh failed while it keeps the last graph, and says nothing when the read is fresh', () => {
+    const { rerender } = render(<TeamGraph state={state({ stale: true })} onOpenAgent={() => {}} />)
+    expect(screen.getByRole('status')).toHaveTextContent("Couldn't refresh the team. Retrying…")
+    expect(screen.getByRole('group', { name: 'Team graph' })).toBeInTheDocument()
+    rerender(<TeamGraph state={state()} onOpenAgent={() => {}} />)
+    expect(screen.queryByRole('status')).toBeNull()
+  })
+
   it('draws a workflow run and an unknown parent as their own nodes', () => {
     render(<TeamGraph onOpenAgent={() => {}} state={state({
       lineage: {

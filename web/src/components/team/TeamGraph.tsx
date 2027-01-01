@@ -53,7 +53,8 @@ export function useLineage(terminalId: string, polling: boolean): LineageState {
   useEffect(() => {
     if (!pollingRef.current) load().catch(() => {})
   }, [terminalId])
-  const poller = usePoller(load, POLL_MS, { enabled: polling })
+  // No launch record is an answer, not a failure: stop asking for this agent.
+  const poller = usePoller(load, POLL_MS, { enabled: polling && !missing })
   const { refresh } = poller
   useEffect(() => {
     if (depth !== DEFAULT_DEPTH) refresh()
@@ -133,6 +134,12 @@ export function TeamGraph({ state, onOpenAgent }: TeamGraphProps) {
 
   return (
     <section aria-label="Team" className="flex min-h-0 flex-1 flex-col bg-[#0f0f14]">
+      {stale && (
+        // The graph below is the last good read, so say that it may be out of date.
+        <p role="status" className="shrink-0 border-b border-gray-800 px-3 py-1.5 text-sm text-amber-300">
+          Couldn't refresh the team. Retrying…
+        </p>
+      )}
       <div ref={scroller} className="min-h-0 flex-1 overflow-auto">
         <svg
           role="group"

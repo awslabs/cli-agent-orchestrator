@@ -42,7 +42,8 @@ vi.mock('../components/mobile/AgentDetail', () => ({
     terminalId: string; onBack: () => void; onOpenAgent?: (id: string) => void; initialView?: string
   }) => (
     <div data-testid="agent">agent {terminalId} on {initialView ?? 'output'}<button onClick={onBack}>back from agent</button>
-      <button onClick={() => onOpenAgent?.('review01')}>open review01 from the graph</button></div>
+      <button onClick={() => onOpenAgent?.('review01')}>open review01 from the graph</button>
+      <button onClick={() => onOpenAgent?.(`${terminalId}n`)}>open the next agent from the graph</button></div>
   ),
 }))
 
@@ -183,6 +184,44 @@ describe('agent route', () => {
     await act(async () => { window.history.back(); await new Promise(resolve => setTimeout(resolve, 30)) })
     expect(window.location.hash).toBe('#/agent/alpha001')
     expect(screen.getByTestId('agent')).toHaveTextContent('agent alpha001 on team')
+  })
+
+  it("steps the agent screen's Back through each agent opened from the graph, then Home", async () => {
+    const backFromAgent = async () => {
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'back from agent' }))
+        await new Promise(resolve => setTimeout(resolve, 30))
+      })
+    }
+    await renderApp('#/home')
+    fireEvent.click(screen.getByRole('button', { name: 'open alpha001' }))
+    fireEvent.click(screen.getByRole('button', { name: 'open the next agent from the graph' }))
+    fireEvent.click(screen.getByRole('button', { name: 'open the next agent from the graph' }))
+    expect(screen.getByTestId('agent')).toHaveTextContent('agent alpha001nn on team')
+    await backFromAgent()
+    expect(screen.getByTestId('agent')).toHaveTextContent('agent alpha001n on team')
+    await backFromAgent()
+    expect(screen.getByTestId('agent')).toHaveTextContent('agent alpha001 on team')
+    expect(window.location.hash).toBe('#/agent/alpha001')
+    await backFromAgent()
+    expect(screen.queryByTestId('agent')).toBeNull()
+    expect(panel()).toContain('home')
+    expect(window.location.hash).toBe('#/home')
+  })
+
+  it("stays in the app when Back leaves an agent this page did not open, even after a graph hop", async () => {
+    await renderApp('#/agent/alpha001')
+    fireEvent.click(screen.getByRole('button', { name: 'open the next agent from the graph' }))
+    expect(window.location.hash).toBe('#/agent/alpha001n')
+    // The browser's own Back, onto the agent the page was loaded with.
+    await act(async () => { window.history.back(); await new Promise(resolve => setTimeout(resolve, 30)) })
+    expect(screen.getByTestId('agent')).toHaveTextContent('agent alpha001 on')
+    const back = vi.spyOn(window.history, 'back')
+    fireEvent.click(screen.getByRole('button', { name: 'back from agent' }))
+    expect(back).not.toHaveBeenCalled()
+    expect(screen.queryByTestId('agent')).toBeNull()
+    expect(panel()).toContain('home')
+    expect(window.location.hash).toBe('#/home')
   })
 
   it('resumes the agent named in the hash on load, in place of the tab', async () => {

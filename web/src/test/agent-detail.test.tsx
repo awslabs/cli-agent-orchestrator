@@ -310,10 +310,27 @@ describe('AgentDetail Team tab', () => {
     expect(lineage).toHaveBeenLastCalledWith('review01', 25)
   })
 
+  it('stops reading the lineage after a 404, though the Team tab stays open', async () => {
+    vi.useFakeTimers()
+    try {
+      vi.spyOn(api, 'getTerminal').mockResolvedValue(terminal())
+      const lineage = vi.mocked(api.getLineage).mockRejectedValue(Object.assign(new Error('404'), { status: 404 }))
+      render(<AgentDetail terminalId="review01" onBack={() => {}} initialView="team" />)
+      await settle()
+      expect(screen.getByText('No team is recorded for this agent.')).toBeInTheDocument()
+      const calls = lineage.mock.calls.length
+      await act(async () => { vi.advanceTimersByTime(20_000) })
+      await settle()
+      expect(lineage.mock.calls.length).toBe(calls)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it.each([
     [404, 'the terminal has no launch record'],
     [422, 'the route cannot take the id'],
-  ])('says no team is recorded on a %i (%s), instead of retrying', async (status) => {
+  ])('says no team is recorded on a %i (%s)', async (status) => {
     vi.spyOn(api, 'getTerminal').mockResolvedValue(terminal())
     vi.mocked(api.getLineage).mockRejectedValue(Object.assign(new Error(`${status}`), { status }))
     render(<AgentDetail terminalId="review01" onBack={() => {}} />)

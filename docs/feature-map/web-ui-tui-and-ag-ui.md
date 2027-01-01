@@ -22,7 +22,7 @@
   Its rolling buffer can reset on input or truncate older bytes; the live terminal
   remains available separately (`src/cli_agent_orchestrator/services/terminal_service.py:7188`,
   `src/cli_agent_orchestrator/services/terminal_service.py:7420`,
-  `web/src/components/mobile/AgentDetail.tsx:83`).
+  `web/src/components/mobile/AgentDetail.tsx:110`).
 - The agent screen has an **Output** tab and a **Team** tab. Team draws the agent's
   lineage from `GET /terminals/{terminal_id}/lineage` (issue #1667) as a graph: who
   started it above, whom it started below, each edge labeled with how the child was
