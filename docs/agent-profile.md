@@ -141,6 +141,24 @@ Omit a field or use `null` to inherit its [CAO server default](configuration.md#
 If that is also unset, the provider handles the setting. Changes apply on the
 next launch.
 
+An explicit cache lifetime requires Claude Code 2.1.242 or later. An explicit
+auto-compaction window requires 2.1.221 or later. When either setting applies,
+CAO checks the version and environment switches in the shell that will launch
+Claude. CAO stops the launch if it cannot read the version, the CLI is older
+than required, or a conflicting switch is active.
+
+`DISABLE_PROMPT_CACHING` conflicts with either cache lifetime, and
+`FORCE_PROMPT_CACHING_5M` conflicts with `1h`. `DISABLE_AUTO_COMPACT` and
+`DISABLE_COMPACT` conflict with an explicit compaction window. Model-specific
+cache-disable switches log a warning.
+
+CAO checks the shell only. The same variables in the `env` block of a Claude Code
+settings file [win over CAO's values](configuration.md#server-server), and CAO doesn't check
+that file.
+
+See [Lower the cost of long-running agents](long-running-agents.md), or let an agent
+follow the [setup guide](setup/lower-cost.md).
+
 ## Tool restrictions
 
 If neither `role` nor `allowedTools` is set, CAO resolves the profile with the

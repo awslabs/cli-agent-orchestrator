@@ -47,6 +47,8 @@ Claude Code supports per-profile and server-default cache lifetime and
 compaction settings. Codex supports a compaction threshold. With neither a
 profile override nor a CAO default, the provider uses its own settings.
 [Profile and provider support](../agent-profile.md#cache-lifetime-and-compaction).
+An agent can set them up with `cao setup show lower-cost`
+([guide](../setup/lower-cost.md)).
 
 ## How a user reaches it
 
@@ -234,6 +236,12 @@ status, while `GET /sessions/{session_name}/terminals` reads cached status.
   permanently if the start failed (`services/terminal_service.py:4083-4128`;
   `providers/kiro_cli.py:588`, `821`, `888`). Check `identity_verified` on
   `GET /sessions/{name}/terminals`. Other providers show `null`.
+- **A Kiro launch can be refused in one folder and work in another.** An agent of the
+  launched name in `.kiro/agents/` of the launch folder, or of a parent up to the home
+  folder, refuses the launch before any window exists, on v2 as well
+  (`check_kiro_workspace_agent` in `providers/kiro_workspace.py`;
+  [kiro-cli.md](../kiro-cli.md#common-issues), 8). When you test a launch, use a folder
+  without such an agent.
 - **Kiro v3 refuses an unqualified CLI version.** Check the current
   [version and admission rules](../kiro-cli.md#supported-kiro-cli-versions).
 - **v3 refuses a non-default Kiro home.** `KIRO_HOME` other than `~/.kiro` fails with
