@@ -3822,8 +3822,8 @@ async def _create_terminal_unguarded(
         # Step 1c: a Kiro launch must name an agent kiro-cli will load. kiro-cli
         # does not refuse an unknown --agent; it starts its built-in kiro_default
         # with every built-in tool (#1074). Refused here, before any window or
-        # row exists, from the launch cwd (workspace agents live under it). The
-        # provider re-checks the pane header before any task is typed.
+        # row exists, like a workspace agent of the same name, which would win
+        # (#1130). The provider re-checks the header before any task is typed.
         # Provisional (#1074): installed launches refuse rather than warn.
         #
         # A Kiro helper replaces this check (#1167 Phase 2): it has no installed
@@ -3860,8 +3860,7 @@ async def _create_terminal_unguarded(
                 # #1167: from the same cwd and env, a v3 launch needs the default
                 # Kiro home, an installed agent file that passes the validator
                 # for this launch's grant, and a workspace whose .kiro/ v3 would
-                # not load as configuration. First, so a missing file refuses
-                # with the v3 install remedy rather than the v2 resolver's.
+                # not load as configuration. It covers the v2 check below.
                 from cli_agent_orchestrator.services import install_service
 
                 await asyncio.to_thread(
@@ -3873,9 +3872,13 @@ async def _create_terminal_unguarded(
                     kiro_v3_admission.schema,
                     Path(install_service.KIRO_AGENTS_DIR),
                 )
-            await asyncio.to_thread(
-                require_kiro_agent_resolves, agent_profile, resolved_working_directory, check_env
-            )
+            else:
+                await asyncio.to_thread(
+                    require_kiro_agent_resolves,
+                    agent_profile,
+                    resolved_working_directory,
+                    check_env,
+                )
 
         # Normalize the session name BEFORE anything keys off it: the lifecycle
         # lock below is per session NAME, so it must be taken on the SAME string
