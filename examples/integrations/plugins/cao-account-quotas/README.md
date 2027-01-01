@@ -98,6 +98,12 @@ Paste this into the profile of your supervisor.
 
 CAO takes the provider of a worker from its agent profile, so the supervisor needs a worker profile for each provider. The [cross-provider example](../../../basics/cross-provider/README.md) has such profiles and shows how to write your own.
 
+## Reading history
+
+Both tools append successful readings and unlimited allowance notices to `$CAO_HOME_DIR/account-quotas/readings.jsonl`, one JSON object per line. Each write sets the directory to `0700` and the file to `0600`. If the plugin cannot read or write the file, both tools can still use memory and query the CLIs.
+
+MCP servers that share this file reuse the last valid reading for each provider for up to 5 minutes. They skip damaged lines and reject future readings. If servers use different logins for the same provider, give them separate CAO home directories.
+
 ## Limits
 
 - No program promises a stable form of these answers, so an update can break its reader. The account then has an `error`.
@@ -108,7 +114,7 @@ CAO takes the provider of a worker from its agent profile, so the supervisor nee
 - The tool checks the login each CLI uses in the MCP server's environment. A worker profile may use another login or an API key.
 - The percentages and reset times go to the model that calls the tool.
 - A good value is no promise that the provider accepts work.
-- In each MCP server, both tools share readings and unlimited allowance notices for 5 minutes. They cache failed readings for 1 minute.
+- Servers share readings through the history file. Two servers starting at the same time can both query the same CLI. Each server keeps failed readings only in memory for 1 minute. The file grows with each append. You can archive or delete it.
 
 ## Note
 

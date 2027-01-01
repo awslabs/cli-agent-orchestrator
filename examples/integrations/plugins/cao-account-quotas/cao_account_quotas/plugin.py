@@ -1,10 +1,12 @@
 """Read-only MCP tools for CLI account quotas."""
 
+import logging
 from collections.abc import Collection
 from datetime import datetime, timedelta, timezone
 from typing import Annotated, Any
 
 import anyio
+from cao_account_quotas import history
 from cao_account_quotas.ranking import RankedProfile, rank_profiles
 from cao_account_quotas.readers import READERS, UNLIMITED_NOTICE, Account, read_accounts
 from pydantic import Field
@@ -12,9 +14,33 @@ from pydantic import Field
 from cli_agent_orchestrator.plugins.base import CaoPlugin
 from cli_agent_orchestrator.utils.agent_profiles import resolve_provider
 
+LOGGER = logging.getLogger(__name__)
+
 # Claude Code refuses requests after a few calls in a short time, so cache failed readings too.
 MAX_AGE = timedelta(minutes=5)
 ERROR_MAX_AGE = timedelta(minutes=1)
+
+
+def _is_fresh(read_at: datetime, now: datetime, max_age: timedelta) -> bool:
+    """Reject future readings after a clock setback."""
+    return timedelta(0) <= now - read_at <= max_age
+
+
+def _read_history(provider: str, now: datetime) -> Account | None:
+    """Treat unavailable history as a cache miss without logging private paths."""
+    try:
+        return history.load_fresh(MAX_AGE, now).get(provider)
+    except OSError as problem:
+        LOGGER.warning(type(problem).__name__)
+        return None
+
+
+def _write_history(account: Account) -> None:
+    """Keep a live reading usable even if the history cannot be written."""
+    try:
+        history.append((account,))
+    except OSError as problem:
+        LOGGER.warning(type(problem).__name__)
 
 
 class AccountQuotasPlugin(CaoPlugin):
@@ -31,12 +57,21 @@ class AccountQuotasPlugin(CaoPlugin):
             :param provider: The account to check.
             """
             async with locks[provider]:
+                now = datetime.now(timezone.utc)
                 cached = cache.get(provider)
                 max_age = MAX_AGE
                 if cached and cached.error and cached.error != UNLIMITED_NOTICE:
                     max_age = ERROR_MAX_AGE
-                if cached is None or cached.read_at < datetime.now(timezone.utc) - max_age:
-                    cache[provider] = (await read_accounts((provider,)))[provider]
+                if cached is not None and _is_fresh(cached.read_at, now, max_age):
+                    return
+                stored = await anyio.to_thread.run_sync(_read_history, provider, now)
+                if stored is not None:
+                    cache[provider] = stored
+                    return
+                fresh = (await read_accounts((provider,)))[provider]
+                cache[provider] = fresh
+                if history.is_storable(fresh):
+                    await anyio.to_thread.run_sync(_write_history, fresh)
 
         async def readings(providers: Collection[str]) -> dict[str, Account]:
             """Share one reading across concurrent calls to both tools.

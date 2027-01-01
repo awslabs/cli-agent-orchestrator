@@ -7,9 +7,11 @@ import os
 import shlex
 import stat
 import tomllib
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from importlib.metadata import EntryPoint
 from pathlib import Path
+from threading import Barrier, get_ident
 from unittest.mock import Mock
 
 import pytest
@@ -44,8 +46,9 @@ SNAPSHOT = {"isUnlimitedEntitlement": False, "remainingPercentage": 78.25}
 
 
 @pytest.fixture
-def server(monkeypatch):
+def server(monkeypatch, tmp_path):
     """An MCP server on which CAO registered the plugin from its pyproject.toml."""
+    monkeypatch.setattr(constants, "CAO_HOME_DIR", tmp_path / "cao-home")
     monkeypatch.syspath_prepend(str(PLUGIN))
     groups = tomllib.loads((PLUGIN / "pyproject.toml").read_text())["project"]["entry-points"]
     server = FastMCP("test")
@@ -479,8 +482,10 @@ async def test_problem(server, fake, program, steps, error):
     ],
 )
 @pytest.mark.asyncio
-async def test_cache_lifetime(server, fake, monkeypatch, name, steps, error):
+async def test_cache_lifetime(server, fake, monkeypatch, name, steps, error, history):
     """Retry failures after one minute and share valid or unlimited readings for five."""
+    from cao_account_quotas.plugin import AccountQuotasPlugin
+
     clock = Mock(wraps=datetime)
     clock.now.return_value = NOW
     monkeypatch.setattr("cao_account_quotas.plugin.datetime", clock)
@@ -489,6 +494,7 @@ async def test_cache_lifetime(server, fake, monkeypatch, name, steps, error):
     not_installed = f"{name} is not installed, or not on the PATH of the MCP server"
     failed = (await call(server))[provider]
     assert failed["error"] == not_installed
+    assert not history.history_path().exists()
     program = fake(name, 'echo start >> "$0.starts"', *steps)
     for seconds in (59, 60):
         clock.now.return_value = NOW + timedelta(seconds=seconds)
@@ -505,8 +511,46 @@ async def test_cache_lifetime(server, fake, monkeypatch, name, steps, error):
     for seconds in (299, 300):
         clock.now.return_value = refreshed + timedelta(seconds=seconds)
         assert (await call(server))[provider] == first
+    other = FastMCP("second")
+    AccountQuotasPlugin().on_mcp_server(other)
+    fake("codex", *codex(rateLimits={"primary": WINDOW}))
+    shared = await call(other)
+    assert shared[provider] == first
+    assert shared["codex"]["quotas"]  # The first server just cached a failure.
+    history.history_path().unlink()
+    assert (await call(other))[provider] == first
     clock.now.return_value += timedelta(seconds=1)
     assert (await call(server))[provider]["error"] == not_installed
+    assert (await call(other))[provider]["error"] == not_installed
+
+
+@pytest.mark.asyncio
+async def test_clock_setback(server, fake, monkeypatch):
+    """A clock setback invalidates the reading in memory and on disk."""
+    clock = Mock(wraps=datetime)
+    clock.now.return_value = NOW
+    monkeypatch.setattr("cao_account_quotas.plugin.datetime", clock)
+    monkeypatch.setattr("cao_account_quotas.readers.datetime", clock)
+    program = fake("codex", *codex(rateLimits={"primary": WINDOW}))
+    assert (await call(server))["codex"]["quotas"]
+    clock.now.return_value -= timedelta(seconds=1)
+    assert (await call(server))["codex"]["quotas"]
+    assert Path(f"{program}.log").read_text().count("account/rateLimits/read") == 2
+
+
+@pytest.mark.asyncio
+async def test_broken_history(server, profiles, fake, history, caplog):
+    """Keep both tools usable and log only error types from worker threads."""
+    history.history_path().mkdir(parents=True)
+    program = fake("claude", *claude(SESSION))
+    async with Client(server) as client:
+        result = await client.call_tool(RANK, {"profiles": ["first"]})
+        assert result.structured_content["result"][0]["suggested"]
+    program.unlink()
+    assert (await call(server))["claude_code"]["quotas"]
+    logs = [r for r in caplog.records if r.name == "cao_account_quotas.plugin"]
+    assert {r.getMessage() for r in logs} == {"IsADirectoryError", "OSError"}
+    assert all(r.thread != get_ident() and not r.exc_info for r in logs)
 
 
 @pytest.fixture(params=["claude", "copilot"])
@@ -691,6 +735,23 @@ def test_history_percentages(history, value):
     account = history.from_json(json.dumps(data).encode())
     assert account.quotas[0].percent_left == value
     assert history.from_json(account.model_dump_json().encode()) == account
+
+
+def test_concurrent_appends(history, tmp_path):
+    """Each simultaneous append adds one complete line."""
+    path = tmp_path / "readings"
+    barrier = Barrier(8)
+
+    def write(n):
+        """Release all writers together."""
+        account = history.Account(**(READING | {"held_resets": n}))
+        barrier.wait(timeout=5)
+        history.append([account], path)
+
+    with ThreadPoolExecutor(barrier.parties) as pool:
+        list(pool.map(write, range(barrier.parties)))
+    lines = path.read_bytes().splitlines()
+    assert sorted(history.from_json(s).held_resets for s in lines) == list(range(barrier.parties))
 
 
 def test_window_minutes(monkeypatch):
