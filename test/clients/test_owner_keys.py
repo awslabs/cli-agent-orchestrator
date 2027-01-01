@@ -161,8 +161,8 @@ def test_filled_releases_keep_data_and_table_rules(release, release_db):
             assert set(now) - set(names[table]) == set(OWNER) | (
                 {EXTRA[table]} if table in EXTRA else set()
             )
-            for name in OWNER:
-                assert now[name] == ("TEXT", 1, None)
+            for name, value in zip(OWNER, (tenant, principal), strict=True):
+                assert now[name] == ("TEXT", 1, repr(value))
             for name, rules in old_types[table].items():
                 assert now[name] == (("INTEGER", 1, "'0'") if name == "access_count" else rules), (
                     table,
