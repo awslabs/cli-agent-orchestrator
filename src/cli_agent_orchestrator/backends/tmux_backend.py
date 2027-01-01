@@ -230,6 +230,27 @@ class TmuxBackend(TerminalBackend):
             input_pane=input_pane,
         )
 
+    def get_screen(self, session_name: str, window_name: str) -> str:
+        """The visible screen of the pane a paste to this terminal reaches.
+
+        A window is read in its first pane and typed into in its active one; once
+        a person splits it and selects another pane they differ. A screen read
+        there raises instead (Copilot 5097499090): what a client validates on this
+        screen, such as the Shelf's answer to a question it shows, would be typed
+        into another prompt.
+
+        Raises:
+            TerminalBackendError: The pane read is not the pane input reaches.
+        """
+        screen = self.get_history(
+            session_name, window_name, visible_only=True, strip_escapes=True, input_pane=True
+        )
+        if screen == "":
+            raise TerminalBackendError(
+                f"{session_name}:{window_name}: the pane on screen is not the pane input reaches"
+            )
+        return screen
+
     def get_pane_working_directory(self, session_name: str, window_name: str) -> Optional[str]:
         return self._client.get_pane_working_directory(session_name, window_name)
 

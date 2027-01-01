@@ -703,7 +703,9 @@ See [Skills](skills.md) for discovery, installation, and catalog behavior.
   scrollback); on herdr CLI it is an approximation (the 50 most recent rendered
   lines); on herdr app it is `terminal.read` with `lines=0` (screen only, plain
   text). On the herdr backends a screen that could not be read answers 500
-  rather than an empty `output`. Takes the same read, write or admin scope as `mode=full`. Clients that
+  rather than an empty `output`. On tmux, a window whose active pane is not
+  its first (a person split it and selected the new pane) answers 500 too: the
+  screen read would not be of the pane `/input` types into. Takes the same read, write or admin scope as `mode=full`. Clients that
   need to show the user what the terminal is displaying (e.g. the CAO Shelf
   "Needs you" card) can use this mode.
 - `GET /terminals/{terminal_id}/answer-options` lists the quick replies CAO can

@@ -131,7 +131,9 @@ the backend, not the StatusMonitor buffer. On tmux this is the exact visible pan
 on herdr CLI it is the 50 most recent rendered lines; on herdr app it is
 `terminal.read` with `lines=0` (screen only). On both herdr backends a screen that
 could not be read answers HTTP 500 (`TerminalBackend.get_screen`), not an empty
-`output`. On tmux a missing session or window is 404 as for `mode=full`, but a
+`output`. On tmux a window whose active pane is not the one it is read in (a person
+split it and selected the new pane) answers 500 as well (`TmuxBackend.get_screen`,
+`input_pane=True`): a screen of one pane must not validate input typed into another. On tmux a missing session or window is 404 as for `mode=full`, but a
 `capture-pane` that fails without libtmux raising still reads as `""`
 (`clients/tmux.py` `get_history`).
 `GET /terminals/<terminal-id>` re-detects the status; `GET /sessions/cao-<id>/terminals`
