@@ -602,6 +602,7 @@ def _launch(provider_name, monkeypatch, tmp_path, sandbox):
 
     for waiter in ("wait_for_shell", "wait_until_status"):
         monkeypatch.setattr(module, waiter, ready, raising=False)
+
     # The fake pane draws nothing, so a startup-dialog handler would wait out
     # its whole window for a dialog that never comes. It reads and types
     # through the backend, which is remote work, not host work.
