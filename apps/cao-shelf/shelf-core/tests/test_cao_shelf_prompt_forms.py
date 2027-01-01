@@ -70,18 +70,45 @@ TWO_QUESTIONS_2330 = (
 ).read_text("utf-8")
 
 
-def _recorded(name: str) -> str:
-    return (sup.ROOT.parents[2] / "test" / "providers" / "fixtures" / name).read_text("utf-8")
-
-
 # Copilot 5097499056: the bottoms of 2.1.330 dialogs that have no footer as their last row
-REVIEW_2330 = _recorded("claude_code_896_herdr_review_page.txt")  # the review page: no footer
-REVIEW_NAMED = _recorded("claude_code_896_herdr_review_page_named_session.txt")
+# the review page: no footer
+REVIEW_2330 = (
+    sup.ROOT.parents[2]
+    / "test"
+    / "providers"
+    / "fixtures"
+    / "claude_code_896_herdr_review_page.txt"
+).read_text("utf-8")
+REVIEW_NAMED = (
+    sup.ROOT.parents[2]
+    / "test"
+    / "providers"
+    / "fixtures"
+    / "claude_code_896_herdr_review_page_named_session.txt"
+).read_text("utf-8")
 # answers so long the tab row is above the rows read, under a session-name rule
-REVIEW_WRAPPED_NAMED = _recorded("claude_code_896_herdr_review_page_wrapped_named_session.txt")
+REVIEW_WRAPPED_NAMED = (
+    sup.ROOT.parents[2]
+    / "test"
+    / "providers"
+    / "fixtures"
+    / "claude_code_896_herdr_review_page_wrapped_named_session.txt"
+).read_text("utf-8")
 # a two-question page with a preview, its footer above the session-name rule
-PREVIEW_NAMED_1 = _recorded("claude_code_896_herdr_named_session_two_question_preview_page1.txt")
-PREVIEW_NAMED_2 = _recorded("claude_code_896_herdr_named_session_two_question_preview_page2.txt")
+PREVIEW_NAMED_1 = (
+    sup.ROOT.parents[2]
+    / "test"
+    / "providers"
+    / "fixtures"
+    / "claude_code_896_herdr_named_session_two_question_preview_page1.txt"
+).read_text("utf-8")
+PREVIEW_NAMED_2 = (
+    sup.ROOT.parents[2]
+    / "test"
+    / "providers"
+    / "fixtures"
+    / "claude_code_896_herdr_named_session_two_question_preview_page2.txt"
+).read_text("utf-8")
 
 
 def _read(screen: str, provider: str = "claude_code") -> Dict[str, Any]:

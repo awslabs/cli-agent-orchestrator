@@ -86,6 +86,9 @@ FILTERS = {
         # the AskUserQuestion forms recorded on 2.1.358 (shelf-core and the Hermes page tests)
         "test/providers/fixtures/claude_code_2358_ask_*.txt",
         "test/providers/fixtures/claude_code_896_herdr_two_question_page1.txt",
+        # the 2.1.330 review and named-session pages (shelf-core's prompt form tests)
+        "test/providers/fixtures/claude_code_896_herdr_review_page*.txt",
+        "test/providers/fixtures/claude_code_896_herdr_named_session_two_question_preview_page*.txt",
         "pyproject.toml",
         "uv.lock",
         "mypy.ini",
