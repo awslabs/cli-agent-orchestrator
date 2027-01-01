@@ -104,7 +104,7 @@ CAO takes the provider of a worker from its agent profile, so the supervisor nee
 - The tool checks the login each CLI uses in the MCP server's environment. A worker profile may use another login or an API key.
 - The percentages and reset times go to the model that calls the tool.
 - A good value is no promise that the provider accepts work.
-- Both tools share readings for 5 minutes in each MCP server, also failed ones. A new CLI, a repaired login or another account shows up after that time.
+- In each MCP server, both tools share readings and unlimited allowance notices for 5 minutes. They cache failed readings for 1 minute.
 
 ## Note
 

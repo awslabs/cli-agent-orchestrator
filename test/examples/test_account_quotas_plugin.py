@@ -434,11 +434,16 @@ async def test_problem(server, fake, program, steps, error):
 
 
 @pytest.mark.parametrize(
-    "name, steps", [("claude", claude(SESSION)), ("copilot", copilot(monthly_snapshot()))]
+    "name, steps, error",
+    [
+        ("claude", claude(SESSION), None),
+        ("copilot", copilot(monthly_snapshot()), None),
+        ("copilot", copilot({"meters": [UNLIMITED]}), NOTICE),
+    ],
 )
 @pytest.mark.asyncio
-async def test_success_and_failure_share_cache_lifetime(server, fake, monkeypatch, name, steps):
-    """Keep errors and readings for five minutes and share one refresh across callers."""
+async def test_cache_lifetime(server, fake, monkeypatch, name, steps, error):
+    """Retry failures after one minute and share valid or unlimited readings for five."""
     clock = Mock(wraps=datetime)
     clock.now.return_value = NOW
     monkeypatch.setattr("cao_account_quotas.plugin.datetime", clock)
@@ -448,19 +453,22 @@ async def test_success_and_failure_share_cache_lifetime(server, fake, monkeypatc
     failed = (await call(server))[provider]
     assert failed["error"] == not_installed
     program = fake(name, 'echo start >> "$0.starts"', *steps)
-    clock.now.return_value += timedelta(minutes=4, seconds=59)
-    assert (await call(server))[provider] == failed
+    for seconds in (59, 60):
+        clock.now.return_value = NOW + timedelta(seconds=seconds)
+        assert (await call(server))[provider] == failed
 
-    clock.now.return_value += timedelta(seconds=2)
+    clock.now.return_value += timedelta(seconds=1)
     calls = await asyncio.gather(call(server), call(server))
     first = calls[0][provider]
-    assert first["error"] is None
+    assert first["error"] == error
     assert calls[1][provider] == first
     assert Path(f"{program}.starts").read_text() == "start\n"
     program.unlink()
-    clock.now.return_value += timedelta(minutes=4, seconds=59)
-    assert (await call(server))[provider] == first
-    clock.now.return_value += timedelta(seconds=2)
+    refreshed = clock.now.return_value
+    for seconds in (299, 300):
+        clock.now.return_value = refreshed + timedelta(seconds=seconds)
+        assert (await call(server))[provider] == first
+    clock.now.return_value += timedelta(seconds=1)
     assert (await call(server))[provider]["error"] == not_installed
 
 
@@ -683,6 +691,26 @@ async def test_rank_profiles_by_quota(server, profiles, fake):
     assert "private" not in str(rows)
     assert rows[-1]["provider"] == "kiro_cli" and "unknown" in rows[-1]["reason"]
     assert not Path(f"{unused}.log").exists()
+
+
+@pytest.mark.asyncio
+async def test_provider_locks_are_independent(server, profiles, fake):
+    """Rank a Codex profile while Claude is still waiting for a reply."""
+    program = fake("claude", ': > "$0.started"')
+    fake("codex", *codex(rateLimits={"primary": WINDOW}))
+    async with Client(server) as client:
+        slow = asyncio.create_task(client.call_tool(RANK, {"profiles": ["first"]}))
+        try:
+            async with asyncio.timeout(5):
+                while not Path(f"{program}.started").exists():
+                    await asyncio.sleep(0.01)
+                result = await client.call_tool(RANK, {"profiles": ["second"]})
+                assert result.structured_content["result"][0]["suggested"]
+                assert not slow.done()
+        finally:
+            slow.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await slow
 
 
 @pytest.mark.asyncio
