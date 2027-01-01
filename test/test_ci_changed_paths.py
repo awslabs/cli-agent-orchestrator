@@ -252,6 +252,11 @@ def test_the_cao_shelf_filter_covers_every_cao_file_its_tests_use():
         "scripts/shipped-packages.d.mts",
         # the drift check runs the Kiro Crew hasher with this page's stamp file
         "apps/cao-shelf/kiro-crew/ui/scripts/inputs_hash.py",
+        # the recorded forms page.test.mjs renders (Copilot 5097499334)
+        "test/providers/fixtures/claude_code_2351_ask_user_question.txt",
+        "test/providers/fixtures/claude_code_2358_ask_multiselect.txt",
+        "test/providers/fixtures/claude_code_2358_ask_two_questions.txt",
+        "test/providers/fixtures/claude_code_2358_ask_two_questions_after_1.txt",
     ],
 )
 def test_hermes_page_changes_select_the_hermes_shelf_job(path: str):
@@ -269,6 +274,8 @@ def test_hermes_page_changes_select_the_hermes_shelf_job(path: str):
         "README.md",
         # shelf-core Python is the cao-shelf-apps job's, not the page job's
         "apps/cao-shelf/shelf-core/cao_shelf/actions.py",
+        # a recording the page does not render
+        "test/providers/fixtures/claude_code_896_herdr_two_question_page1.txt",
     ],
 )
 def test_other_changes_do_not_select_the_hermes_shelf_job(path: str):

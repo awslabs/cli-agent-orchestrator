@@ -63,6 +63,9 @@ FILTERS = {
         "scripts/shipped-packages.d.mts",
         # the drift check in the job runs the Kiro Crew hasher with this page's stamp file
         "apps/cao-shelf/kiro-crew/ui/scripts/inputs_hash.py",
+        # the recorded Claude Code forms page.test.mjs renders (Copilot 5097499334)
+        "test/providers/fixtures/claude_code_2351_ask_user_question.txt",
+        "test/providers/fixtures/claude_code_2358_ask_*.txt",
     ),
     # The cao-shelf-apps job runs the apps and the Kiro Crew example's rig. It also reads the
     # cao-ops-mcp tools, including the ones plugins register (the manifest's disabledTools check),
