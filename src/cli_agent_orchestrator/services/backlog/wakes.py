@@ -222,9 +222,11 @@ def _stuck(check: dict, pull_requests: dict[tuple[str, int], GitHubPullRequest])
 _WAITING = ("github_pending", "ci_repo_wide", "attempt_delivered", "active_hold")
 # A fix-CI item under one of these rules tells the conductor about the failure, or a worker is on it.
 _HANDLING = ("eligible", "attempt_reserved", "attempt_active", "attempt_external")
+# The kinds of event. They're part of an event's id, so the note's other words are kept apart.
 CHANGES_REQUESTED = "changes requested"
 CHECK_FAILED = "a check failed"
 CLOSED = "closed without a merge"
+MERGED = "merged"
 
 
 def _fixes_ci(check: dict) -> set[tuple[str, int]]:
@@ -247,7 +249,7 @@ def _theirs(check: Any, pull_requests: dict[tuple[str, int], GitHubPullRequest])
 
 
 def _events(pr: GitHubPullRequest) -> list[tuple[str, str]]:
-    """What gives the workplace the next step on an open pull request: why, and what makes it one.
+    """What gives the workplace the next step on an open pull request: the kind, and its own mark.
 
     Nothing does when somebody else has to fix it.
     """
@@ -272,10 +274,9 @@ def _checked_events(
         if pr is None or evaluate_facts(leaf, facts.github_observation(leaf, pr)) == "pass":
             continue
         found[name] = _events(pr)
-        if stuck and pr.ours is not False and _ended(leaf, pr):
-            closed = pr.state == "closed"
-            why = CLOSED if closed else "merged, but the check doesn't pass"
-            found[name].append((why, pr.head))
+        # Whoever it belongs to, a closed one leaves an item that can't finish.
+        if stuck and (pr.ours is not False or pr.state == "closed") and _ended(leaf, pr):
+            found[name].append((CLOSED if pr.state == "closed" else MERGED, pr.head))
     return found
 
 
@@ -286,8 +287,7 @@ def _held_events(pr: GitHubPullRequest, waits_for: str) -> list[tuple[str, str]]
     """
     if pr.state == "open" or waits_for != "review" or pr.ours is False:
         return _events(pr)
-    merged = pr.state == "merged"
-    return [("merged, but the hold still waits for a review" if merged else CLOSED, pr.head)]
+    return [(MERGED if pr.state == "merged" else CLOSED, pr.head)]
 
 
 def _closed_waits(
@@ -320,8 +320,8 @@ def _closed_waits(
     return found
 
 
-def _event_id(label: str, why: str, what: str) -> str:
-    return str(uuid5(NAMESPACE_URL, f"{label} {why} {what}"))
+def _event_id(label: str, kind: str, mark: str) -> str:
+    return str(uuid5(NAMESPACE_URL, f"{label} {kind} {mark}"))
 
 
 def returned_work(
@@ -331,8 +331,8 @@ def returned_work(
 
     An approved item comes back with a pull request that its check names, or that it only waits for
     with a hold. ``_events`` says when, and a pull request that ended comes back when the item's
-    check can't pass any more, or as ``_closed_waits`` says. A blocker keeps the item quiet, and so does a hold, unless it waits
-    for that pull request and not for the user.
+    check can't pass any more, or as ``_closed_waits`` says. A blocker keeps the item quiet, and so
+    does a hold, unless it waits for that pull request and not for the user.
 
     Where several items know of one event, a fix-CI item that can act tells a failed check, and the
     items whose check waits for the pull request tell the rest. A hold alone comes last, and only if
@@ -391,18 +391,20 @@ def returned_work(
                 for event in _held_events(pull_requests[wait[1:3]], wait[3]):
                     tell(wait[1:3], event, "hold", row["item_id"])
 
-    for (name, why, what), known in tellers.items():
-        if why == CHECK_FAILED and name in handled:
+    for (name, kind, mark), known in tellers.items():
+        if kind == CHECK_FAILED and name in handled:
             continue
-        order = ["fix", "check"] if why == CHECK_FAILED else ["check", "fix"]
+        order = ["fix", "check"] if kind == CHECK_FAILED else ["check", "fix"]
         order += ["hold"] if name not in named else []
         source = next((source for source in order if source in known), None)
         if source is None:
             continue
-        label = f"{name[0]}#{name[1]}"
-        episode = _event_id(label, why, what)
+        label, why = f"{name[0]}#{name[1]}", kind
+        if kind == MERGED:
+            still = "hold still waits for a review" if source == "hold" else "check doesn't pass"
+            why = f"merged, but the {still}"
         for item_id in known[source]:
-            found[item_id, episode] = f"{label}, {why}"
+            found[item_id, _event_id(label, kind, mark)] = f"{label}, {why}"
     return found
 
 

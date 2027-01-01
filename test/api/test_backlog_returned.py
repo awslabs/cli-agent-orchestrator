@@ -513,7 +513,9 @@ def test_a_pull_request_of_somebody_else_asks_for_nothing(dry, tmp_path, clock, 
 
 @pytest.mark.parametrize("state", ["open", "closed", "merged"])
 @pytest.mark.parametrize("by", ["check", "fix", "review"])
-def test_nothing_is_told_about_a_pull_request_of_somebody_else(dry, tmp_path, clock, by, state):
+def test_a_pull_request_of_somebody_else_is_quiet_unless_an_own_check_is_stuck(
+    dry, tmp_path, clock, by, state
+):
     database, _ = dry
     with client() as api:
         if by == "review":
@@ -526,11 +528,48 @@ def test_nothing_is_told_about_a_pull_request_of_somebody_else(dry, tmp_path, cl
             theirs["base"] = "f" * 16
         for _ in range(3):
             read(api, clock, 1_800, pr(**theirs))
-        assert ledger(database) == []
+        # An own check that waits for a closed one is told, because the item can't finish.
+        told = state == "closed" and by != "review"
+        assert len(ledger(database)) == told
         if by == "fix" and state == "open":
             assert decisions(api) == {"one": "not_ours"}
             read(api, clock, 300, pr(ci="red"))
             assert last_woken(database) == ["one"]
+
+
+def test_one_merge_is_one_event_whatever_it_is_called(dry, tmp_path, clock):
+    """The hold and the check have other words for the same merge."""
+    database, _ = dry
+    with client() as api:
+        publishing(api, tmp_path, clock, ("maintainers", "pr:owner/repo:5:review"))
+        merged = pr(state="merged", ci="red")
+        read(api, clock, 300, merged)
+        assert last_woken(database) == ["publish"]
+        approved_check(api, "green", CI)
+        for _ in range(3):
+            read(api, clock, 1_800, merged)
+        assert len(ledger(database)) == 1
+        (why,) = [entry["returned"] for entry in preview(api)["items"] if "returned" in entry]
+        assert why == "owner/repo#5, merged, but the check doesn't pass"
+
+
+@pytest.mark.parametrize("check", [pr_check(), FIX_CI])
+def test_a_check_on_a_pull_request_of_somebody_else_hears_once_that_it_closed(
+    dry, tmp_path, clock, check
+):
+    """The item can't finish any more. What happens before the close is the other side's to fix."""
+    database, _ = dry
+    with client() as api:
+        world(api, tmp_path, clock, check)
+        read(api, clock, 1_800, asked(clock, ci="red", ours=False))
+        assert ledger(database) == []
+        closed = pr(state="closed", ci="red", ours=False)
+        for _ in range(4):
+            read(api, clock, 1_800, closed)
+        assert len(ledger(database)) == 1
+        assert preview(api)["items"][0]["returned"] == "owner/repo#5, closed without a merge"
+        read(api, clock, DAY, closed)
+        assert len(ledger(database)) == 2
 
 
 def test_an_event_has_one_teller(dry, tmp_path, clock):
@@ -941,6 +980,30 @@ def test_a_claim_before_the_pass_remembers_an_event_it_told(cao, tmp_path, clock
         skip_next_pass(engines, database)
         read(api, clock, 300, pr(ci="red"))
         assert keys(claimed(api)) == []
+
+
+def test_failed_wakes_of_a_cancelled_item_do_not_count_for_the_next_conductor(
+    cao, box, tmp_path, clock
+):
+    database, settings, _ = cao
+    configure(settings, SENDING, mcp=True)
+    red = pr(ci="red")
+    with client() as api:
+        start(api, tmp_path, clock)
+        approved_check(api, "a-1", pr_check())
+        approved_check(api, "b-1", pr_check())
+        read(api, clock, 300, red)
+        for attempt in range(3):
+            undelivered(database, "failed")
+            read(api, clock, 60, red)
+            if attempt < 2:
+                read(api, clock, 1_800, red)
+        assert outcomes(database) == ["failed"] * 3
+        submit(api, "cancel", key="a-1")
+        rebind(api, tmp_path)
+        read(api, clock, 1_800, red)
+        assert outcomes(database) == ["failed"] * 3 + ["queued"]
+        assert "came back: b-1 " in inbox(database)[-1][4]
 
 
 # ------------------------------------------------------------------ the new fact

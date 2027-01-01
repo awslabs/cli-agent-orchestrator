@@ -256,7 +256,7 @@ The server rejects unknown fields and requires strict JSON types.
 | `ci` | Optional PR field for the stated head. Omitting it leaves the CI facts unavailable, so an item that still needs them reads `unknown / source_unavailable` |
 | `review_at`, `comment_at` | Optional PR fields for the last outside review or comment, in epoch milliseconds or null. Issues only have `comment_at`. Exclude bots and the workplace's own account |
 | `changes_requested_at` | Optional PR field: when the newest request for changes that still stands on the stated head was made, in epoch milliseconds or null. Leave it out once a newer commit or the reviewer answered it, and when you can't tell. A wake needs it to know that [a review came back](#work-that-comes-back) |
-| `ours` | Optional PR field: `false` when this PR is somebody else's, such as one of another project that you only wait for. Then nothing that happens to it wakes anybody, and neither does an item that asks to fix its CI. Leaving it out counts as `true` |
+| `ours` | Optional PR field: `false` when this PR is somebody else's, such as one of another project that you only wait for. Then a failed check or a request for changes there wakes nobody, and neither does an item that asks to fix its CI. [Its close](#work-that-comes-back) still does for an item whose own check waits for it. Leaving it out counts as `true` |
 
 Omit either list if you read none of its entries. A full record replaces both
 lists. When the contents are unchanged, send `unchanged_since` with the
@@ -1032,10 +1032,12 @@ first two rows apply, and it comes back when the pull request is closed without 
 work. A hold on `:review` doesn't end, also not by a merge: release it, or ask for something else.
 
 A hold can also wait for a pull request that somebody else has to fix. CAO can't see that, so the
-feeder says it with `"ours": false`, and then the pull request is quiet, also when it's closed. An
-item whose hold on `:merged` ended with it is ordinary ready work. An item whose check can't pass any
-more stays as it is: `stuck` in `GET /backlog/workplaces/{slug}/github` names it. Without the field,
-the pull request counts as yours.
+feeder says it with `"ours": false`. Then its failed checks and requests for changes are quiet. When
+it's closed without a merge, an item whose own check waits for it comes back, because that item can't
+finish any more. An item whose hold on `:merged` ended with it is ordinary ready work. A hold on
+`:review` stays quiet, and so does an item whose check can't pass after a merge: `stuck` in
+`GET /backlog/workplaces/{slug}/github` names the latter. Without the field, the pull request counts
+as yours.
 
 The last two wake only when they keep the whole check from passing. In an `any` of two pull
 requests, a closed one is quiet while the other can still pass.
