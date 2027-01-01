@@ -933,11 +933,13 @@ to new inputs and edits; existing rows and stored fingerprints are not migrated.
   `briefed` key/scope pairs (at most eight), `dropped` key/reason pairs, and
   `digest` (a hash of note identities and versions, not note bodies).
   Without an explicit pack the response omits `memory_briefing`.
-- A failed `POST /terminals/run-step` that ran on a known worker names it in a structured
-  detail `{message, kind, terminal_id}`: a crashed worker, a provider error or a
-  declared file that fails its check is 502 (`kind` `error`, `provider_error` or
-  `produces_failed`), a step that ran long is 504 (`timeout`), and a step whose
-  answer could not be read from the worker is 500 with `kind: "extraction_failed"`. A bad
+- When `POST /terminals/run-step` fails on a known worker, `detail` contains
+  `{message, kind, terminal_id}`. If a dialog blocks a handoff, CAO returns
+  409 with `kind: "waiting_user_answer"` and the live worker's `terminal_id`.
+  CAO returns 502 if the worker crashes, the provider reports an error or a declared
+  file fails its check (`kind` `error`, `provider_error` or `produces_failed`).
+  It returns 504 (`timeout`) if the step runs too long and 500 with
+  `kind: "extraction_failed"` if it cannot read the worker's answer. A bad
   terminal reference is 404, and any other unclassified failure (the catch-all) is 500 with a
   plain-string detail, no `kind` and no worker. Clients read `terminal_id` from the field.
   `assign` and `handoff` never take a terminal id from the text of a 5xx, so a plain-string

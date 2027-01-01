@@ -4,7 +4,8 @@ Supervisors delegate work with `handoff` and `assign`, and agents
 exchange messages through `send_message` and `read_inbox`. All queued messages
 converge on `InboxService.deliver_pending()`, which checks terminal status.
 On tmux, a paste waits while a person types. A [Claude Code socket](../claude-code.md#local-inbox-socket)
-leaves drafts untouched. [Eager delivery](../inbox-delivery.md#eager-delivery) defers conflicting waits.
+leaves drafts untouched. [Eager delivery](../inbox-delivery.md#eager-delivery) holds
+a message while another caller waits for the receiver's answer.
 
 Code citations in this entry were checked against commit
 `8ab4cae9d0e71882e62451cdb754aafd9c94675b`.

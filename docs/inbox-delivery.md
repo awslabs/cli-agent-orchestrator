@@ -8,8 +8,9 @@ CAO checks for recent typing and a possible draft again before falling back to p
 Once a socket write starts, CAO never repeats the message or presses Enter for it,
 even after a timeout. Claude Code may still process the message later.
 
-Containers, older Claude Code versions and launches without a private socket use
-terminal paste. On tmux, bracketing depends on the host's tmux version (issue #413):
+All other providers use terminal paste. Claude Code also uses terminal paste in
+containers, on versions before 2.1.224 or when launched without a private socket.
+The host's tmux version determines how CAO brackets the paste (issue #413).
 
 - **tmux < 3.7**: CAO wraps the buffer in hand-crafted `ESC [200~` / `ESC [201~` markers and pastes with `paste-buffer -r`. This guarantees bracketed framing even for TUIs that never enable bracketed paste mode (DECSET 2004) themselves — e.g. kiro-cli — so multi-line messages arrive as one input.
 - **tmux >= 3.7**: pasted buffer content passes through `vis(3)` sanitization (hardening against bracket-end injection), so hand-crafted markers would render as literal `^[[200~` garbage. CAO loads only the raw message bytes and pastes with `paste-buffer -p`; tmux emits genuine markers conditionally on the pane's DECSET 2004 state. TUIs that never enable 2004 receive raw text and multi-line content submits per line — tmux-sanctioned semantics with no workaround short of `paste-buffer -S`, which CAO refuses because it bypasses the sanitization.
