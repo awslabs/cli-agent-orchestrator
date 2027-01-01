@@ -18,6 +18,7 @@ classifiers = [
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
     "Programming Language :: Python :: 3.14",
+    "Programming Language :: Python :: 3.15",
     # POSIX only, and stated rather than left to be discovered at runtime: the package
     # imports `fcntl`/`termios` at module scope and orchestrates through tmux, neither of
     # which exists on Windows.
