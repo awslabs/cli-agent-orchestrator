@@ -93,8 +93,9 @@ first.
   `GET /backlog/workplaces` lists the workplaces, and
   [`GET /backlog/workplaces/{workplace}/overview`](../api.md#backlog-overview) shows one at a
   glance. With wakes active, run `cao backlog needs-you --workplace SLUG` to see cancelled
-  prerequisites and workplaces without a live conductor. In the server host's operator shell,
-  run `cao backlog answer --workplace SLUG` to review each user hold and confirm its release.
+  prerequisites and workplaces with open work that lack a live conductor. In the server host's
+  operator shell, run `cao backlog answer --workplace SLUG` to review each user hold, confirm
+  its release and check the outcome.
   Tests: `test/api/test_backlog_overview.py`, `test/api/test_backlog_waits_end.py`,
   and `test/api/test_backlog_answer.py`.
 

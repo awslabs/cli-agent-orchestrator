@@ -476,7 +476,10 @@ class RefreshCoordinator:
         assert self.wakes is not None
         with connect(self.database, "read") as connection:
             if user_holds:
-                return {"items": person_rows.active_user_holds(connection, slug)}
+                return {
+                    "user_holds": True,
+                    "items": person_rows.active_user_holds(connection, slug),
+                }
             return {"items": person_rows.rows(connection, slug, self.wakes)}
 
     def shared_needs_you(self) -> list[dict]:

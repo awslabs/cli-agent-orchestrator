@@ -106,6 +106,11 @@ def test_a_cancelled_prerequisite_needs_an_operator(wake_database, tmp_path, clo
 def test_an_unbound_workplace_is_visible_without_ready_work(wake_database, tmp_path, clock):
     with client() as api:
         small(api, tmp_path, clock, bound=False)
+        assert needs(api) == []
+        ready(api, "held")
+        submit(api, "hold", key="held", who="team", on="none", ask="Wait for the team")
+        refresh(api)
+        assert show(api, "held")["state"] == "waiting"
         (row,) = needs(api)
         assert row["reason"] == "conductor_unbound"
         assert row["ready_count"] == 0
@@ -136,7 +141,10 @@ def test_a_pull_request_with_a_failed_check_still_needs_a_conductor(wake_databas
 @pytest.mark.parametrize("gate", ["ended", "missing"])
 def test_lost_conductor_is_visible_without_ready_work(wake_database, tmp_path, clock, caplog, gate):
     with caplog.at_level(logging.WARNING), client() as api:
-        small(api, tmp_path, clock)
+        small(api, tmp_path, clock, "held")
+        submit(api, "hold", key="held", who="team", on="none", ask="Wait for the team")
+        refresh(api)
+        assert show(api, "held")["state"] == "waiting"
         assert needs(api) == []
         if gate == "ended":
             end_launch(CONDUCTOR)

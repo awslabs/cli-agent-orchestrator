@@ -171,9 +171,11 @@ def rows(
             add(
                 "dependency_cancelled",
                 max(blocker["cancelled_at"], blocked["entered_at"]),
-                command("release", slug, blocked["item_key"], hold_id)
-                if hold_id is not None
-                else command("undepend", slug, blocked["item_key"], key),
+                (
+                    command("release", slug, blocked["item_key"], hold_id)
+                    if hold_id is not None
+                    else command("undepend", slug, blocked["item_key"], key)
+                ),
                 blocked,
                 extra={"cancelled_prerequisite": key},
             )
@@ -199,7 +201,8 @@ def rows(
     late = wakes.late_items(connection, slug, settings)
     gate, _ = wakes.conductor_gate(connection, slug)
     has_ready = any(item["state"] == "ready" for item in items)
-    unbound_since = _unbound_since(connection, slug, gate) if gate != "live" else None
+    has_work = any(item["rule"] not in ("approval_required", "parked") for item in items)
+    unbound_since = _unbound_since(connection, slug, gate) if gate != "live" and has_work else None
     folded = 0
     for item in items:
         mark = late.get(item["item_id"])
@@ -339,7 +342,7 @@ def active_user_holds(connection: sqlite3.Connection, slug: str) -> list[dict[st
     return [
         dict(row)
         for row in connection.execute(
-            """SELECT i.item_key AS key, h.hold_id, h.ask
+            """SELECT i.item_key AS key, i.title, h.hold_id, h.ask
                FROM backlog_projection p
                JOIN backlog_items i ON i.workplace=p.workplace AND i.item_id=p.item_id
                JOIN json_each(p.hold_ids) active

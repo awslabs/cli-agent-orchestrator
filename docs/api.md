@@ -233,10 +233,11 @@ read routes and the claim are added. Items in the list and `show` also gain `lat
 | GET | `WPATH/needs-you` | [What waits for a person](backlog.md#what-needs-you) in this workplace, as `{"items": [...]}` |
 
 `GET WPATH/needs-you?user_holds=true` lists every active user hold for
-`cao backlog answer`, as `{"items": [{"key": ..., "hold_id": ..., "ask": ...}]}`.
+`cao backlog answer`, as
+`{"user_holds": true, "items": [{"key": ..., "title": ..., "hold_id": ..., "ask": ...}]}`.
 The read requires direct local operator access and refuses a request with
 `caller_id`. The CLI sends a confirmed release through `POST WPATH/requests`.
-When wakes are active, releasing a user hold requires the local operator.
+When wakes are `on` or `dry_run`, releasing a user hold requires the local operator.
 
 Without a live conductor binding, workplace status has `wake.conductor_gate`
 of `unbound`, `ended` or `missing` and `wake.conductor_action` with the binding command.

@@ -4,6 +4,7 @@ import json
 import os
 from difflib import get_close_matches
 from functools import wraps
+from time import sleep
 from uuid import uuid4
 
 import click
@@ -22,6 +23,9 @@ from cli_agent_orchestrator.utils import api_http
 
 # Client wait budget for a local call. Request receipts can be retried by idempotency key.
 REQUEST_TIMEOUT_SECONDS = 30
+# Give the background refresh (normally debounced by two seconds) a chance to record outcomes.
+ANSWER_RECEIPT_DELAY_SECONDS = 3
+ANSWER_RESTART_HINT = "restart cao-server after the update to use backlog answer"
 
 workplace_option = click.option("--workplace", required=True, metavar="SLUG")
 json_option = click.option("--json", "as_json", is_flag=True, help="Print JSON.")
@@ -118,7 +122,7 @@ def _path(workplace):
 _CLIENTS = {"GET": "get", "POST": "post", "PUT": "put", "DELETE": "delete"}
 
 
-def _call(method, path, *, conflict_body=False, **kwargs):
+def _call(method, path, *, conflict_body=False, missing_route_hint=None, **kwargs):
     """Call the backlog server. With conflict_body, return (status, body) and pass a 409 back.
 
     Only the conductor commands pass conflict_body; every other leaf keeps its fixed messages.
@@ -142,6 +146,13 @@ def _call(method, path, *, conflict_body=False, **kwargs):
             body = None
         return 409, body if isinstance(body, dict) else {}
     if response.status_code >= 300:
+        if response.status_code == 404 and missing_route_hint is not None:
+            try:
+                body = response.json()
+            except ValueError:
+                body = None
+            if body != {"detail": "backlog record missing"}:
+                raise click.ClickException(missing_route_hint)
         messages = {
             401: "backlog authentication required",
             403: "backlog access refused",
@@ -574,30 +585,59 @@ def _printable(text):
     return "".join(char if char.isprintable() else "?" for char in text)
 
 
+def _release_result(receipt):
+    if receipt["status"] == "applied":
+        return "hold released"
+    if receipt["status"] == "pending":
+        return "release queued, awaiting confirmation"
+    if receipt.get("reason") == "unknown_hold":
+        return "hold already gone"
+    return f"release refused ({_printable(receipt.get('reason') or receipt['status'])})"
+
+
 @backlog.command("answer")
 @workplace_option
 @_operator
 def answer(workplace):
     """Review and release holds that are waiting for you."""
-    value = _call("GET", _path(workplace) + "/needs-you", params={"user_holds": "true"})
+    path = _path(workplace)
+    value = _call(
+        "GET",
+        path + "/needs-you",
+        params={"user_holds": "true"},
+        missing_route_hint=ANSWER_RESTART_HINT,
+    )
+    if not isinstance(value, dict) or value.get("user_holds") is not True:
+        raise click.ClickException(ANSWER_RESTART_HINT)
     if not value["items"]:
         click.echo("No holds wait for you.")
         return
     submitted = []
     try:
         for hold in value["items"]:
-            question = f"{hold['key']}  {_printable(hold['ask'])}"
-            click.echo(question)
-            if click.confirm("Release this hold?", default=False):
+            step = f"{hold['key']}  {_printable(hold['title'])}"
+            question = _printable(hold["ask"])
+            click.echo(f"{step}\n  {question}")
+            if click.confirm("Let this step go on?", default=False):
                 receipt = _request(
                     workplace, None, "release", key=hold["key"], hold_id=hold["hold_id"]
                 )
-                submitted.append(f"{question}  ({_printable(receipt['status'])})")
+                submitted.append((step, question, receipt))
+        if any(receipt["status"] == "pending" for _, _, receipt in submitted):
+            sleep(ANSWER_RECEIPT_DELAY_SECONDS)
+        for _, _, receipt in submitted:
+            if receipt["status"] == "pending":
+                try:
+                    receipt.update(_call("GET", path + "/requests/" + receipt["request_id"]))
+                except click.ClickException:
+                    # The release was queued. Keep its last confirmed status if the read failed.
+                    continue
     finally:
         if submitted:
-            click.echo("Hold release requests")
-            for entry in submitted:
-                click.echo(entry)
+            click.echo("Hold releases")
+            for step, question, receipt in submitted:
+                click.echo(f"{step}  {_release_result(receipt)}\n  {question}")
+            click.echo("CAO doesn't store your answer; tell the conductor what you decided.")
     if not submitted:
         click.echo("No hold releases requested.")
 
