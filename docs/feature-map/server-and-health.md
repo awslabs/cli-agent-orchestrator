@@ -92,7 +92,11 @@ first.
   freshness and wanted PRs and issues at `GET /backlog/workplaces/{workplace}/github`.
   `GET /backlog/workplaces` lists the workplaces, and
   [`GET /backlog/workplaces/{workplace}/overview`](../api.md#backlog-overview) shows one at a
-  glance. Tests: `test/api/test_backlog_overview.py`.
+  glance. With wakes active, run `cao backlog needs-you --workplace SLUG` to see cancelled
+  prerequisites and workplaces without a live conductor. In the server host's operator shell,
+  run `cao backlog answer --workplace SLUG` to review each user hold and confirm its release.
+  Tests: `test/api/test_backlog_overview.py`, `test/api/test_backlog_waits_end.py`,
+  and `test/api/test_backlog_answer.py`.
 
 ## How a user reaches it
 

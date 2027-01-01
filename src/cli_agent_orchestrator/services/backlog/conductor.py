@@ -16,6 +16,7 @@ from .models import MAX_LINEAGE_HOPS, BindConductor, ClearConductor, Observed, P
 COUNTED_PRIMITIVES = ("operator_launch", "operator_add")
 CANDIDATE_CAP = 50
 SESSION_PREFIX = "cao-"
+LOST_STATES = frozenset({"ended", "missing"})
 
 
 def newest_open_launch(connection: sqlite3.Connection, terminal_id: str) -> int | None:
@@ -198,6 +199,10 @@ def candidates(connection: sqlite3.Connection, root: str) -> dict[str, Any]:
         ],
         "total": len(found),
     }
+
+
+def bind_command(slug: str) -> str:
+    return f"cao conductor backlog set --workplace {slug}"
 
 
 def binding_row(connection: sqlite3.Connection, slug: str) -> sqlite3.Row | None:

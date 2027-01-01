@@ -28,7 +28,7 @@ json_option = click.option("--json", "as_json", is_flag=True, help="Print JSON."
 SLICE1_STATES = ("waiting", "unknown", "queued", "ready", "done", "cancelled")
 ATTEMPT_LEAVES = frozenset({"attempts", "close-attempt"})
 # Slice 3 (3a-1, 3a-2): listed and found only while the CLI's settings show wakes active.
-WAKE_LEAVES = frozenset({"wakes", "needs-you"})
+WAKE_LEAVES = frozenset({"wakes", "needs-you", "answer"})
 weights = click.Choice(["light", "heavy"])
 
 
@@ -78,7 +78,7 @@ class _BacklogGroup(click.Group):
             # its unknown-command error does; older versions have neither the class nor the hint.
             unknown = getattr(click.exceptions, "NoSuchCommand", ())
             if isinstance(exc, unknown) and not _wakes_visible():
-                names = [name for name in self.commands if name != "needs-you"]
+                names = [name for name in self.commands if name not in {"needs-you", "answer"}]
                 setattr(exc, "possibilities", get_close_matches(exc.command_name, names))
             raise
 
@@ -175,18 +175,20 @@ def _show(value, as_json=False):
         click.echo(json.dumps(value, indent=2, ensure_ascii=True))
 
 
-def _submit(workplace, request_key, kind, **fields):
-    _show(
-        _call(
-            "POST",
-            _path(workplace) + "/requests",
-            json={
-                "kind": kind,
-                **{key: value for key, value in fields.items() if value is not None},
-            },
-            headers={"Idempotency-Key": request_key or uuid4().hex},
-        )
+def _request(workplace, request_key, kind, **fields):
+    return _call(
+        "POST",
+        _path(workplace) + "/requests",
+        json={
+            "kind": kind,
+            **{key: value for key, value in fields.items() if value is not None},
+        },
+        headers={"Idempotency-Key": request_key or uuid4().hex},
     )
+
+
+def _submit(workplace, request_key, kind, **fields):
+    _show(_request(workplace, request_key, kind, **fields))
 
 
 def _item_path(workplace, key):
@@ -562,11 +564,42 @@ def needs_you(workplace, as_json):
             f"{row['reason']}  {row.get('key', row['workplace'])}  since {row['waiting_since']}"
             f"  {row['action']}{mark}"
         )
-        for name in ("group", "ask"):
+        for name in ("group", "ask", "cancelled_prerequisite"):
             if name in row:
                 # Free text, apart from the command: print no control character to the terminal.
-                text = "".join(char if char.isprintable() else "?" for char in row[name])
-                click.echo(f"    {name}: {text}")
+                click.echo(f"    {name}: {_printable(row[name])}")
+
+
+def _printable(text):
+    return "".join(char if char.isprintable() else "?" for char in text)
+
+
+@backlog.command("answer")
+@workplace_option
+@_operator
+def answer(workplace):
+    """Review and release holds that are waiting for you."""
+    value = _call("GET", _path(workplace) + "/needs-you", params={"user_holds": "true"})
+    if not value["items"]:
+        click.echo("No holds wait for you.")
+        return
+    submitted = []
+    try:
+        for hold in value["items"]:
+            question = f"{hold['key']}  {_printable(hold['ask'])}"
+            click.echo(question)
+            if click.confirm("Release this hold?", default=False):
+                receipt = _request(
+                    workplace, None, "release", key=hold["key"], hold_id=hold["hold_id"]
+                )
+                submitted.append(f"{question}  ({_printable(receipt['status'])})")
+    finally:
+        if submitted:
+            click.echo("Hold release requests")
+            for entry in submitted:
+                click.echo(entry)
+    if not submitted:
+        click.echo("No hold releases requested.")
 
 
 @backlog.group()

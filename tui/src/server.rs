@@ -704,6 +704,7 @@ fn route(id: CommandId) -> Option<Route> {
         CommandId::BacklogCloseAttempt => None,
         CommandId::BacklogWakes => None,
         CommandId::BacklogNeedsYou => None,
+        CommandId::BacklogAnswer => None,
         CommandId::ConductorBacklogSet => None,
         CommandId::ConductorBacklogClear => None,
         CommandId::WorkplaceInit => None,
