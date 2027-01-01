@@ -373,6 +373,9 @@ class GitHubPullRequest(Body):
     ci: Literal["green", "red", "red_shared", "pending", "incomplete"] | None = None
     review_at: EpochMs | None = None
     comment_at: EpochMs | None = None
+    # The newest request for changes that still stands on ``head``. None says there is none, or
+    # that the reader can't tell.
+    changes_requested_at: EpochMs | None = None
 
     def model_post_init(self, __context: object) -> None:
         if "ci" in self.model_fields_set and self.ci is None:

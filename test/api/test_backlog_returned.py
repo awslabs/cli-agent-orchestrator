@@ -1,0 +1,444 @@
+"""Work that comes back to the workplace, and work that stays undone, always wakes the conductor.
+
+A pull request comes back when a check of its own fails, or when a reviewer asks for changes. Each
+such event wakes once. After that, and after an item's last normal wake, a slow reminder follows.
+"""
+
+import re
+from test.api.test_backlog import (  # noqa: F401
+    ARTIFACT,
+    client,
+    isolated,
+    refresh,
+    register,
+    show,
+    submit,
+)
+from test.api.test_backlog_attempts import clock, rows  # noqa: F401
+from test.api.test_backlog_claim import claimed, keys
+from test.api.test_backlog_conductor import cao  # noqa: F401
+from test.api.test_backlog_github import (
+    approved_check,
+)
+from test.api.test_backlog_github import body as observation
+from test.api.test_backlog_github import file, outcome, post, pr, pr_check, status
+from test.api.test_backlog_late import bound_world, deliver
+from test.api.test_backlog_messages import box, inbox, outcomes, settle, typed  # noqa: F401
+from test.api.test_backlog_wakes import (
+    configure,
+    decisions,
+    last_woken,
+    ledger,
+    preview,
+    ready,
+    skip_next_pass,
+    small,
+    start,
+    tick,
+    wake_events,
+    woken,
+)
+from test.fixtures.backlog_refresh import only_the_tests_own_passes  # noqa: F401
+
+import pytest
+
+from cli_agent_orchestrator.hooks import stop_hook
+from cli_agent_orchestrator.services.backlog import wakes as wake_rules
+
+DRY = {"mode": "dry_run"}
+ON = {"mode": "on"}
+SENDING = {"mode": "on", "message": True}
+NEXT = "fedcba9876543210fedcba9876543210fedcba98"
+HOUR = 3_600
+DAY = 24 * HOUR
+
+
+def read(api, clock, seconds, *prs):
+    """Time passes, a reader files the pull requests as they are now, and a refresh follows."""
+    clock[0] += seconds * 1_000
+    file(api, clock[0], facts={"prs": list(prs)})
+    return refresh(api)
+
+
+def asked(clock, **fields):
+    """A pull request whose newest commit has a standing request for changes, made just now."""
+    return pr(changes_requested_at=clock[0], review_at=clock[0], **fields)
+
+
+@pytest.fixture
+def dry(cao, tmp_path, clock):
+    """``(database, settings)``: wakes simulated, so each wake is one row in the ledger."""
+    database, settings, _ = cao
+    configure(settings, DRY)
+    return database, settings
+
+
+def world(api, tmp_path, clock, check=None, *, key="one", **fields):
+    """A workplace whose one item waits for pull request 5, which waits for somebody else."""
+    start(api, tmp_path, clock)
+    approved_check(api, key, check or pr_check(), **fields)
+    read(api, clock, 0, pr(ci="pending"))
+
+
+# ------------------------------------------------------------------ a pull request that comes back
+
+
+def test_a_failed_check_on_the_pull_request_wakes_once(dry, tmp_path, clock):
+    database, _ = dry
+    with client() as api:
+        world(api, tmp_path, clock)
+        assert ledger(database) == []
+        read(api, clock, 300, pr(ci="red"))
+        assert last_woken(database) == ["one"]
+        # The item still waits for its pull request: only the wake is new.
+        assert outcome(api)[:2] == ("waiting", "github_pending")
+        for _ in range(8):
+            read(api, clock, 1_800, pr(ci="red"))
+        assert len(ledger(database)) == 1
+        assert decisions(api) == {"one": "episode_cap"}
+
+
+def test_a_request_for_changes_wakes_once(dry, tmp_path, clock):
+    database, _ = dry
+    with client() as api:
+        world(api, tmp_path, clock)
+        returned = asked(clock, ci="green")
+        read(api, clock, 300, returned)
+        assert last_woken(database) == ["one"]
+        assert outcome(api)[:2] == ("waiting", "github_pending")
+        for _ in range(8):
+            read(api, clock, 1_800, returned)
+        assert len(ledger(database)) == 1
+
+
+@pytest.mark.parametrize("ci", ["green", "pending", "red_shared", "incomplete", None])
+def test_a_pull_request_that_waits_for_somebody_else_wakes_nobody(dry, tmp_path, clock, ci):
+    """A review and a comment alone don't say that the next step is ours."""
+    database, _ = dry
+    with client() as api:
+        world(api, tmp_path, clock)
+        known = {"ci": ci} if ci is not None else {}
+        for _ in range(3):
+            read(api, clock, 1_800, pr(review_at=clock[0], comment_at=clock[0], **known))
+        assert ledger(database) == []
+        assert decisions(api) == {}
+
+
+def test_the_same_failure_after_a_rerun_is_the_same_event(dry, tmp_path, clock):
+    database, _ = dry
+    with client() as api:
+        world(api, tmp_path, clock)
+        read(api, clock, 300, pr(ci="red"))
+        read(api, clock, 1_800, pr(ci="pending"))
+        assert decisions(api) == {}
+        read(api, clock, 1_800, pr(ci="red"))
+        assert len(ledger(database)) == 1
+        # A new commit that fails is a new event.
+        read(api, clock, 1_800, pr(ci="pending", head=NEXT))
+        read(api, clock, 300, pr(ci="red", head=NEXT))
+        assert len(ledger(database)) == 2
+
+
+def test_each_new_request_wakes_and_an_answered_one_does_not(dry, tmp_path, clock):
+    database, _ = dry
+    with client() as api:
+        world(api, tmp_path, clock)
+        first = asked(clock, ci="green")
+        read(api, clock, 300, first)
+        # Pushed: the reviewer has to look again, so the reader leaves the request out.
+        answered = pr(ci="pending", head=NEXT, review_at=first["review_at"])
+        read(api, clock, 1_800, answered)
+        assert decisions(api) == {} and len(ledger(database)) == 1
+        read(api, clock, 1_800, asked(clock, ci="green", head=NEXT))
+        assert len(ledger(database)) == 2
+
+
+def test_a_request_and_a_failure_are_two_events_in_two_wakes(dry, tmp_path, clock):
+    database, _ = dry
+    with client() as api:
+        world(api, tmp_path, clock)
+        both = asked(clock, ci="red")
+        read(api, clock, 300, both)
+        assert len(preview(api)["items"]) == 2
+        read(api, clock, 300, both)
+        read(api, clock, 300, both)
+        assert [woken(database, row[0]) for row in ledger(database)] == [["one"], ["one"]]
+
+
+def test_readings_that_stop_neither_wake_nor_forget_the_event(dry, tmp_path, clock):
+    database, _ = dry
+    with client() as api:
+        world(api, tmp_path, clock)
+        read(api, clock, 300, pr(ci="red"))
+        tick(api, clock, 2 * HOUR)
+        assert outcome(api)[:2] == ("unknown", "source_unavailable")
+        assert decisions(api) == {}
+        read(api, clock, 300, pr(ci="red"))
+        assert len(ledger(database)) == 1
+
+
+@pytest.mark.parametrize("state", ["closed", "merged"])
+def test_a_pull_request_that_is_no_longer_open_asks_for_nothing(dry, tmp_path, clock, state):
+    database, _ = dry
+    with client() as api:
+        world(api, tmp_path, clock, pr_check(kind="ci_green@1"))
+        read(api, clock, 300, asked(clock, ci="red", state=state))
+        assert ledger(database) == []
+
+
+def test_a_delivered_item_comes_back_with_its_pull_request(dry, tmp_path, clock):
+    """The usual order: a worker reports, its pull request waits, then a review asks for more."""
+    database, _ = dry
+    with client() as api:
+        bound_world(api, tmp_path, clock)
+        approved_check(api, "one", {"all": [ARTIFACT, pr_check()]})
+        read(api, clock, 0, pr(ci="pending"))
+        deliver(api, database, tmp_path, "one")
+        before = len(ledger(database))
+        read(api, clock, 1_800, pr(ci="green"))
+        assert len(ledger(database)) == before
+        read(api, clock, 300, asked(clock, ci="green"))
+        assert len(ledger(database)) == before + 1
+        assert outcome(api)[:2] == ("waiting", "attempt_delivered")
+
+
+def test_a_fix_ci_item_still_wakes_as_ready_work_and_only_as_that(dry, tmp_path, clock):
+    database, _ = dry
+    ci = pr_check(kind="ci_green@1")
+    with client() as api:
+        world(api, tmp_path, clock, {"any": [ci, {"all": [ARTIFACT, ci]}]})
+        read(api, clock, 300, pr(ci="red"))
+        assert outcome(api)[:2] == ("ready", "eligible")
+        assert [entry["decision"] for entry in preview(api)["items"]] == ["spacing"]
+
+
+@pytest.mark.parametrize(
+    ("who", "ref", "wakes"),
+    [
+        ("reviewer", "pr:owner/repo:5:review", 1),
+        ("reviewer", "pr:owner/repo:5:merged", 1),
+        ("reviewer", "pr:owner/repo:6:review", 0),
+        ("reviewer", "none", 0),
+        ("user", "pr:owner/repo:5:merged", 0),
+        ("user", "none", 0),
+    ],
+)
+def test_a_hold_keeps_it_quiet_unless_it_waits_for_that_pull_request(
+    dry, tmp_path, clock, who, ref, wakes
+):
+    database, _ = dry
+    with client() as api:
+        world(api, tmp_path, clock)
+        submit(api, "hold", key="one", who=who, on=ref, ask="Waiting")
+        read(api, clock, 300, pr(ci="red"), pr(6, ci="green"))
+        assert outcome(api)[:2] == ("waiting", "active_hold")
+        assert len(ledger(database)) == wakes
+
+
+def test_a_heavy_item_comes_back_while_every_heavy_slot_is_taken(cao, tmp_path, clock):
+    """Nothing starts, so the slots don't matter."""
+    database, settings, _ = cao
+    configure(settings, DRY, max_heavy=0)
+    with client() as api:
+        world(api, tmp_path, clock, weight="heavy")
+        read(api, clock, 300, pr(ci="red"))
+        assert last_woken(database) == ["one"]
+
+
+def test_blocked_and_unapproved_items_stay_quiet(dry, tmp_path, clock):
+    database, _ = dry
+    with client() as api:
+        start(api, tmp_path, clock)
+        approved_check(api, "parked", pr_check())
+        submit(api, "park", key="parked", reason="later")
+        approved_check(api, "behind", pr_check())
+        approved_check(api, "first", pr_check(6))
+        submit(api, "depend", key="behind", dependency_key="first")
+        submit(api, "add", key="new", title="New", check=pr_check())
+        read(api, clock, 0, pr(ci="red"), pr(6, ci="pending"))
+        assert ledger(database) == []
+
+
+# ------------------------------------------------------------------ nothing is forgotten
+
+
+def test_a_returned_pull_request_gets_a_slow_reminder(dry, tmp_path, clock):
+    database, _ = dry
+    with client() as api:
+        world(api, tmp_path, clock)
+        read(api, clock, 300, pr(ci="red"))
+        read(api, clock, DAY - 1, pr(ci="red"))
+        assert len(ledger(database)) == 1
+        read(api, clock, 1, pr(ci="red"))
+        assert len(ledger(database)) == 2
+        read(api, clock, HOUR, pr(ci="red"))
+        assert len(ledger(database)) == 2
+
+
+def test_after_its_last_wake_an_item_gets_a_slow_reminder(dry, tmp_path, clock, caplog):
+    database, _ = dry
+    with client() as api:
+        small(api, tmp_path, clock, "one")
+        for _ in range(2):
+            tick(api, clock, 1_800)
+        assert len(ledger(database)) == 3
+        tick(api, clock, DAY - 1)
+        assert len(ledger(database)) == 3
+        assert decisions(api) == {"one": "episode_cap"}
+        assert show(api, "one")["late"]["reason"] == "woken_not_started"
+        for reminder in range(10):
+            tick(api, clock, 1 if reminder == 0 else DAY)
+            assert len(ledger(database)) == 4 + reminder
+        assert show(api, "one")["late"]["reason"] == "woken_not_started"
+    # Every event has its count, also past the largest `max_per_episode`.
+    counted = [payload["wake_count"] for _, _, payload in wake_events(database, "wake_item")]
+    assert counted == list(range(1, 14))
+    assert "out of range" not in caplog.text
+
+
+def test_reminders_come_after_fresh_work(cao, tmp_path, clock):
+    database, settings, _ = cao
+    configure(settings, DRY | {"max_items": 2, "max_per_episode": 1})
+    with client() as api:
+        small(api, tmp_path, clock, "old-1", "old-2", priority=5)
+        clock[0] += (DAY - 1) * 1_000
+        ready(api, "new")
+        tick(api, clock, 1)
+        assert last_woken(database) == ["new", "old-1"]
+
+
+# ------------------------------------------------------------------ what the conductor reads
+
+
+def test_the_hook_says_what_came_back(cao, tmp_path, clock):
+    _, settings, _ = cao
+    configure(settings, ON, mcp=True)
+    with client() as api:
+        world(api, tmp_path, clock)
+        ready(api, "fresh", priority=-1)
+        read(api, clock, 300, asked(clock, ci="green"))
+        body = claimed(api, key="stop-1")
+        assert keys(body) == ["one", "fresh"]
+        assert body["items"][0]["returned"] == "owner/repo#5, changes requested"
+        assert "returned" not in body["items"][1]
+        lines = body["text"].split("\n")
+        assert re.fullmatch(
+            r'ready: fresh \(light\) "Item fresh"; '
+            r'came back: one \(owner/repo#5, changes requested\) "[^"]+" '
+            r"\[backlog demo wake [0-9a-f]{12}, as of \d\d:\d\dZ\]",
+            lines[0],
+        )
+        assert "--state ready" in lines[1]
+        assert "backlog_start" in lines[2]
+        assert claimed(api, key="stop-1") == body
+        read(api, clock, 1_800, asked(clock, ci="green", head=NEXT))
+        shown = show(api, "one")
+        assert shown["episode_id"] is None
+        assert (shown["wake"]["wake_count"], shown["wake"]["last_path"]) == (0, None)
+        again = claimed(api)
+        assert keys(again) == ["one", "fresh"]
+        shown = show(api, "one")["wake"]
+        assert (shown["wake_count"], shown["last_path"]) == (1, "stop_hook")
+
+
+def test_a_note_with_only_returned_work_does_not_ask_for_a_start(cao, tmp_path, clock):
+    _, settings, _ = cao
+    configure(settings, ON, mcp=True)
+    with client() as api:
+        world(api, tmp_path, clock)
+        read(api, clock, 300, pr(ci="red"))
+        text = claimed(api)["text"]
+    assert text.startswith("came back: one (owner/repo#5, a check failed) ")
+    assert "--state ready" not in text
+    assert stop_hook.ask(text) == stop_hook.ASK_RETURNED
+    assert stop_hook.ask('ready: one (light) "x"') == stop_hook.ASK
+
+
+def test_a_message_goes_back_when_the_pull_request_is_answered(cao, box, tmp_path, clock):
+    database, settings, _ = cao
+    configure(settings, SENDING, mcp=True)
+    with client() as api:
+        world(api, tmp_path, clock)
+        read(api, clock, 300, pr(ci="red"))
+        assert outcomes(database) == ["queued"]
+        assert inbox(database)[0][4].startswith("came back: one (owner/repo#5, a check failed)")
+        read(api, clock, 60, pr(ci="pending", head=NEXT))
+        assert outcomes(database) == ["withdrawn"]
+        # Nobody saw that one, so the next failure is told at once, and only once when it's typed.
+        read(api, clock, 60, pr(ci="red", head=NEXT))
+        typed(database)
+        settle(api, clock)
+        assert outcomes(database) == ["withdrawn", "pasted"]
+        read(api, clock, 1_800, pr(ci="red", head=NEXT))
+        assert len(outcomes(database)) == 2
+
+
+def test_the_hook_takes_over_a_waiting_message(cao, box, tmp_path, clock):
+    database, settings, _ = cao
+    configure(settings, SENDING, mcp=True)
+    with client() as api:
+        world(api, tmp_path, clock)
+        read(api, clock, 300, pr(ci="red"))
+        assert keys(claimed(api)) == ["one"]
+        assert outcomes(database) == ["withdrawn"] + outcomes(database)[1:]
+        read(api, clock, 1_800, pr(ci="red"))
+        assert keys(claimed(api)) == []
+
+
+def test_a_claim_before_the_pass_remembers_an_event_it_told(cao, tmp_path, clock):
+    """The event closed and came back, and no pass has opened it again yet."""
+    database, settings, engines = cao
+    configure(settings, ON, mcp=True)
+    with client() as api:
+        world(api, tmp_path, clock)
+        read(api, clock, 300, pr(ci="red"))
+        assert keys(claimed(api)) == ["one"]
+        read(api, clock, 1_800, pr(ci="pending"))
+        skip_next_pass(engines, database)
+        read(api, clock, 300, pr(ci="red"))
+        assert keys(claimed(api)) == []
+
+
+# ------------------------------------------------------------------ the new fact
+
+
+def test_an_old_reader_leaves_the_request_unknown_and_wakes_nobody(dry, tmp_path, clock):
+    database, _ = dry
+    with client() as api:
+        world(api, tmp_path, clock)
+        read(api, clock, 300, pr(ci="green", review_at=clock[0]))
+        assert ledger(database) == []
+
+
+@pytest.mark.parametrize(
+    ("value", "accepted"), [(None, True), (1, True), (-1, False), ("x", False)]
+)
+def test_the_request_time_is_an_epoch_or_null(isolated, tmp_path, clock, value, accepted):
+    _, settings = isolated
+    configure(settings)
+    with client() as api:
+        register(api, tmp_path)
+        response = post(
+            api, observation(clock[0], facts={"prs": [pr(ci="green", changes_requested_at=value)]})
+        )
+        assert (response.status_code == 202) is accepted
+        if accepted:
+            refresh(api)
+            assert status(api, response.json())["status"] == "applied"
+
+
+def test_with_wakes_off_a_returned_pull_request_changes_nothing(isolated, tmp_path, clock):
+    database, settings = isolated
+    configure(settings)
+    with client() as api:
+        register(api, tmp_path)
+        approved_check(api, "one", pr_check())
+        read(api, clock, 0, pr(ci="pending"))
+        before = show(api, "one")
+        read(api, clock, 300, asked(clock, ci="red"))
+        assert show(api, "one") == before | {"computed_at": clock[0]}
+    assert rows(database, "SELECT name FROM sqlite_master WHERE name GLOB 'backlog_wake*'") == []
+
+
+def test_the_reminder_is_slower_than_every_spacing_a_user_can_choose():
+    assert wake_rules.REMIND_MS >= 86_400_000

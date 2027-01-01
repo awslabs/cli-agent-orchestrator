@@ -255,6 +255,7 @@ The server rejects unknown fields and requires strict JSON types.
 | `facts.issues` | Up to 40 issues. Each has a unique `issue` number from 1 through 9,999,999 and a `state` of `open` or `closed` |
 | `ci` | Optional PR field for the stated head. Omitting it leaves the CI facts unavailable, so an item that still needs them reads `unknown / source_unavailable` |
 | `review_at`, `comment_at` | Optional PR fields for the last outside review or comment, in epoch milliseconds or null. Issues only have `comment_at`. Exclude bots and the workplace's own account |
+| `changes_requested_at` | Optional PR field: when the newest request for changes that still stands on the stated head was made, in epoch milliseconds or null. Leave it out once a newer commit or the reviewer answered it, and when you can't tell. A wake needs it to know that [a review came back](#work-that-comes-back) |
 
 Omit either list if you read none of its entries. A full record replaces both
 lists. When the contents are unchanged, send `unchanged_since` with the
@@ -294,7 +295,8 @@ before approving the item, then use `cao backlog accept` to finish by hand.
 
 On a binary that predates GitHub checks, open items using either check read
 `unknown / invalid_check`, and pending fact requests are rejected as
-`invalid_intent`. A binary that predates GitHub waits rejects queued GitHub
+`invalid_intent`. A binary that doesn't know `changes_requested_at` rejects a
+record that has it, so update CAO before the feeder. A binary that predates GitHub waits rejects queued GitHub
 holds as `invalid_intent`. It keeps already applied holds until their return
 time or a release. Holds on `user` still require a release.
 
@@ -920,8 +922,8 @@ See the [route table](api.md#manual-backlog-opt-in) and
 
 ## Wakes
 
-A wake is a short note to the bound conductor that ready work is waiting. There
-are two modes, and wakes are off by default:
+A wake is a short note to the bound conductor that ready work is waiting, or that a
+pull request [came back](#work-that-comes-back). There are two modes, and wakes are off by default:
 
 - **`dry_run`**: CAO decides, on every refresh, which ready items it would wake
   the conductor about and records that decision. It hands over nothing.
@@ -975,7 +977,8 @@ spelling of each key. The keys don't appear in `cao config list`.
 
 ### The wake rule
 
-Each item with an open or suspended ready episode, or an active hold, gets one decision, the first gate it fails, in this order:
+Each item with an open or suspended ready episode, an active hold, or a pull request that
+[came back](#work-that-comes-back) gets one decision, the first gate it fails, in this order:
 
 1. `not_ready`: the item isn't `ready`.
 2. `attempt_live`: it has a live attempt.
@@ -984,22 +987,59 @@ Each item with an open or suspended ready episode, or an active hold, gets one d
 5. `projection_stale`: the projection is 10 minutes old or more.
 6. `heavy_capacity`: a heavy item, and the workplace has no heavy slot left
    after the live heavy attempts and the heavy items already picked.
-7. `episode_cap`: it has had `max_per_episode` wakes in this ready episode.
+7. `episode_cap`: it has had `max_per_episode` wakes in this ready episode, the last one
+   less than 24 hours ago.
 8. `spacing`: its last wake was less than `spacing_seconds` ago.
 
 An item that passes every gate reads `would_wake`. CAO picks up to `max_items`
-of them, highest priority first, then longest ready, then by key. Two
+of them, highest priority first, then longest ready, then by key. An item that has had
+`max_per_episode` wakes gets a reminder once every 24 hours for as long as it stays ready.
+Reminders only fill the places that other items leave free. Two
 workplace gates can hold back the whole wake: `conductor_unbound` (only for
 `on`) and `conductor_spacing`, when the last wake for the workplace was less
 than `min_interval_seconds` ago. [Messages](#waking-an-idle-conductor) have three
 more of their own. In `on` that interval counts per workplace and conductor
 launch, so a newly bound conductor doesn't wait for the last one's, and a conductor
 of two workplaces can get a wake from each. A last wake time later than now, which happens
-when the clock steps back, counts as elapsed for spacing and for the interval;
-the episode cap still limits the repeats.
+when the clock steps back, counts as elapsed for spacing, the interval and the 24 hours.
+The wake it allows stores the new time, so there is one early wake at most per item.
 
 Each item's wakes are counted per ready episode. An item that leaves `ready`
 and comes back starts a new episode with a count of zero.
+
+### Work that comes back
+
+An approved item that waits for its pull request isn't `ready`, and most of the time the next
+step is someone else's. CAO wakes the conductor when the next step is yours:
+
+| The last reading of an open pull request in the item's check says | The note says |
+|---|---|
+| `ci` is `red`: a check fails on this pull request and not everywhere | `a check failed` |
+| `changes_requested_at` has a time: a request for changes stands on the newest commit | `changes requested` |
+
+The item keeps its state and rule, such as `waiting / github_pending`. An item whose worker has
+delivered counts too. An item that waits for a dependency, is parked, has a worker on it or
+has no approval stays quiet. So does an item with a hold, unless each of its holds waits for that
+same pull request (`pr:owner/name:N:...`) and for somebody other than `user`.
+
+Each event wakes once. A failed check is the same event while the head commit is the same, also
+after a rerun. A request for changes is the same event while its time is the same. A new
+commit that fails and a new request are new events. While the event stands, a reminder follows
+every 24 hours. Gates 1, 3 and 6 don't apply, because nothing is started. The other gates and
+limits do. An item that came back for two reasons gets a wake for each.
+
+CAO knows only what your feeder files:
+
+- A feeder that doesn't send `changes_requested_at` leaves requests for changes unknown, and
+  no review wakes the conductor. `review_at` says that somebody reviewed, not what they asked for.
+- `red_shared`, `pending` and `incomplete` don't wake, nor does a comment.
+- A pull request that closed, or merged without passing the check, doesn't wake either. It's listed
+  in `stuck` at `GET /backlog/workplaces/{workplace}/github`.
+- When the readings stop, the item reads `unknown / source_unavailable` and nothing wakes for it.
+  The same event isn't told again when they come back.
+
+An item with a worker artifact in its check that becomes `ready` when CI fails is woken as ready
+work, as before.
 
 ### Handing work to the conductor
 
@@ -1051,6 +1091,15 @@ This list may be out of date by the time you read it; check backlog_list or `cao
 Start one with backlog_start or say why not.
 ```
 
+Work that came back is in the same note, after the ready items. `backlog_start` can't start it.
+A note with nothing else reads like this one:
+
+```text
+came back: b-120 (owner/name#12, changes requested) "Add the export" [backlog cao wake 9c1d0b7e3f2a, as of 14:05Z]
+What came back needs work on its pull request: backlog_start can't start it.
+Handle one now or say why not.
+```
+
 The note lists the items the [wake rule](#the-wake-rule) picks. A title is cut
 to 60 characters and quoted, and each control or invisible character in it is a
 space. The first line has at most 600 characters. An item that doesn't fit isn't
@@ -1062,8 +1111,8 @@ The hook never keeps a conductor from stopping for long:
 - It hands over work once per stop. When Claude Code says that the turn is
   already a continued one, the hook does nothing.
 - One conductor launch gets at most one note per `min_interval_seconds`. An item
-  comes back only after `spacing_seconds`, and at most `max_per_episode` times
-  in a ready episode. The limits are stored, so they hold over a restart.
+  comes back only after `spacing_seconds`, and after `max_per_episode` times
+  in a ready episode only once every 24 hours. The limits are stored, so they hold over a restart.
 - It gives up after 3 seconds, and every path of the program exits 0. When the
   server is down, slow or has nothing, the conductor stops as usual.
 
@@ -1072,7 +1121,8 @@ know when the hook gives up. If a slow server finishes a claim after the hook's
 3 seconds, the conductor never sees the note, but the work counts as handed over.
 The ledger has its `stop_hook  claimed` row and `last_result` is `items`. The
 next note waits `min_interval_seconds`, and the item waits `spacing_seconds` and
-has used one of its `max_per_episode` wakes. The item stays `ready`, so
+has used one of its `max_per_episode` wakes. Work that came back has only one, so it waits 24
+hours for its reminder. The item stays `ready`, so
 `cao backlog list --state ready --workplace SLUG` still shows it.
 
 **The hook doesn't tell an idle conductor about new work.** It asks only when a
@@ -1119,7 +1169,7 @@ Add the key to the `wake` block and restart the server:
  "tasks": {"enabled": true}}
 ```
 
-The conductor then sees the first two lines of the hook's note:
+The conductor then sees the hook's note without its last line:
 
 ```text
 ready: b-117 (light) "Fix the doctor sweep" [backlog cao wake 3f2a9c1d0b7e, as of 14:05Z]
@@ -1143,7 +1193,7 @@ inbox puts a message back that CAO already took for typed, or when storing one t
 more than 30 seconds while another workplace sends. CAO takes a waiting message back, and a newer
 one may replace it, when:
 
-- none of its items can be started any more;
+- none of its items can be started any more, or still needs work on its pull request;
 - the hook hands over work. It takes the message back first, so no item comes both
   ways;
 - the conductor is unbound, has ended or is another launch;
@@ -1186,9 +1236,10 @@ message counts as a wake only for the launch it was sent to, so the new conducto
 offered the same items. If you later bind the old launch again, its failed messages
 don't count for it either.
 
-An item that reached `max_per_episode` isn't sent again to the same launch, not even
-as the hourly try, because a failed message may have been typed. It stays `ready` and
-shows as [`late`](#late-items). If no ready item is below the limit, no try goes out.
+An item that reached `max_per_episode`, or that came back and was sent once, is sent again to the
+same launch only as the reminder every 24 hours, because a failed message may have been typed. A
+ready one shows as [`late`](#late-items). If no item is below its limit or due for a reminder, no
+try goes out.
 Then start the conductor again and bind the new launch, or start the items yourself.
 With `max_per_episode` below 3, or after earlier wakes, an item can reach the limit
 before the third failure, and then there is no `wake_failing` row.
@@ -1262,6 +1313,8 @@ mode, the conductor gate, the workplace gate (null when open),
 wake ID of a message with no outcome yet in `outstanding`, when the state last
 changed, the last skip reason and
 [`hook`](#handing-work-to-the-conductor).
+In the preview and in a claim's answer, an item that came back has `returned` with the pull
+request and the reason.
 `cao backlog show` adds the item's `wake`: its episode, wake count, last wake
 time and path, and `"simulated": true` in a dry run.
 

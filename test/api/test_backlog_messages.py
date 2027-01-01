@@ -1691,7 +1691,7 @@ def test_items_no_message_reached_the_old_conductor_with_go_to_the_next_one(
 
 def test_the_longest_slug_and_the_command_fit_the_message(world, tmp_path, clock, monkeypatch):
     slug = "s" * 64
-    item = SimpleNamespace(key="k" * 128, weight="heavy", title="t" * 90)
+    item = SimpleNamespace(key="k" * 128, weight="heavy", title="t" * 90, returned=None)
     shown = wake_rules._fitting(slug, [item] * 10)
     line = wake_rules._line(
         slug, "f" * 32, [wake_rules._entry(i.key, i.weight, i.title) for i in shown], 0
@@ -1779,12 +1779,12 @@ def test_the_hourly_try_stays_while_the_conductor_is_busy(world, tmp_path, clock
 
 
 def test_no_try_goes_out_when_no_item_has_room_and_you_are_told(world, tmp_path, clock):
-    """A failed message may have been typed, so nothing goes past the limit on one launch."""
+    """A failed message may have been typed, so only the daily reminder goes past the limit."""
     database, _, _ = world
     with client() as api:
         small(api, tmp_path, clock, "a-1")
         fail_until_paused(api, database, clock)
-        for _ in range(24):
+        for _ in range(23):
             tick(api, clock, 3_600)
         assert len(inbox(database)) == 3 and claimed(api)["items"] == []
         assert decisions(api) == {"a-1": "episode_cap"}
@@ -1799,7 +1799,7 @@ def test_no_try_goes_out_when_no_item_has_room_and_you_are_told(world, tmp_path,
 def test_after_a_night_of_failed_tries_new_work_is_sent_claimed_and_shown(
     world, tmp_path, clock, monkeypatch, outcome, more
 ):
-    """An event can't say more than ten wakes, and no number of failures may stop the passes.
+    """No number of failures may stop the passes.
 
     ``lost`` is a crash between recording and storing, each time.
     """
@@ -1873,12 +1873,12 @@ def test_only_a_number_out_of_range_is_left_out_of_an_event(world, tmp_path, clo
         small(api, tmp_path, clock)
     with connect(database, "write") as connection:
         fields = {"wake_id": "0" * 32, "path": "message", "mirror": False}
-        history.record(connection, "demo", 1, "wake_item", wake_count=11, **fields)
+        history.record(connection, "demo", 1, "wake_item", wake_count=-1, **fields)
         with pytest.raises(ValueError):
             history.record(connection, "demo", 1, "wake_item", wake_count="canary", **fields)
         with pytest.raises(ValueError):
             fields["path"] = "canary"
-            history.record(connection, "demo", 1, "wake_item", wake_count=11, **fields)
+            history.record(connection, "demo", 1, "wake_item", wake_count=-1, **fields)
     assert "wake_item" in caplog.text and "wake_count" in caplog.text
     assert "canary" not in caplog.text
 
