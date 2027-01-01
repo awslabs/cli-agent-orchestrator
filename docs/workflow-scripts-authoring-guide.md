@@ -398,9 +398,9 @@ except ShimError as exc:
 ```python
 from cao_workflow import gate, step
 
-plan = step("kiro_cli", "developer", "write plan.md", step_id="plan", recovery="idempotent")
+plan = step("claude_code", "developer", "write plan.md", step_id="plan", recovery="idempotent")
 gate("plan-approved", summary="plan is ready", artifacts=["plan.md"])
-step("kiro_cli", "developer", "apply plan.md", step_id="apply", recovery="manual")
+step("claude_code", "developer", "apply plan.md", step_id="apply", recovery="manual")
 ```
 
 At a gate that nobody has approved, the script exits and the run's state becomes
@@ -408,29 +408,38 @@ At a gate that nobody has approved, the script exits and the run's state becomes
 exits 0. No process waits, so the run survives a restart of `cao-server`, and the retention
 sweep leaves it alone.
 
-There is no command or route for the approval yet. It is a Python call on the machine
-of the server, with the same `CAO_HOME_DIR` and with the Python that CAO is installed in.
-After `uv tool install`, this starts it:
+There is no command or route for the approval yet. It is a Python call on the machine of the
+server:
 
-```bash
-"$(uv tool dir)/cli-agent-orchestrator/bin/python"
-```
+1. If the server runs with `CAO_HOME_DIR` set, set it to the same value in your shell.
+2. Start the Python that CAO is installed in. After `uv tool install`, this starts it:
 
-If CAO is installed in a virtual environment, start the `python` of that environment. Then:
+   ```bash
+   "$(uv tool dir)/cli-agent-orchestrator/bin/python"
+   ```
 
-```python
-from cli_agent_orchestrator.services import gate_store
+   If CAO is installed in a virtual environment, start the `python` of that environment.
+3. Look at the last gate that the run stopped at:
 
-gate_store.get_gates("my-run")[-1]  # name, summary and artifacts of the last gate it stopped at
-gate_store.approve("my-run", "plan-approved")  # True if the gate is approved now
-```
+   ```python
+   from cli_agent_orchestrator.services import gate_store
 
-`approve()` returns `False` if the run does not wait at that gate. For a gate that was approved
-earlier it returns `True`, even if the run was cancelled since.
+   gate_store.get_gates("my-run")[-1]  # its name, summary and artifacts
+   ```
 
-Then run `cao workflow resume my-run`. The script starts from the top, finished steps are
-replayed, and the approved `gate()` returns. A resume without the approval stops at the same
-gate again. `cao workflow cancel my-run` ends the wait instead.
+4. Approve it by its name:
+
+   ```python
+   gate_store.approve("my-run", "plan-approved")  # True if the gate is approved now
+   ```
+
+   `approve()` returns `False` if the run does not wait at that gate. For a gate that was approved
+   earlier it returns `True`, even if the run was cancelled since.
+5. Leave Python and run `cao workflow resume my-run`. The script starts from the top, finished
+   steps are replayed, and the approved `gate()` returns.
+
+A resume without the approval stops at the same gate again. `cao workflow cancel my-run` ends the
+wait instead.
 
 - **Other code before the gate runs again.** Only `step()` and `run_step()` calls are replayed.
 - **Give each gate its own name**, with the characters that a `step_id` allows. The approval is
