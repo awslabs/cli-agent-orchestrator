@@ -26,6 +26,7 @@ class HangingCore(FakeHc):
         self.waiting: Dict[str, int] = defaultdict(int)  # history reads the core still holds
         self.most_waiting = 0
         self.typed: List[str] = []
+        self.slow: Dict[str, float] = {}  # seconds a read of more than one line takes, no hang
         self.timeout_scale = 0.01  # 10 s of the real clock are 0.1 s here
         self._guard = threading.Lock()
 
@@ -61,6 +62,12 @@ class HangingCore(FakeHc):
             1 for p in self.calls_to("terminal.read") if p["terminal"] == address and p["lines"]
         )
 
+    def full_reads(self, address: str) -> int:
+        """Without the one-line tries that find out if the hang is over."""
+        return sum(
+            1 for p in self.calls_to("terminal.read") if p["terminal"] == address and p["lines"] > 1
+        )
+
     def connect(self) -> "Connection":
         return Connection(self)
 
@@ -87,6 +94,9 @@ class HangingCore(FakeHc):
                 raise TerminalReplyTimeoutError(
                     f"herdr-core lost {method}: herdr-core sent nothing for {timeout}s"
                 )
+        if history and params["lines"] > 1 and self.slow.get(address, 0) > timeout:
+            self.calls.append((method, dict(params)))
+            raise TerminalReplyTimeoutError(f"herdr-core sent nothing for {timeout}s")
         result = super().call(method, params, timeout)
         if method == "terminal.read" and params["lines"] == 0:
             return {"text": self.SCREEN, "complete": False, "how": "screen"}

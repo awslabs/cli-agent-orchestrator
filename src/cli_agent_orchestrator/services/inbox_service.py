@@ -572,7 +572,7 @@ class InboxService:
             return DELIVERY_DEFERRED
 
         # Before the first step with an effect: a held message is left as it is.
-        if terminal_service.history_unavailable(terminal_id) is True:
+        if terminal_service.history_unavailable(terminal_id, wanted=True) is True:
             return DELIVERY_DEFERRED
         waits = self._person_is_typing(terminal_id, messages[0].id)
         if waits:
@@ -589,6 +589,8 @@ class InboxService:
                         terminal_id, registry, delivery_lock_held=True
                     )
                 )
+            except HistoryUnavailableError:
+                return DELIVERY_DEFERRED  # typed now, this message would cover that answer
             except Exception as exc:  # noqa: BLE001 - the callers are told after the next turn
                 logger.warning(
                     "Could not forward the last answer of %s: %s", terminal_id, type(exc).__name__

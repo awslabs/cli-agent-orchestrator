@@ -69,6 +69,7 @@ from pydantic import (
 )
 
 from cli_agent_orchestrator.backends import TerminalBackendError, TerminalNotFoundError
+from cli_agent_orchestrator.backends.base import only_looking
 from cli_agent_orchestrator.backends.herdr_app_backend import HerdrAppBackend
 from cli_agent_orchestrator.backends.herdr_backend import HerdrBackend
 from cli_agent_orchestrator.backends.registry import get_backend
@@ -6672,6 +6673,9 @@ async def get_terminal_working_directory(
 
 
 _HISTORY_REFUSAL = f"{HISTORY_UNAVAILABLE}. Nothing was typed: try again in a few minutes."
+_ANSWER_UNREAD = f"{HISTORY_UNAVAILABLE}. Try again in a few minutes."
+# How long ``mode=last`` waits for its turn, as it did when all reads shared a connection.
+_LAST_ANSWER_WAIT_S = 10.0
 
 
 class PromptAnswerRequest(BaseModel):
@@ -6738,6 +6742,8 @@ async def terminal_answer_options(
                 }
 
         return await asyncio.to_thread(read_options)
+    except HistoryUnavailableError:
+        raise HTTPException(status_code=503, detail=_ANSWER_UNREAD)
     except (ValueError, TerminalNotFoundError) as exc:
         raise HTTPException(status_code=404, detail=str(exc))
     except Exception as exc:
@@ -7005,8 +7011,25 @@ async def get_terminal_output(
         # get_output does a blocking tmux capture-pane plus provider regex
         # extraction over the scrollback — run it off the loop so a large
         # transcript can't stall the whole server.
-        output = await asyncio.to_thread(terminal_service.get_output, terminal_id, mode)
+        only_looking.set(True)  # in this request only: no thread waits for a busy terminal
+        give_up = time.monotonic() + _LAST_ANSWER_WAIT_S
+        while True:
+            try:
+                output = await asyncio.to_thread(terminal_service.get_output, terminal_id, mode)
+                break
+            except HistoryUnavailableError:
+                if mode == OutputMode.FULL:
+                    output = await asyncio.to_thread(
+                        terminal_service.screen_only_output, terminal_id
+                    )
+                    break
+                if time.monotonic() >= give_up:
+                    raise
+            await asyncio.sleep(0.5)
         return TerminalOutputResponse(output=output, mode=mode)
+    except HistoryUnavailableError:
+        # A screen is not the agent's answer, so the caller asks again.
+        raise HTTPException(status_code=503, detail=_ANSWER_UNREAD)
     except OutputExtractionError as e:
         # Ordered before the ValueError arm it subclasses, same as run_step: the
         # terminal and the route both resolved -- only the response marker was

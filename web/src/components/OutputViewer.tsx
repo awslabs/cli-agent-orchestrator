@@ -23,7 +23,11 @@ export function OutputViewer({ terminalId, onClose }: OutputViewerProps) {
   const fetchOutput = async (m: 'last' | 'full') => {
     setLoading(true)
     try {
-      const data = await api.getTerminalOutput(terminalId, m)
+      const data = await api.getTerminalOutput(terminalId, m).catch(error => {
+        // No last answer for now: the full output then has the screen, and says so.
+        if ((error as { status?: number }).status === 503 && m === 'last') return api.getTerminalOutput(terminalId, 'full')
+        throw error
+      })
       setOutput(data.output || '')
     } catch {
       setOutput('')

@@ -8247,11 +8247,11 @@ def _refuse_if_pane_back_at_shell(
         )
 
 
-def history_unavailable(terminal_id: str) -> bool:
+def history_unavailable(terminal_id: str, wanted: bool = False) -> bool:
     """Whether CAO can only read this terminal's screen for now, and types nothing into it."""
     # Tolerates test doubles that stand in for a backend, as ``_backend_read_cap`` does.
-    ask = getattr(get_backend(), "history_unavailable", lambda _id: False)
-    return ask(terminal_id) is True
+    ask = getattr(get_backend(), "history_unavailable", lambda *_args: False)
+    return ask(terminal_id, wanted) is True
 
 
 def history_notice(terminal_id: str) -> Dict[str, str]:
@@ -8429,7 +8429,7 @@ def dispatch_input(
         if refusal is not None:
             raise refusal
         # Before the first effect (the one-time memory block). The backend checks again.
-        if history_unavailable(terminal_id):
+        if history_unavailable(terminal_id, wanted=True):
             raise HistoryUnavailableError()
 
         provider = provider_manager.get_provider(terminal_id)
@@ -8887,18 +8887,15 @@ def _backend_read_cap(backend: Any) -> Optional[int]:
     return cap
 
 
-def _screen_only_output(terminal_id: str, metadata: Dict[str, Any], mode: OutputMode) -> str:
-    """The screen under a line that says so. For ``LAST`` that line marks a raw capture."""
-    note = f"{HISTORY_UNAVAILABLE}. This is only its screen"
-    if mode == OutputMode.LAST:
-        provider = provider_manager.get_provider(terminal_id)
-        if not getattr(provider, "allow_raw_transcript_fallback", True):
-            raise OutputExtractionError(f"{HISTORY_UNAVAILABLE}. Try again in a few minutes.")
-        note = f"{_PARTIAL_RESPONSE[1:]} - {note}"
+def screen_only_output(terminal_id: str) -> str:
+    """The screen under a line that says so, for a person who looks while there is no history."""
+    metadata = get_terminal_metadata(terminal_id)
+    if not metadata:
+        raise ValueError(f"Terminal '{terminal_id}' not found")
     screen = get_backend().get_history(
         metadata["tmux_session"], metadata["tmux_window"], visible_only=True
     )
-    return f"[{note}]\n{screen}"
+    return f"[{HISTORY_UNAVAILABLE}. This is only its screen]\n{screen}"
 
 
 def get_output(terminal_id: str, mode: OutputMode = OutputMode.FULL) -> str:
@@ -8933,7 +8930,8 @@ def get_output(terminal_id: str, mode: OutputMode = OutputMode.FULL) -> str:
     likely pushed out), or a [NO RESPONSE] prefix when it is sparser than that
     (the agent likely produced no text response).
 
-    While the history can't be read, the answer is the screen (``_screen_only_output``).
+    While the history can't be read, this raises ``HistoryUnavailableError``: what the screen
+    shows is not the agent's answer. A person who looks gets ``screen_only_output`` instead.
     """
     # Escalation steps used when the provider does not declare extraction_tail_lines.
     _ESCALATION_STEPS = [200, 500, 1000, 5000]
@@ -9136,8 +9134,7 @@ def get_output(terminal_id: str, mode: OutputMode = OutputMode.FULL) -> str:
                 )
 
     except HistoryUnavailableError:
-        assert metadata  # a history read needs the row
-        return _screen_only_output(terminal_id, metadata, mode)
+        raise  # the caller tries again; the backend logged it
     except Exception as e:
         logger.error(f"Failed to get output from terminal {terminal_id}: {e}")
         raise

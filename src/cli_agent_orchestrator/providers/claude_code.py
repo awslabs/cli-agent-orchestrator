@@ -1768,16 +1768,32 @@ class ClaudeCodeProvider(BaseProvider):
                 return await asyncio.to_thread(read, self.session_name, self.window_name, **options)
             except TerminalReplyTimeoutError as exc:
                 # herdr-app waits up to 10 seconds each for the terminal lookup and screen read.
-                if not read_retry_available or outer_deadline - time.monotonic() < 20:
+                hangs = isinstance(exc, HistoryUnavailableError) and not screen_only
+                if not (read_retry_available or hangs) or outer_deadline - time.monotonic() < 20:
                     raise
                 read_retry_available = False
-                if isinstance(exc, HistoryUnavailableError):
+                if hangs:
                     # No history for now. The screen can be read, and has the prompts.
                     screen_only = True
                     options = {**options, "visible_only": True}
                 return await asyncio.to_thread(read, self.session_name, self.window_name, **options)
 
         last_prompt_time = time.monotonic()
+
+        async def press(send: Callable[..., None], key: str) -> bool:
+            """Send ``key``. False if the history hangs: nothing was typed, so look again."""
+            nonlocal last_prompt_time
+            from cli_agent_orchestrator.services.status_monitor import status_monitor
+
+            status_monitor.notify_input_sent(self.terminal_id)
+            try:
+                await asyncio.to_thread(send, self.session_name, self.window_name, key)
+                return True
+            except HistoryUnavailableError:
+                last_prompt_time = time.monotonic()  # the dialog is still open
+                await asyncio.sleep(1.0)
+                return False
+
         any_prompt_handled = False
         # Fresh launch only: the banner was seen, so the idle-gap clock runs even
         # before any prompt is handled (see the docstring).
@@ -1849,25 +1865,16 @@ class ClaudeCodeProvider(BaseProvider):
                             )
             bypass_mismatch_polls = bypass_mismatch_polls + 1 if bypass_mismatched_now else 0
             if bypass_cursor_on is not None:
-                from cli_agent_orchestrator.services.status_monitor import status_monitor
-
                 logger.info("Bypass permissions prompt detected, auto-accepting")
                 # The cursor starts on "No, exit": Down moves it to "Yes, I accept", then
                 # Enter. A cursor already on "Yes, I accept" gets Enter only; a Down there
                 # could wrap the list round to "No, exit" (as the trust branch avoids too).
                 if bypass_cursor_on != BYPASS_DIALOG_OPTION_WORDS[1]:
-                    status_monitor.notify_input_sent(self.terminal_id)
-                    await asyncio.to_thread(
-                        get_backend().send_special_key,
-                        self.session_name,
-                        self.window_name,
-                        "Down",
-                    )
+                    if not await press(get_backend().send_special_key, "Down"):
+                        continue
                     await asyncio.sleep(0.5)
-                status_monitor.notify_input_sent(self.terminal_id)
-                await asyncio.to_thread(
-                    get_backend().send_special_key, self.session_name, self.window_name, "Enter"
-                )
+                if not await press(get_backend().send_special_key, "Enter"):
+                    continue
                 bypass_accepted = True
                 any_prompt_handled = True
                 last_prompt_time = time.monotonic()  # reset idle timer — trust prompt may follow
@@ -1882,8 +1889,6 @@ class ClaudeCodeProvider(BaseProvider):
             #    `continue` safe, since the accepted dialog's text stays in the
             #    capture buffer and would otherwise be re-answered every second.
             if not trust_accepted and re.search(TRUST_PROMPT_PATTERN, clean_output):
-                from cli_agent_orchestrator.services.status_monitor import status_monitor
-
                 logger.info("Workspace trust prompt detected, auto-accepting")
                 # Claude Code used to preselect "Yes", but v2.1.250 changed the
                 # default to "No, exit". Inspect the latest matching option line
@@ -1902,18 +1907,11 @@ class ClaudeCodeProvider(BaseProvider):
                     or "No, exit" not in clean_output
                 )
                 if not yes_selected:
-                    status_monitor.notify_input_sent(self.terminal_id)
-                    await asyncio.to_thread(
-                        get_backend().send_special_key,
-                        self.session_name,
-                        self.window_name,
-                        "Down",
-                    )
+                    if not await press(get_backend().send_special_key, "Down"):
+                        continue
                     await asyncio.sleep(0.5)
-                status_monitor.notify_input_sent(self.terminal_id)
-                await asyncio.to_thread(
-                    get_backend().send_special_key, self.session_name, self.window_name, "Enter"
-                )
+                if not await press(get_backend().send_special_key, "Enter"):
+                    continue
                 trust_accepted = True
                 any_prompt_handled = True
                 last_prompt_time = time.monotonic()  # reset — upgrade nudge may follow
@@ -1938,8 +1936,6 @@ class ClaudeCodeProvider(BaseProvider):
                 None,
             )
             if title is not None:
-                from cli_agent_orchestrator.services.status_monitor import status_monitor
-
                 logger.info("Model upgrade nudge detected (%s), declining", title)
                 # Choose the numbered "No" option directly. The dialog advertises
                 # Esc as cancel, but a live elastic-worker run showed Esc leaving
@@ -1947,10 +1943,8 @@ class ClaudeCodeProvider(BaseProvider):
                 # The prompt is a stable two-choice migration dialog whose own
                 # rendered contract names "1. Yes" and "2. No"; selecting the
                 # explicit negative choice also persists Claude's decision.
-                status_monitor.notify_input_sent(self.terminal_id)
-                await asyncio.to_thread(
-                    get_backend().send_keys, self.session_name, self.window_name, "2"
-                )
+                if not await press(get_backend().send_keys, "2"):
+                    continue
                 upgrade_declined.add(title)
                 any_prompt_handled = True
                 last_prompt_time = time.monotonic()  # reset — another tier may follow

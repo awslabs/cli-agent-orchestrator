@@ -648,9 +648,11 @@ See [Skills](skills.md) for discovery, installation, and catalog behavior.
   on-disk terminal log for complete history.
   On the herdr-app backend, a terminal whose history can't be read for now has
   the field `history_unavailable` (a sentence) in `GET /terminals/{terminal_id}`
-  and `GET /sessions/{session_name}`. Its output is then only its screen, under a
-  first line that says so, and `/input`, `/key` and `/answer` are refused with
-  `409`. See [Herdr app](herdr-app.md).
+  and `GET /sessions/{session_name}`. `mode=full` then returns only its screen, under
+  a first line that says so, also while another read or input is under way.
+  `mode=last` and `/answer-options` answer `503`, because a screen is not the agent's
+  answer: ask again later. `/input`, `/key` and `/answer` are refused with `409`.
+  See [Herdr app](herdr-app.md).
 - `GET /terminals/{terminal_id}/answer-options` lists the quick replies CAO can
   send for the prompt a terminal is waiting on. It takes a read, write or admin
   scope. Unless the terminal's status is `waiting_user_answer` it returns

@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from cli_agent_orchestrator.backends import registry
-from cli_agent_orchestrator.backends.base import TerminalBackendError
+from cli_agent_orchestrator.backends.base import HistoryUnavailableError, TerminalBackendError
 from cli_agent_orchestrator.backends.herdr_app_backend import HerdrAppBackend
 from cli_agent_orchestrator.clients import hc_rpc
 from cli_agent_orchestrator.providers import claude_code
@@ -152,3 +152,54 @@ async def test_claude_retries_bypass_dialog_viewport_read(fake_startup):
         ["down"],
         ["enter"],
     ]
+
+
+def _down(dialog):
+    """The dialog after the Down key: the cursor is on "Yes, I accept"."""
+    moved = dialog.replace("❯ No, exit", "  No, exit").replace("  Yes, I", "❯ Yes, I")
+    assert moved != dialog
+    return moved
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("refused", [1, 4])
+@pytest.mark.parametrize("key", ["Down", "Enter"])
+async def test_a_dialog_key_that_a_hang_refused_is_tried_again(
+    fake_startup, monkeypatch, key, refused
+):
+    """Nothing was typed, so CAO looks at the dialog again and then sends the key it needs."""
+    before = DIALOG if key == "Down" else _down(DIALOG)
+    screens = [DIALOG, DIALOG] + [before, before] * refused + [READY_SCREEN]
+    provider, _requests = fake_startup(screens, command=ASKS_FOR_BYPASS)
+    monkeypatch.setattr(claude_code.asyncio, "sleep", AsyncMock())
+    typed, left = [], [refused]
+
+    def send(_session, _window, name):
+        if name == key and left[0]:
+            left[0] -= 1
+            raise HistoryUnavailableError()
+        typed.append(name)
+
+    monkeypatch.setattr(registry.get_backend(), "send_special_key", send)
+    assert await provider.initialize() is True
+    assert provider._startup_ready_seen
+    assert typed == ["Down", "Enter"]
+
+
+@pytest.mark.asyncio
+async def test_a_refused_key_ends_with_the_time_for_the_start(fake_startup, monkeypatch):
+    provider, _requests = fake_startup([DIALOG] * 50, budget=60, command=ASKS_FOR_BYPASS)
+    clock = [0.0]
+    monkeypatch.setattr(claude_code, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+
+    async def sleep(seconds):
+        clock[0] += 10 * seconds
+
+    monkeypatch.setattr(claude_code.asyncio, "sleep", sleep)
+
+    def refuse(*_args):
+        raise HistoryUnavailableError()
+
+    monkeypatch.setattr(registry.get_backend(), "send_special_key", refuse)
+    await provider._handle_startup_prompts(outer_timeout=60, command=ASKS_FOR_BYPASS)
+    assert clock[0] == 60 and not provider._startup_ready_seen

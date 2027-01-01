@@ -28,6 +28,7 @@ from cli_agent_orchestrator.backends.base import (
     TerminalCleanupResult,
     TerminalNotFoundError,
     TerminalReplyTimeoutError,
+    only_looking,
 )
 from cli_agent_orchestrator.clients.hc_rpc import (
     CALLER_CORE_ENV,
@@ -81,6 +82,11 @@ HISTORY_MARK_MAX_S = 600.0
 # The pause before each try that finds out if history reads work again. Only one is under
 # way at a time: it waits behind the stuck read.
 HISTORY_TRY_EVERY_S = 5.0
+# After a hang, whoever needs the history or types goes before those who only look: otherwise
+# a slow read of theirs could set the mark again and again. Longer than the inbox sweep (30 s).
+HISTORY_FIRST_S = 45.0
+# One history read may take about 25 s without a hang. Those who go first wait that long.
+HISTORY_SLOW_READ_S = 30.0
 # hc key names for characters that are not their own name (hc 0.1.21).
 _CHAR_KEY_NAMES = {" ": "space"}
 
@@ -148,21 +154,30 @@ class _Line:
         self._cond = threading.Condition()
         self._busy = False
         self.stuck = False
+        self.wanted = False  # somebody who doesn't only look was refused
+        self._first_until = 0.0
 
-    def take(self, timeout: float) -> None:
+    def take(self, timeout: float) -> bool:
+        """Wait for the turn, or raise. True in the time after a hang (``HISTORY_FIRST_S``)."""
+        looking = only_looking.get()
         with self._cond:
-            self._cond.wait_for(lambda: self.stuck or not self._busy, timeout)
-            if self.stuck or self._busy:
+            self._cond.wait_for(lambda: self.stuck or not self._busy, 0 if looking else timeout)
+            first = time.monotonic() < self._first_until
+            if self.stuck or self._busy or (looking and first):
+                self.wanted = self.wanted or (self.stuck and not looking)
                 raise HistoryUnavailableError()
             self._busy = True
+            return first
 
     def mark(self) -> None:
         with self._cond:
-            self.stuck = True
+            self.stuck, self.wanted = True, not only_looking.get()
             self._cond.notify_all()
 
-    def free(self) -> None:
+    def free(self, after_hang: bool = False) -> None:
         with self._cond:
+            if after_hang and self.wanted:
+                self._first_until = time.monotonic() + HISTORY_FIRST_S
             self._busy = self.stuck = False
             self._cond.notify_all()
 
@@ -834,7 +849,7 @@ class HerdrAppBackend(TerminalBackend):
         ``input_pane`` is ignored: ``send_keys`` types into the terminal that is read here.
 
         Raises ``HistoryUnavailableError`` when a history read gets no answer, and at once
-        while the terminal is marked. ``visible_only`` still works: the core doesn't scroll.
+        while the terminal is marked; for ``only_looking`` also while another read or input runs. ``visible_only`` still works: the core doesn't scroll.
         """
         if visible_only:
             lines = 0
@@ -849,15 +864,18 @@ class HerdrAppBackend(TerminalBackend):
             result = self._read_history(address, lines)
         return str(result.get("text", ""))
 
-    def history_unavailable(self, terminal_id: str) -> bool:
+    def history_unavailable(self, terminal_id: str, wanted: bool = False) -> bool:
         with self._input_lock:
-            marked = {address for address, line in self._lines.items() if line.stuck}
+            marked = {address: line for address, line in self._lines.items() if line.stuck}
         if not marked:
             return False  # nearly always: no lookup
         try:
-            return self.get_pane_id(terminal_id) in marked
+            line = marked.get(self.get_pane_id(terminal_id))
         except TerminalBackendError:
             return False
+        if line is not None and wanted:
+            line.wanted = True
+        return line is not None
 
     def _line(self, address: str) -> _Line:
         with self._input_lock:
@@ -865,9 +883,11 @@ class HerdrAppBackend(TerminalBackend):
 
     def _read_history(self, address: str, lines: int) -> Dict[str, Any]:
         line = self._line(address)
-        line.take(RPC_TIMEOUT_S)
+        first = line.take(RPC_TIMEOUT_S)
         try:
-            result = self._reader_call(address, lines, RPC_TIMEOUT_S)
+            result = self._reader_call(
+                address, lines, HISTORY_SLOW_READ_S if first else RPC_TIMEOUT_S
+            )
         except TerminalReplyTimeoutError as exc:
             line.mark()
             logger.warning(
@@ -887,7 +907,7 @@ class HerdrAppBackend(TerminalBackend):
 
     def _wait_for_history(self, address: str, line: _Line) -> None:
         end = time.monotonic() + HISTORY_MARK_MAX_S
-        why = "the time limit is over"
+        why, works = "the time limit is over", False
         try:
             while (left := end - time.monotonic() - HISTORY_TRY_EVERY_S) > 0:
                 time.sleep(HISTORY_TRY_EVERY_S)
@@ -895,7 +915,7 @@ class HerdrAppBackend(TerminalBackend):
                     # One line scrolls little. An answer with ``why`` (the agent works) is
                     # no proof: the core gave the screen without waiting for the queue.
                     if not self._reader_call(address, 1, left).get("why"):
-                        why = "a history read works again"
+                        why, works = "a history read works again", True
                         return
                 except HcRpcError as exc:
                     if exc.kind == "not_found":
@@ -904,7 +924,7 @@ class HerdrAppBackend(TerminalBackend):
                 except TerminalBackendError as exc:
                     logger.debug("herdr-app: history of %s still unreadable: %s", address, exc)
         finally:
-            line.free()
+            line.free(after_hang=works)
             logger.info("herdr-app: terminal %s is no longer marked: %s", address, why)
 
     def _reader_call(self, address: str, lines: int, timeout: float) -> Dict[str, Any]:

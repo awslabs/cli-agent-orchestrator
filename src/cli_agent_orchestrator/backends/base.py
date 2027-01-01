@@ -5,6 +5,7 @@ Core services depend only on this ABC, never on a concrete backend directly.
 """
 
 from abc import ABC, abstractmethod
+from contextvars import ContextVar
 from dataclasses import dataclass
 from enum import Enum
 from typing import Callable, Dict, List, Mapping, Optional, Tuple
@@ -30,6 +31,10 @@ class InputNotSentError(TerminalBackendError):
 class TerminalReplyTimeoutError(TerminalBackendError):
     """The backend request was sent, but its reply did not arrive in time."""
 
+
+#: Set while somebody only looks at a terminal (``GET /terminals/{id}/output``). A history
+#: read then never waits for its turn: it raises ``HistoryUnavailableError`` at once.
+only_looking: ContextVar[bool] = ContextVar("only_looking", default=False)
 
 # What a person reads about a terminal in this state (API, web page, output).
 HISTORY_UNAVAILABLE = "CAO can't read this terminal's history right now"
@@ -448,10 +453,11 @@ class TerminalBackend(ABC):
         """
         ...
 
-    def history_unavailable(self, terminal_id: str) -> bool:
+    def history_unavailable(self, terminal_id: str, wanted: bool = False) -> bool:
         """Whether history reads and input raise :class:`HistoryUnavailableError` for now.
 
         ``visible_only`` reads still work. Only herdr-app can get into this state.
+        ``wanted``: the caller has input to type, which then goes before ``only_looking``.
         """
         return False
 

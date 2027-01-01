@@ -17,9 +17,12 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
+from cli_agent_orchestrator.backends.base import HistoryUnavailableError
 from cli_agent_orchestrator.models.kiro_engine import KiroEngine
 from cli_agent_orchestrator.models.terminal import AgentStepResult, TerminalStatus
+from cli_agent_orchestrator.providers.base import OutputExtractionError
 from cli_agent_orchestrator.services.agent_step import (
+    StepCancelledError,
     StepExecutionError,
     _best_effort_teardown,
     run_agent_step,
@@ -2241,3 +2244,58 @@ class TestProduces:
         with self._terminal() as delete, patch(f"{_MODULE}.read_facts", held_read):
             asyncio.run(cancel_during_the_read())
         delete.assert_called_once()
+
+
+class TestAnAnswerThatCantBeReadForNow:
+    """herdr-app: the agent is done, and its history hangs. Its screen is not its answer."""
+
+    def run(self, monkeypatch, reads, *, timeout=600, cancel_event=None):
+        monkeypatch.setattr(f"{_MODULE}._UNREAD_ANSWER_RETRY", 0.0)
+        monkeypatch.setattr(f"{_MODULE}._UNREAD_ANSWER_MIN_WAIT", 0.0)
+        create, send, delete, _output, exit_cli, get_wd, wait, status = _patch_terminal_layer()
+        with (
+            create,
+            send as self.sent,
+            delete as self.deleted,
+            exit_cli,
+            wait,
+            status,
+            patch(f"{_MODULE}.terminal_service.get_output", side_effect=reads) as self.read,
+        ):
+            return asyncio.run(
+                run_agent_step("kiro_cli", "dev", "x", timeout=timeout, cancel_event=cancel_event)
+            )
+
+    def test_it_is_read_when_the_history_works_again(self, monkeypatch):
+        hang = HistoryUnavailableError()
+        result = self.run(monkeypatch, [hang, hang, "the whole answer"])
+        assert result.last_message == "the whole answer"
+        assert self.read.call_count == 3
+        self.sent.assert_called_once()
+        self.deleted.assert_called_once()
+
+    def test_after_the_time_of_the_step_the_agent_is_kept(self, monkeypatch):
+        with pytest.raises(OutputExtractionError) as raised:
+            self.run(monkeypatch, HistoryUnavailableError(), timeout=0)
+        assert str(raised.value) == (
+            "terminal abc12345: the agent finished, but its answer could not be read in time. "
+            "CAO can't read this terminal's history right now. The agent was kept: read its "
+            "answer there later"
+        )
+        assert raised.value.terminal_id == "abc12345"
+        self.deleted.assert_not_called()
+
+    def test_a_cancel_ends_the_wait(self, monkeypatch):
+        async def event():
+            return asyncio.Event()
+
+        cancel = asyncio.run(event())
+
+        def read(*_args):
+            cancel.set()
+            raise HistoryUnavailableError()
+
+        with pytest.raises(StepCancelledError):
+            self.run(monkeypatch, read, cancel_event=cancel)
+        self.read.assert_called_once()
+        self.deleted.assert_called_once()

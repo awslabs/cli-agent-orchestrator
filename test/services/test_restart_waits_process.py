@@ -66,6 +66,7 @@ def type_text(terminal_id, text, **_kwargs):
 class Panes:
     dispatch_input = staticmethod(type_text)
     get_output = staticmethod(lambda *_args: "the screen")
+    history_unavailable = staticmethod(lambda *_args, **_kwargs: False)
 
 
 svc.status_monitor = inbox_service.status_monitor = Monitor()
