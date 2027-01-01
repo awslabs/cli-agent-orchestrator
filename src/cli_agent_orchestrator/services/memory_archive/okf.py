@@ -464,7 +464,8 @@ class OkfArchiveBackend(MemoryArchiveBackend):
             MemoryPartialWriteError,
         )
 
-        clamped = False
+        # A partly saved note returns no Memory, so work this out before the file changes.
+        clamped = self._would_clamp(occurred_at, wiki_path, exists, conflict_policy)
         try:
             if exists and conflict_policy == "replace":
                 asyncio.run(

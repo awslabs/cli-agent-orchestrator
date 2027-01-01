@@ -922,3 +922,18 @@ class TestPartlySavedNoteDuringImport:
 
         assert report.warnings["tagged.md"].startswith("reserved provider-import tag removed; ")
         assert "cao memory repair --apply" in report.warnings["tagged.md"]
+
+    @pytest.mark.parametrize(("policy", "clamped"), [("skip", 0), ("replace", 0), ("merge", 1)])
+    def test_clamped_timestamp_is_counted(self, svc, backend, bundle, monkeypatch, policy, clamped):
+        timestamp = f"timestamp: {TestTimestampPreservation.PAST_ISO}\n"
+        _write_topic(bundle, "half-saved", "new text", fm_extra=timestamp)
+        if policy != "skip":
+            _run(svc.store("old text", scope="global", key="half-saved"))
+        _break_step(monkeypatch, svc, "_upsert_metadata", "half-saved")
+
+        report = backend.import_bundle(bundle, "global", policy, False)
+
+        assert list(report.warnings) == ["half-saved.md"]
+        assert report.timestamps_clamped == clamped
+        moved = "_Originally recorded:" in _stored_text(svc, "half-saved")
+        assert moved == bool(clamped)

@@ -191,9 +191,10 @@ Imported: ./provider-notes -> scope global
   (`CuratorImportSource.excluded` in
   `src/cli_agent_orchestrator/services/memory_provider_import_policy.py`).
 - **Symptom:** `cao memory import` reports `warning '<file>': Memory content and index
-  were saved, but SQLite metadata could not be updated.` **Cause:** The step after the
-  note's file failed, for example because another program held the database. The note
-  counts as imported, and the import goes on with the next file. **Fix:** Run
+  were saved, but SQLite metadata could not be updated.` or `Memory content was saved,
+  but index could not be updated.` **Cause:** A step after the note's file failed, for
+  example because another program held the database. The note counts as imported,
+  replaced or merged, and the import goes on with the next file. **Fix:** Run
   `cao memory repair --apply`.
 - **Symptom:** Re-importing an OKF export of a provider note can remove its reserved
   tag. **Cause:** OKF strips the tag on a new key or replace, but merge into a
