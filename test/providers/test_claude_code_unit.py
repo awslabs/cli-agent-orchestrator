@@ -19,7 +19,8 @@ from uuid import UUID, uuid4
 import pyte
 import pytest
 
-from cli_agent_orchestrator.backends.base import InputNotSentError
+from cli_agent_orchestrator.backends.base import InputNotSentError, TerminalBackendError
+from cli_agent_orchestrator.clients.tmux import TmuxLookupError
 from cli_agent_orchestrator.models.agent_profile import (
     AgentProfile,
     ContainerConfig,
@@ -1510,15 +1511,17 @@ def test_socket_disabled(socket_home, reason):
         ("claude() { :; }", False),
         ("claude() { echo banner; }", False),
         (None, False),
+        (TmuxLookupError("listing failed"), False),
+        (TerminalBackendError("pane read failed"), False),
     ],
-    ids=["alias", "function", "old", "empty", "banner", "timeout"],
+    ids=["alias", "function", "old", "empty", "banner", "timeout", "tmux", "herdr"],
 )
 async def test_initialize_socket_uses_pane_cli(socket_home, monkeypatch, wrapper, enabled):
     """Only the pane's CLI can authorize both inbox flags on the actual launch.
 
     :param socket_home: Isolated PATH and CAO home.
     :param monkeypatch: Control the server CLI and the optional probe timeout.
-    :param wrapper: Pane alias or function, or None for a silent pane.
+    :param wrapper: Pane alias or function, a read error, or None for a silent pane.
     :param enabled: Whether the pane confirms socket support.
     """
     monkeypatch.setenv("PATH", str(socket_home))
@@ -1544,6 +1547,8 @@ async def test_initialize_socket_uses_pane_cli(socket_home, monkeypatch, wrapper
     if wrapper is None:
         monkeypatch.setattr(claude_code, "_SOCKET_TIMEOUT", 0.05)
         backend.get_history.side_effect = ["", AssertionError("socket probe exceeded its budget")]
+    elif isinstance(wrapper, Exception):
+        backend.get_history.side_effect = wrapper
     else:
         backend.get_history.side_effect = read_probe
     provider = ClaudeCodeProvider("worker", "s", "w")

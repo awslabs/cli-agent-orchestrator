@@ -18,11 +18,17 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Dict, Iterator, List, Optional, Tuple
 from uuid import uuid4
 
+from libtmux.exc import LibTmuxException
+
 if TYPE_CHECKING:
     from cli_agent_orchestrator.models.agent_profile import AgentProfile
 
 from cli_agent_orchestrator.agent_plugins.mcp_delivery import with_plugin_mcp as _with_plugin_mcp
-from cli_agent_orchestrator.backends.base import InputNotSentError, TerminalReplyTimeoutError
+from cli_agent_orchestrator.backends.base import (
+    InputNotSentError,
+    TerminalBackendError,
+    TerminalReplyTimeoutError,
+)
 from cli_agent_orchestrator.backends.registry import get_backend
 from cli_agent_orchestrator.constants import CAO_HOME_DIR
 from cli_agent_orchestrator.models.provider_context import (
@@ -1550,7 +1556,20 @@ class ClaudeCodeProvider(BaseProvider):
                 # A slow pane read must not extend the optional socket probe.
                 try:
                     output = await asyncio.wait_for(history, remaining)
-                except (TimeoutError, TerminalReplyTimeoutError):
+                except (
+                    LibTmuxException,
+                    OSError,
+                    RuntimeError,
+                    TerminalBackendError,
+                    ValueError,
+                ) as exc:
+                    # tmux raises TmuxLookupError (RuntimeError) for a failed listing
+                    # and ValueError for a missing pane. Either leaves the version unknown.
+                    logger.warning(
+                        "Could not read the Claude Code version for %s, using paste: %s",
+                        self.terminal_id,
+                        type(exc).__name__,
+                    )
                     break
             for line in output.splitlines():
                 prefix, _, result = line.partition(" ")
