@@ -906,6 +906,9 @@ class TestSecondReviewRegressions:
             # The immediate reap saw the create in flight and did not call it absent.
             wait_for(lambda: not hub._reaping, timeout=60)
             assert hub.is_reaping("aaaaaaaa")
+            # That reap may have timed out: see what the runner answers to one now.
+            reply = r.runner.dispatch("cleanup_terminal_exact", {"terminal_id": "aaaaaaaa"})
+            assert reply["outcome"] == "unknown"
         finally:
             gate.set()
         # Once the pane exists the next inventory reports it and it is killed.
