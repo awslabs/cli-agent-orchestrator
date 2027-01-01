@@ -23,6 +23,7 @@ from cli_agent_orchestrator.constants import (
     WORKFLOW_STEP_REQUEST_TIMEOUT,
     WORKFLOW_STEP_TIMEOUT,
 )
+from cli_agent_orchestrator.utils import api_http
 
 
 @pytest.fixture
@@ -744,12 +745,34 @@ def test_wait_without_timeout_has_no_deadline(runner, clock):
     assert {call.kwargs["timeout"] for call in get.call_args_list} == {MCP_REQUEST_TIMEOUT}
 
 
-@pytest.mark.parametrize("value", ["0", "-1", "1.5"])
-def test_wait_timeout_rejects_invalid_values(runner, value):
+@pytest.mark.parametrize(
+    "value, reason",
+    [
+        ("0", "is not in the range 1<=x<=1000000000"),
+        ("-1", "is not in the range 1<=x<=1000000000"),
+        ("1000000001", "is not in the range 1<=x<=1000000000"),
+        # Too large for a float: without a maximum, adding it to the clock overflows.
+        pytest.param("9" * 400, "is not in the range 1<=x<=1000000000", id="overflows-float"),
+        ("1.5", "is not a valid integer"),
+        ("abc", "is not a valid integer"),
+        ("", "is not a valid integer"),
+    ],
+)
+def test_wait_timeout_rejects_invalid_values(runner, value, reason):
+    """The error text matters: an unknown option also exits 2."""
     with _patch_get() as get:
         result = runner.invoke(workflow, ["wait", "run1", "--timeout", value])
     assert result.exit_code == 2
+    assert "Invalid value for '--timeout'" in result.stderr
+    assert reason in result.stderr
     get.assert_not_called()
+
+
+def test_wait_timeout_accepts_maximum(runner, clock):
+    """Pins existing behavior: the new maximum does not block a large valid value."""
+    with _patch_get(side_effect=[_resp(200, _snap("running")), _resp(200, _snap("completed"))]):
+        result = runner.invoke(workflow, ["wait", "run1", "--timeout", "1000000000"])
+    assert result.exit_code == 0
 
 
 def test_wait_timeout_request_cut_short_is_not_lost_contact(runner, clock):
@@ -786,10 +809,11 @@ def test_wait_timeout_with_no_successful_poll_reports_unknown_state(runner, cloc
 
 def test_wait_timeout_lost_contact_before_deadline_still_exits_0(runner, clock):
     """An unreachable server is still lost contact when the deadline has not passed."""
-    with _patch_get(side_effect=requests.exceptions.ConnectionError("refused")):
+    with _patch_get(side_effect=requests.exceptions.ConnectionError("refused")) as get:
         result = runner.invoke(workflow, ["wait", "run1", "--timeout", "60"])
     assert result.exit_code == 0
     assert "lost contact" in result.stderr
+    assert get.call_count == 2  # the first attempt and one retry
 
 
 def test_wait_timeout_caps_retry_sleep_to_deadline(runner, clock):
@@ -803,6 +827,108 @@ def test_wait_timeout_caps_retry_sleep_to_deadline(runner, clock):
         result = runner.invoke(workflow, ["wait", "run1", "--timeout", "2"])
     assert result.exit_code == 124
     assert clock.sleeps == [0.25]
+
+
+def test_wait_timeout_reports_last_transport_error(runner, clock):
+    """With the server down, the message says why the state is unknown."""
+    with _patch_get(side_effect=requests.exceptions.ConnectionError("refused")):
+        result = runner.invoke(workflow, ["wait", "run1", "--timeout", "1", "--json"])
+    assert result.exit_code == 124
+    assert "last known state: unknown; last error: refused" in result.stderr
+    # The JSON object does not change.
+    assert json.loads(result.stdout) == {"run_id": "run1", "state": None, "timed_out": True}
+
+
+def test_wait_timeout_omits_transport_error_after_successful_poll(runner, clock):
+    """Pins the message without an error: a later good poll makes the error out of date."""
+    responses = [requests.exceptions.ConnectionError("refused")]
+    responses += [_resp(200, _snap("running"))] * 20
+    with _patch_get(side_effect=responses):
+        result = runner.invoke(workflow, ["wait", "run1", "--timeout", "3"])
+    assert result.exit_code == 124
+    assert "last known state: running" in result.stderr
+    assert "last error" not in result.stderr
+
+
+def test_wait_timeout_second_transport_error_at_deadline_is_not_lost_contact(runner, clock):
+    """The second failure in a row normally means lost contact (exit 0). When it lands
+    on the deadline, it is a timeout (124)."""
+    calls = []
+
+    def get(url, timeout):
+        calls.append(timeout)
+        if len(calls) == 1:
+            raise requests.exceptions.ConnectionError("refused")
+        clock.now += timeout
+        raise requests.exceptions.ReadTimeout("read timed out")
+
+    with _patch_get(side_effect=get):
+        result = runner.invoke(workflow, ["wait", "run1", "--timeout", "5"])
+    assert len(calls) == 2
+    assert clock.now == 1005.0
+    assert result.exit_code == 124
+    assert "last error: read timed out" in result.stderr
+    assert "lost contact" not in result.stderr
+
+
+def test_wait_timeout_reports_known_state_and_later_transport_error(runner, clock):
+    """A server that stops after a good poll: the message has the state and the error."""
+    responses = [_resp(200, _snap("running")), requests.exceptions.ConnectionError("refused")]
+    with _patch_get(side_effect=responses):
+        result = runner.invoke(workflow, ["wait", "run1", "--timeout", "2"])
+    assert result.exit_code == 124
+    assert "last known state: running; last error: refused" in result.stderr
+
+
+def test_wait_timeout_isolated_transport_errors_do_not_end_the_wait(runner, clock):
+    """Pins existing behavior: only two failures in a row mean lost contact, and a run
+    that then finishes prints no error."""
+    responses = [
+        requests.exceptions.ConnectionError("refused"),
+        _resp(200, _snap("running")),
+        requests.exceptions.ConnectionError("refused"),
+        _resp(200, _snap("completed")),
+    ]
+    with _patch_get(side_effect=responses):
+        result = runner.invoke(workflow, ["wait", "run1", "--timeout", "60"])
+    assert result.exit_code == 0
+    assert "completed" in result.stdout
+    assert result.stderr == ""
+
+
+@pytest.mark.parametrize("state, exit_code", [("running", 124), ("completed", 0), ("failed", 1)])
+def test_wait_timeout_slow_response_past_deadline(runner, clock, state, exit_code):
+    """Pins existing behavior: the limit is approximate, so a slow response can arrive
+    after the deadline. Its state still counts, and no further request is sent."""
+
+    def slow_get(url, timeout):
+        clock.now += timeout * 2
+        return _resp(200, _snap(state))
+
+    with _patch_get(side_effect=slow_get) as get:
+        result = runner.invoke(workflow, ["wait", "run1", "--timeout", "5"])
+    assert clock.now == 1010.0
+    assert get.call_count == 1
+    assert result.exit_code == exit_code
+
+
+@pytest.mark.parametrize(
+    "response, message",
+    [
+        ({"return_value": _resp(404, {"detail": "unknown"})}, "unknown run 'run1'"),
+        ({"return_value": _resp(500, {"detail": "boom"})}, "boom"),
+        ({"side_effect": api_http.AuthNotConfiguredError("no token")}, "no token"),
+    ],
+    ids=["unknown-run", "server-error", "auth-not-configured"],
+)
+def test_wait_timeout_request_errors_end_the_wait_at_once(runner, clock, response, message):
+    """Pins existing behavior: these errors exit 1, and are not retried until the deadline."""
+    with _patch_get(**response) as get:
+        result = runner.invoke(workflow, ["wait", "run1", "--timeout", "5"])
+    assert result.exit_code == 1
+    assert message in result.stderr
+    assert "stopped waiting" not in result.stderr
+    assert get.call_count == 1
 
 
 # ---------------------------------------------------------------------------

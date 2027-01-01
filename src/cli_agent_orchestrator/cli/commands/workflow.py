@@ -69,6 +69,11 @@ _TERMINAL_RUN_STATES = frozenset({"completed", "failed", "cancelled"})
 # 1 (run failed / request errored) and 2 (Click usage error).
 _WAIT_TIMEOUT_EXIT_CODE = 124
 
+# Largest accepted ``wait --timeout`` (about 31 years). It only keeps the value small
+# enough to add to the float clock: a larger int can raise ``OverflowError``. It is not
+# ``WORKFLOW_RUN_REQUEST_TIMEOUT``, because a run can validly outlast that.
+_WAIT_TIMEOUT_MAX_SECONDS = 10**9
+
 
 def _authentication_failure_detail(
     response: api_http.Response,
@@ -1099,12 +1104,14 @@ class _WaitTimeout(Exception):
     """The wait deadline passed before the run reached a terminal state.
 
     ``last_state`` is the last state the server reported, or ``None`` if no poll
-    succeeded.
+    succeeded. ``last_error`` is the transport error from the most recent poll, or
+    ``None`` if that poll got a response.
     """
 
-    def __init__(self, last_state):
-        super().__init__(last_state)
+    def __init__(self, last_state, last_error=None):
+        super().__init__(last_state, last_error)
         self.last_state = last_state
+        self.last_error = last_error
 
 
 def _sleep_between_polls(deadline):
@@ -1136,12 +1143,15 @@ def _poll_to_terminal(run_id, as_json, timeout=None):
 
     ``timeout`` bounds the whole wait in seconds; ``None`` waits without a limit.
     When it expires, raises ``_WaitTimeout``. The deadline is checked before each
-    poll, so a terminal state from the last poll still counts as finished.
+    poll, so a terminal state from the last poll still counts as finished. The limit
+    is approximate: ``requests`` applies a timeout separately to the connection and to
+    each read, so one slow request can run past the deadline.
     """
     transport_failures = 0
     # Kept apart from ``last_state``, which tracks printed progress and is not set
     # under ``as_json``.
     known_state = None
+    last_error = None
     last_state = None
     last_step = None
     deadline = None if timeout is None else time.monotonic() + timeout
@@ -1150,7 +1160,7 @@ def _poll_to_terminal(run_id, as_json, timeout=None):
         if deadline is not None:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                raise _WaitTimeout(known_state)
+                raise _WaitTimeout(known_state, last_error)
             request_timeout = min(request_timeout, remaining)
         try:
             response = api_http.get(
@@ -1162,7 +1172,8 @@ def _poll_to_terminal(run_id, as_json, timeout=None):
         except api_http.exceptions.RequestException as e:
             # A request cut short by the deadline is a timeout, not lost contact.
             if deadline is not None and time.monotonic() >= deadline:
-                raise _WaitTimeout(known_state) from e
+                raise _WaitTimeout(known_state, e) from e
+            last_error = e
             transport_failures += 1
             if transport_failures > 1:
                 # One bounded retry exhausted — a lost socket is not a failed run.
@@ -1183,8 +1194,10 @@ def _poll_to_terminal(run_id, as_json, timeout=None):
                 raise click.ClickException(_approval_refusal_message(refusal))
             raise click.ClickException(_extract_detail(response, f"status {response.status_code}"))
 
-        # A successful poll resets the bounded-retry budget.
+        # A successful poll resets the bounded-retry budget and makes an earlier
+        # transport error out of date.
         transport_failures = 0
+        last_error = None
         snapshot = response.json()
         state = snapshot.get("state")
         known_state = state
@@ -1488,15 +1501,16 @@ def runs_cmd(state, limit, as_json):
 )
 @click.option(
     "--timeout",
-    type=click.IntRange(min=1),
+    type=click.IntRange(min=1, max=_WAIT_TIMEOUT_MAX_SECONDS),
     default=None,
-    help="Stop waiting after this many seconds. Default: no limit.",
+    help="Stop waiting after about this many seconds. Default: no limit.",
 )
 def wait_cmd(run_id, as_json, timeout):
     """Wait for an existing run to finish.
 
     Polls the run's status until it reaches a terminal state. With `--timeout`,
-    stops waiting when the time is up; the run itself is not cancelled.
+    stops waiting when the time is up; the run itself is not cancelled. The limit
+    is approximate: a slow request can run past it.
 
     Requires a running cao-server.
 
@@ -1509,9 +1523,11 @@ def wait_cmd(run_id, as_json, timeout):
     try:
         terminal_state = _poll_to_terminal(run_id, as_json, timeout=timeout)
     except _WaitTimeout as exc:
+        details = f"last known state: {exc.last_state or 'unknown'}"
+        if exc.last_error is not None:
+            details += f"; last error: {exc.last_error}"
         click.echo(
-            f"stopped waiting for run '{run_id}' after {timeout}s "
-            f"(last known state: {exc.last_state or 'unknown'}); the run was not "
+            f"stopped waiting for run '{run_id}' after {timeout}s ({details}); the run was not "
             f"cancelled — use `cao workflow status {run_id}` to check it.",
             err=True,
         )
