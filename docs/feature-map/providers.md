@@ -249,6 +249,10 @@ including when the terminal omits the column (for example, `ESC [ H`).
 - **A Codex release with a new folder-trust dialog stalls startup.** CAO knows three
   versions of the dialog, the newest from Codex 0.156 (`providers/codex.py:251-263`).
   If a new release shows different text, the start waits out `provider_init_timeout`.
+- **A Codex launch that fails at the folder-trust dialog can be a setting, not a bug.**
+  With `workspace_trust.auto_accept` or the profile's `workspace_trust_auto_accept` off,
+  CAO sends no key and fails the launch in a folder that is not trusted yet
+  ([codex-cli.md](../codex-cli.md#workspace-trust)).
 - **A `codexConfig` override on a CAO server entry drops its bearer.**
   Codex passes an MCP server only the variables named in its `env_vars`. CAO names
   `CAO_AUTH_LOCAL_TOKEN` for CAO's MCP servers (`cao-mcp-server` and

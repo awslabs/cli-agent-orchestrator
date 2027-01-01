@@ -157,6 +157,10 @@
       "minimum": 1,
       "description": "Per-profile override, in seconds, for provider initialization. Replaces the server-wide provider_init_timeout as the hard outer cap for this profile."
     },
+    "workspace_trust_auto_accept": {
+      "type": "boolean",
+      "description": "Codex only. false stops CAO from accepting the workspace-trust dialog for this profile, so a launch in an untrusted folder fails. true does not lift a server-wide workspace_trust.auto_accept of false."
+    },
     "params": {
       "type": "object",
       "description": "CAO-native. The params a workflow step that uses this profile must fill, by name. Never passed to provider JSON. Step values are journaled in plaintext, so a param never holds a secret. The profile validator also checks that a default is one of the enum values, and that a string default or enum value has no {{...}} placeholder.",

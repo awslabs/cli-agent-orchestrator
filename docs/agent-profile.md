@@ -57,6 +57,10 @@ portable and make profile listings useful.
   translations for provider files used inside a container.
 - `provider_init_timeout` (integer, seconds): per-profile provider
   initialization timeout.
+- `workspace_trust_auto_accept` (boolean): `false` stops CAO from accepting the
+  workspace-trust dialog for this profile. `true` does not lift a server-wide
+  `workspace_trust.auto_accept: false`. Codex only. See
+  [Workspace Trust](codex-cli.md#workspace-trust).
 - `params` (object): the params a workflow step that uses this profile must
   fill. See [Workflow step params](#workflow-step-params).
 - `prompt` (string): additional provider prompt text.

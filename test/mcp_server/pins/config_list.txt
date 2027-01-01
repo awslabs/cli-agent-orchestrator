@@ -66,5 +66,6 @@ terminal.keep_finished.on_cap = "teardown_oldest"
 terminal.pane_layout = "tiled"
 terminal.pane_window = "cao-agents"
 terminal.spawn_mode = "window"
+workspace_trust.auto_accept = true
 memory.vault = {"enabled": false, "max_recall_body_chars": 4096, "vaults": []}
 memory.vault.enabled = false

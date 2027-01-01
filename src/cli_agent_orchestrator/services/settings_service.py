@@ -1715,6 +1715,29 @@ def is_workflow_approval_required() -> bool:
     return resolve_workflow_approval_posture().required
 
 
+def workspace_trust_auto_accept(profile_value: Optional[bool] = None) -> bool:
+    """Whether CAO may accept a provider's workspace-trust dialog by itself (#2227).
+
+    True only if the server setting ``workspace_trust.auto_accept`` and the agent profile's
+    ``workspace_trust_auto_accept`` (``profile_value``) both allow it. A profile can therefore
+    restrict the server setting but never lift it. Both default to allowed.
+
+    An absent file or key is the default. A setting that is present but cannot be read is
+    off: it may be a restriction, and accepting a folder is saved by the provider.
+    """
+    data, ok, _ = _load_result_detail()
+    section = data.get("workspace_trust", {})
+    allowed = section.get("auto_accept", True) if isinstance(section, dict) else None
+    if not ok or not isinstance(allowed, bool):
+        logger.error(
+            "workspace_trust.auto_accept could not be read from %s as true or false; "
+            "workspace-trust dialogs are not accepted automatically until it is repaired.",
+            SETTINGS_FILE,
+        )
+        return False
+    return allowed and profile_value is not False
+
+
 def is_instruction_promotion_enabled() -> bool:
     """Return True when learned-lesson promotion into profile files is enabled.
 

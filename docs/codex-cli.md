@@ -210,6 +210,58 @@ By default, CAO also passes `--yolo` (alias for `--dangerously-bypass-approvals-
 > - **`use_worktree=true`** puts writes in a throwaway git worktree behind review instead of the
 >   live tree. That bounds the damage; it does not stop the network access.
 
+### Workspace Trust
+
+When Codex starts in a folder it does not know, it asks whether you trust that folder. By default,
+CAO accepts for you by pressing Enter, and Codex saves the decision. A folder that is already
+trusted shows no dialog.
+
+To decide yourself which folders are trusted, turn automatic acceptance off for the whole server:
+
+```bash
+cao config set workspace_trust.auto_accept false
+```
+
+Or turn it off for one agent profile:
+
+```yaml
+workspace_trust_auto_accept: false
+```
+
+A profile can only restrict. `workspace_trust_auto_accept: true` in a profile does not lift a
+server-wide `false`. The next launch uses a changed setting; no restart is needed.
+
+With automatic acceptance off:
+
+- In a trusted folder, the launch works as before, except in the last two cases below.
+- In any other folder, the launch fails as soon as the dialog appears. CAO sends no key to the
+  dialog, and the error names the setting that applied.
+- If Codex shows its sign-in menu, the launch fails too, because Codex can ask for folder trust
+  after you sign in. Sign in with `codex login` first.
+- If CAO cannot confirm that Codex is past its trust check, the launch fails after
+  `provider_init_timeout`. Codex 0.180.0 draws an empty input area before the dialog, so CAO
+  waits for what Codex draws afterwards: a status line with the folder path or the context left,
+  the `← for agents` hint, or the `permissions:` row.
+
+To launch in a folder that is not trusted yet:
+
+1. Run `codex` in that folder as the user that runs `cao-server`, with the same `CODEX_HOME`.
+2. Accept the dialog, then exit Codex.
+3. Launch the agent again.
+
+CAO does not keep the dialog open for an answer through `POST /terminals/{id}/answer`. On Codex
+0.180.0, declining it does not exit Codex: it opens the Agent Command Center, a screen that CAO does
+not recognize, so the terminal would never become ready.
+
+Limits:
+
+- The setting controls what CAO accepts. It does not change what Codex itself trusts, for example
+  through `projects` entries in `config.toml` or in a [`codexProfile`](#custom-codex-profile) file.
+- If `cao-server` restarts while Codex is still starting, CAO no longer tracks the trust check of
+  that launch, and a message sent to the terminal could accept the dialog. Delete the terminal and
+  launch it again.
+- Only the Codex provider reads these two settings.
+
 ### Custom Codex Profile
 
 The `codexProfile` field on an agent profile names a profile config file, `$CODEX_HOME/<name>.config.toml` (`~/.codex/<name>.config.toml` by default). When set, CAO drops `--yolo` and passes `--profile <name>` instead; codex layers that file on top of your base `~/.codex/config.toml`, letting the named profile govern sandbox and approval behavior. Unrestricted allowed tools (`allowedTools: ["*"]`, `--allowed-tools '*'`, or `cao launch --yolo`) override this field and always force `--yolo`.
@@ -380,7 +432,7 @@ PY
 
 - Command building is handled by `CodexProvider._build_codex_command()` which constructs the launch command with flags and optional `developer_instructions`.
 - A warm-up `echo ready` command is sent before launching Codex to prevent immediate exit in fresh tmux sessions.
-- Workspace trust prompts are auto-accepted by `CodexProvider._handle_trust_prompt()` during initialization.
+- Workspace trust prompts are auto-accepted by `CodexProvider._handle_trust_prompt()` during initialization, unless [automatic acceptance is off](#workspace-trust).
 - Status detection uses a bottom-N-lines approach (`IDLE_PROMPT_TAIL_LINES = 5`) to check the last few lines for the idle prompt, since `--no-alt-screen` mode keeps history in scrollback.
 - `ASSISTANT_PREFIX_PATTERN` matches both `assistant:` (label style) and `•` (Codex bullet style) for detecting assistant responses after user messages.
 - `USER_PREFIX_PATTERN` matches both `You` (label style) and `› text` (Codex interactive prompt), using `[^\S\n]` to prevent crossing newline boundaries.

@@ -1,5 +1,6 @@
 """Unit tests for Codex provider."""
 
+import json
 import logging
 import os
 import re
@@ -42,6 +43,7 @@ from cli_agent_orchestrator.providers.codex import (
     _has_startup_idle_composer,
     _is_pre_turn_startup_frame,
     _live_startup_block,
+    _startup_is_complete,
     _toml_override,
     _toml_scalar,
 )
@@ -4024,6 +4026,321 @@ class TestCodexProviderMisc:
 
         assert provider._attribution_available is False
         assert provider._dispatch_message is None
+
+
+TRUST_V1 = "allow Codex to work in this folder without asking for approval.\n"
+TRUST_V2 = (
+    "Do you trust the contents of this directory?\n"
+    "› 1. Yes, continue\n"
+    "  2. No, quit\n"
+    "Press enter to continue\n"
+)
+UPDATE_DIALOG = (
+    "✨ Update available! 0.142.5 -> 0.144.5\n"
+    "1. Update now (runs npm install -g @openai/codex)\n"
+    "2. Skip\n"
+    "3. Skip until next version\n"
+    "Press enter to continue\n"
+)
+
+
+# Codex 0.180.0 startup, in order. The first frame looks ready, and the trust dialog comes
+# after it; the others are what a trusted folder shows once startup is over.
+_V0180_HEAD = "  >_ OpenAI Codex (v0.180.0)\n     /tmp/demo\n"
+_V0180_COMPOSER = f"{'─' * 40}\n› Ask Codex to do anything\n{'─' * 40}\n"
+V0180_BEFORE_TRUST = f"{_V0180_HEAD}\n{_V0180_COMPOSER}  ? for shortcuts\n"
+V0180_READY = {
+    "yolo": f"{_V0180_HEAD}  permissions: YOLO mode\n\n{_V0180_COMPOSER}  ? for shortcuts\n",
+    "status line": (
+        f"{_V0180_HEAD}\n{_V0180_COMPOSER}  dummy default · /tmp/demo\n"
+        "  ← for agents · ? for shortcuts\n"
+    ),
+    "no status line": f"{_V0180_HEAD}\n{_V0180_COMPOSER}  ← for agents · ? for shortcuts\n",
+    "v0145": load_fixture("codex_v0145_idle_output.txt"),
+}
+READY = V0180_READY["status line"]
+LOGIN_MENU = (
+    "Welcome to Codex, OpenAI's command-line coding agent\n"
+    "› 1. Sign in with ChatGPT\n"
+    "  2. Sign in with Device Code\n"
+    "  Press enter to continue\n"
+)
+
+
+class TestWorkspaceTrustOptOut:
+    """``workspace_trust.auto_accept`` and its per-profile restriction (#2227)."""
+
+    @pytest.fixture(autouse=True)
+    def _isolated(self, tmp_path, monkeypatch):
+        self.settings = tmp_path / "settings.json"
+        monkeypatch.setattr(
+            "cli_agent_orchestrator.services.settings_service.SETTINGS_FILE", self.settings
+        )
+        monkeypatch.setattr(
+            "cli_agent_orchestrator.providers.codex.CAO_HOME_DIR", tmp_path / "cao-home"
+        )
+        with (
+            patch("cli_agent_orchestrator.providers.codex.asyncio.sleep", new_callable=AsyncMock),
+            patch(
+                "cli_agent_orchestrator.providers.codex.wait_for_shell",
+                new=AsyncMock(return_value=True),
+            ),
+            patch(
+                "cli_agent_orchestrator.providers.codex.wait_until_status",
+                new=AsyncMock(return_value=True),
+            ),
+            patch("cli_agent_orchestrator.providers.codex.get_backend") as backend,
+        ):
+            codex_launched(backend)
+            self.backend = backend.return_value
+            yield
+
+    def _server(self, value) -> None:
+        self.settings.write_text(json.dumps({"workspace_trust": {"auto_accept": value}}))
+
+    async def _initialize(self, profile_value=None):
+        provider = self.provider = self._provider()
+        profile = AgentProfile(
+            name="worker",
+            description="d",
+            provider_init_timeout=2,  # bounds a run that never leaves the dialog
+            workspace_trust_auto_accept=profile_value,
+        )
+        with patch(
+            "cli_agent_orchestrator.providers.codex.agent_profiles.load_agent_profile",
+            return_value=profile,
+        ):
+            return await provider.initialize()
+
+    @staticmethod
+    def _provider() -> CodexProvider:
+        return CodexProvider("test1234", "test-session", "window-0", agent_profile="worker")
+
+    def _typed(self) -> list[str]:
+        """Text sent to the pane after the warm-up and the launch command."""
+        return [call.args[2] for call in self.backend.send_keys.call_args_list][2:]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "server, profile, accepted",
+        [
+            (None, None, True),
+            (None, True, True),
+            (None, False, False),
+            (True, None, True),
+            (True, False, False),
+            (False, None, False),
+            (False, False, False),
+            # A profile cannot lift the server restriction.
+            (False, True, False),
+        ],
+    )
+    async def test_profile_can_only_restrict_the_server_setting(self, server, profile, accepted):
+        if server is not None:
+            self._server(server)
+        self.backend.get_history.side_effect = frames(TRUST_V2, READY)
+
+        if accepted:
+            assert await self._initialize(profile) is True
+            self.backend.send_special_key.assert_called_once_with(
+                "test-session", "window-0", "Enter"
+            )
+        else:
+            with pytest.raises(ProviderError, match="workspace_trust"):
+                await self._initialize(profile)
+            self.backend.send_special_key.assert_not_called()
+        assert self._typed() == []
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "dialog", [TRUST_V1, TRUST_V2, load_fixture("codex_trust_dialog_v0167.txt")]
+    )
+    async def test_every_dialog_wording_fails_without_a_key(self, dialog):
+        self._server(False)
+        self.backend.get_history.return_value = dialog
+
+        with pytest.raises(ProviderError, match="workspace_trust.auto_accept"):
+            await self._initialize()
+
+        self.backend.send_special_key.assert_not_called()
+        assert self._typed() == []
+
+    @pytest.mark.asyncio
+    async def test_the_error_names_the_profile_when_only_the_profile_restricts(self):
+        self.backend.get_history.return_value = TRUST_V2
+
+        with pytest.raises(ProviderError, match="workspace_trust_auto_accept: false.*'worker'"):
+            await self._initialize(False)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("ready", V0180_READY.values(), ids=V0180_READY.keys())
+    @pytest.mark.parametrize("server", [True, False])
+    async def test_an_already_trusted_folder_starts_under_both_settings(self, server, ready):
+        self._server(server)
+        self.backend.get_history.side_effect = frames(V0180_BEFORE_TRUST, ready)
+
+        assert await self._initialize() is True
+
+        self.backend.send_special_key.assert_not_called()
+        assert self._typed() == []
+
+    @pytest.mark.asyncio
+    async def test_a_dialog_drawn_after_the_handler_settled_fails_the_same_way(self):
+        self._server(False)
+        # A finished frame for the handler, then the dialog for the post-readiness read.
+        self.backend.get_history.side_effect = frames(READY, TRUST_V2)
+
+        with pytest.raises(ProviderError, match="workspace_trust.auto_accept"):
+            await self._initialize()
+
+        self.backend.send_special_key.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_the_composer_drawn_before_the_dialog_is_not_ready(self):
+        """Codex 0.180 shows it for seconds on a loaded host, longer than any fixed wait."""
+        self._server(False)
+        self.backend.get_history.side_effect = frames(*[V0180_BEFORE_TRUST] * 8, TRUST_V2)
+
+        with pytest.raises(ProviderError, match="asks whether to trust"):
+            await self._initialize()
+
+        self.backend.send_special_key.assert_not_called()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("server", [True, False])
+    @pytest.mark.parametrize("native", [None, TerminalStatus.IDLE])
+    async def test_no_reader_sees_ready_before_the_trust_check_is_over(self, server, native):
+        """The inbox delivers on IDLE, so an early IDLE lets a message answer the dialog."""
+        self._server(server)
+        self.backend.get_native_status.return_value = native
+        seen = []
+        history = frames(V0180_BEFORE_TRUST, V0180_BEFORE_TRUST, READY)
+
+        def read(*args, **kwargs):
+            frame = history()
+            if len(seen) < 2:
+                seen.append(self.provider.get_status_from_screen(frame.splitlines()))
+            return frame
+
+        self.backend.get_history.side_effect = read
+
+        assert await self._initialize() is True
+        if server:
+            assert seen[0] == TerminalStatus.IDLE
+        else:
+            assert seen == [TerminalStatus.PROCESSING] * 2
+        assert self.provider.get_status_from_screen(READY.splitlines()) == TerminalStatus.IDLE
+
+    @pytest.mark.asyncio
+    async def test_a_start_that_never_shows_it_is_complete_fails(self):
+        self._server(False)
+        self.backend.get_history.return_value = V0180_BEFORE_TRUST
+
+        with pytest.raises(ProviderError, match="past its trust check"):
+            await self._initialize()
+
+        self.backend.send_special_key.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_the_idle_gap_after_an_update_dialog_does_not_skip_the_check(self):
+        self._server(False)
+        self.backend.get_history.side_effect = frames(
+            UPDATE_DIALOG, *[V0180_BEFORE_TRUST] * 4, TRUST_V2
+        )
+        with patch(
+            "cli_agent_orchestrator.providers.codex.get_server_settings",
+            return_value={"startup_prompt_handler_timeout": 0, "provider_init_timeout": 2},
+        ):
+            with pytest.raises(ProviderError, match="asks whether to trust"):
+                await self._initialize()
+
+        self.backend.send_special_key.assert_not_called()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("server", [True, False])
+    async def test_the_login_menu_starts_only_when_a_later_dialog_may_be_accepted(self, server):
+        self._server(server)
+        self.backend.get_history.return_value = LOGIN_MENU
+
+        if server:
+            assert await self._initialize() is True
+        else:
+            with pytest.raises(ProviderError, match="sign-in menu"):
+                await self._initialize()
+        self.backend.send_special_key.assert_not_called()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("server, enters", [(True, 1), (False, 0)])
+    async def test_the_update_dialog_gets_no_enter_when_a_trust_dialog_could_take_it(
+        self, server, enters
+    ):
+        """'3' can close the update dialog by itself, before the pane shows it."""
+        self._server(server)
+        self.backend.get_history.side_effect = frames(UPDATE_DIALOG, READY)
+
+        assert await self._initialize() is True
+
+        assert self._typed() == ["3"]
+        assert self.backend.send_special_key.call_count == enters
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("after", [[TRUST_V2], [UPDATE_DIALOG, "", TRUST_V2]])
+    async def test_a_trust_dialog_after_the_update_dialog_fails_without_a_key(self, after):
+        self._server(False)
+        self.backend.get_history.side_effect = frames(UPDATE_DIALOG, *after)
+
+        with pytest.raises(ProviderError, match="asks whether to trust"):
+            await self._initialize()
+
+        assert self._typed() == ["3"]
+        self.backend.send_special_key.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_a_ready_looking_shell_prompt_is_held_before_the_launch(self):
+        """The monitor keeps an IDLE it read from a `❯` prompt until new output arrives."""
+        self._server(False)
+        self.backend.get_history.return_value = TRUST_V2
+        seen = []
+
+        def warm_up(_session, _window, text, **_kwargs):
+            if text == "echo ready":
+                seen.append(self.provider.get_status("ready\n❯ "))
+
+        self.backend.get_native_status.return_value = None
+        self.backend.send_keys.side_effect = warm_up
+
+        with pytest.raises(ProviderError):
+            await self._initialize()
+
+        assert seen == [TerminalStatus.PROCESSING]
+
+    @pytest.mark.parametrize(
+        "below, complete",
+        [
+            ("  ? for shortcuts\n", False),
+            ("  ? for shortcuts      ⚠ 1 warning · f2 to view\n", False),
+            ("  ⚠ 1 warning · f2 to view\n  ? for shortcuts\n", False),
+            ("  ⚠ 1 warning   ? for shortcuts\n", False),
+            ("  ⚠ 1 MCP server failed · /mcp to view\n  ? for shortcuts\n", False),
+            ("", False),
+            ("  ? for shortcuts                    100% context left\n", True),
+            ("  gpt-5.6-sol medium · Context 100% left\n", True),
+            ("  dummy default · ~/demo\n", True),
+            ("  dummy default · /tmp/demo · main\n", True),
+            ("  ← for agents ⚠ 1 warning · f2 to view\n", True),
+            ("  ⚠ 1 MCP server failed · /mcp\n  ? for shortcuts\n", False),
+            ("  dummy default · /tmp/demo        ⚠ 1 warning · f2 to view\n", True),
+            ("  dummy default · /tmp/demo   ? for shortcuts\n", True),
+            ("  dummy default · /tmp/My Project\n", True),
+            ("  dummy default · ~/My Project · main\n", True),
+            ("  dummy default · ~\n", True),
+            ("  dummy default · /work\n", True),
+            ("  dummy default · /work        ⚠ 1 warning · f2 to view\n", True),
+        ],
+    )
+    def test_only_known_rows_show_that_startup_is_complete(self, below, complete):
+        for head in ("", "dummy default · ~/old\n"):  # A row above the composer is no proof.
+            assert _startup_is_complete(f"{head}\n› \n{below}") is complete
 
 
 class TestCodexProviderTrustPrompt:

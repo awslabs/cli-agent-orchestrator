@@ -59,6 +59,7 @@ You are the Developer Agent. Write high-quality, maintainable code.
 | `native_agent` | string | Claude Code | Name of a native Claude Code agent (thin-wrapper mode) |
 | `codexProfile` | string | Codex | Names a `$CODEX_HOME/<name>.config.toml` file (not a `[profiles.<name>]` table in `config.toml`, which codex rejects) |
 | `codexConfig` | object | Codex | Inline config overrides passed as `-c key=value` |
+| `workspace_trust_auto_accept` | boolean | Codex | `false` stops CAO from accepting the workspace-trust dialog; `true` does not lift a server-wide `false` |
 | `hermesProfile` | string | Hermes | Hermes profile wrapper command |
 
 ## Built-in Profiles

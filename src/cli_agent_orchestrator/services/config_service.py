@@ -189,6 +189,12 @@ class TelemetryConfig(BaseModel):
     enabled: bool = False
 
 
+class WorkspaceTrustConfig(BaseModel):
+    """``workspace_trust``: how CAO answers workspace-trust dialogs. Read by settings_service."""
+
+    auto_accept: bool = True
+
+
 class DataFoundationSpawnEdgesConfig(BaseModel):
     """``data_foundation.spawn_edges``: lineage retention (rows are always written)."""
 
@@ -251,6 +257,7 @@ class CAOConfig(BaseModel):
     apps: AppsConfig = Field(default_factory=AppsConfig)
     act: ActConfig = Field(default_factory=ActConfig)
     telemetry: TelemetryConfig = Field(default_factory=TelemetryConfig)
+    workspace_trust: WorkspaceTrustConfig = Field(default_factory=WorkspaceTrustConfig)
     data_foundation: DataFoundationConfig = Field(default_factory=DataFoundationConfig)
     network: NetworkConfig = Field(default_factory=NetworkConfig)
     auth: AuthConfig = Field(default_factory=AuthConfig)
@@ -687,6 +694,10 @@ def _get_value(path: str, default: Any = None, override: Optional[Any] = None) -
         }
         return helpers[path]()
 
+    if path == "workspace_trust.auto_accept":
+        from cli_agent_orchestrator.services import settings_service
+
+        return settings_service.workspace_trust_auto_accept()
     if path == "memory.lint_enabled":
         from cli_agent_orchestrator.services import settings_service
 
@@ -813,6 +824,12 @@ def _set_value(path: str, value: Any) -> Any:
         path != "telemetry.enabled" or not isinstance(value, bool)
     ):
         raise ValueError("telemetry has one setting: telemetry.enabled, true or false")
+    if path.split(".")[0] == "workspace_trust" and (
+        path != "workspace_trust.auto_accept" or not isinstance(value, bool)
+    ):
+        raise ValueError(
+            "workspace_trust has one setting: workspace_trust.auto_accept, true or false"
+        )
 
     section, _, key = path.partition(".")
     if section == "server" and key in SERVER_CONTEXT_DEFAULTS:
@@ -912,6 +929,7 @@ _ALL_PATHS = sorted(
         "terminal.idle_timeout.idle_minutes",
         "act.enabled",
         "telemetry.enabled",
+        "workspace_trust.auto_accept",
     }
 )
 
@@ -1063,6 +1081,9 @@ class ConfigService:
             ),
             act=ActConfig(enabled=_get_value("act.enabled") is True),
             telemetry=TelemetryConfig(enabled=_get_value("telemetry.enabled") is True),
+            workspace_trust=WorkspaceTrustConfig(
+                auto_accept=_get_value("workspace_trust.auto_accept")
+            ),
             data_foundation=_data_foundation_config(),
             network=NetworkConfig(
                 allowed_hosts=_get_value("network.allowed_hosts", default=[]),

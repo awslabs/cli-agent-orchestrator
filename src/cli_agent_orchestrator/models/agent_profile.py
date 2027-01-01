@@ -417,6 +417,11 @@ class AgentProfile(BaseModel):
     # profiles to declare longer init times (e.g., 180s) without changing global config.
     provider_init_timeout: Optional[int] = None
 
+    # CAO-native. ``false`` stops CAO from accepting the provider's workspace-trust dialog
+    # for this profile. It can only restrict: ``true`` does not lift a server-wide
+    # ``workspace_trust.auto_accept: false``. Read by the codex provider only (#2227).
+    workspace_trust_auto_accept: Optional[StrictBool] = None
+
     # CAO-native. The params a workflow step that uses this profile must fill, by
     # name, in declaration order (see ProfileParamDecl). Read by the workflow builder
     # and by the step check at validate and run start. Never passed to provider JSON.
