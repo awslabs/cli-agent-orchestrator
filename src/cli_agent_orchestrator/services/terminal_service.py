@@ -148,6 +148,7 @@ from cli_agent_orchestrator.plugins import (
 from cli_agent_orchestrator.providers import kiro_launch_home
 from cli_agent_orchestrator.providers.base import (
     BaseProvider,
+    ComposerBeforeFirstPrompt,
     ComposerPasteToken,
     OutputExtractionError,
     OutputExtractionRejected,
@@ -6416,8 +6417,9 @@ def _message_in_composer(
     - ``True``: the provider extracted its live composer and the bounded
       trailing probe of the message is in it. Only the Enter was swallowed; a
       bare Enter submits exactly what is there.
-    - ``False``: the composer was extracted and the message is NOT in it. The
-      paste itself was dropped, so a full re-send cannot double anything.
+    - ``False``: the composer was extracted and the message is NOT in it. A full
+      re-send cannot join a first copy there. The paste was dropped, or a turn
+      already took it: this check cannot tell which.
     - ``None``: the composer cannot be read, the match depends on an ambiguous
       tail, or the message is too short to probe for. Nothing is known about
       what a full re-send would land
@@ -6609,7 +6611,11 @@ def redeliver_dropped_message_with_boundary(
 
     ``screen_may_show_previous_turn`` tells the direct probe that a COMPLETED on
     screen may be the receiver's EARLIER turn; see
-    ``_worker_is_started_direct``. The inbox path sets both; the deferred-init
+    ``_worker_is_started_direct``. It may also be THIS message's turn: one that
+    starts and ends before any status shows it leaves the same marker over the
+    same empty box. Unless the probe can tell turns apart, the full re-send then
+    also needs a ``ComposerBeforeFirstPrompt``: no turn has run, so the paste was
+    lost. The inbox path sets both; the deferred-init
     path keeps both off (fresh worker, pre-existing behavior unchanged).
 
     The full re-send goes through ``dispatch_input`` with ``redelivery=True``: it
@@ -6792,6 +6798,18 @@ def redeliver_dropped_message_with_boundary(
             )
         if watch is not None:
             watch.logged = True
+        return False, None
+    if (
+        screen_may_show_previous_turn
+        and getattr(provider, "direct_status_probe_has_turn_identity", False) is not True
+        and not isinstance(composer, ComposerBeforeFirstPrompt)
+    ):
+        logger.warning(
+            "Delivery to %s unconfirmed: its composer is empty, but the message may already have "
+            "run in a turn too short to be seen. Skipping full re-send (attempt %d)",
+            terminal_id,
+            attempt,
+        )
         return False, None
     logger.warning(
         "Delivery to %s not accepted (paste dropped); " "re-delivering message (attempt %d)",

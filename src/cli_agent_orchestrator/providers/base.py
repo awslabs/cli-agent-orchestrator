@@ -95,7 +95,7 @@ class ComposerPasteToken(str):
     """A composer holding exactly one collapsed paste, such as ``[Pasted text #4 +299 lines]``.
 
     The pasted text is not on screen, only its size as the token reports it:
-    ``newlines`` (Claude Code), ``lines`` (Kiro, Kimi) or ``chars`` (Codex, Kimi).
+    ``newlines`` (Claude Code), ``lines`` (Kiro, Kimi, OpenCode) or ``chars`` (Codex, Kimi).
     """
 
     size: int
@@ -114,6 +114,16 @@ class ComposerPasteToken(str):
         newlines = message.count("\n")
         needed = {"newlines": newlines, "lines": newlines + 1}.get(self.unit, len(message))
         return self.size == needed if exactly else self.size >= needed
+
+
+class ComposerBeforeFirstPrompt(str):
+    """An empty composer in a session that has not taken a prompt yet; equal to ``""``.
+
+    A plain ``""`` does not say whether a turn ran: a submitted message leaves an
+    empty box too. If the provider's direct status probe cannot tell turns apart
+    (``direct_status_probe_has_turn_identity`` is False), the inbox pastes a message
+    again only on this one (see ``redeliver_dropped_message_with_boundary``).
+    """
 
 
 class BaseProvider(ABC):

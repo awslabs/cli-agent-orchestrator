@@ -34,6 +34,8 @@ from cli_agent_orchestrator.models.agent_profile import AgentProfile
 from cli_agent_orchestrator.models.terminal import TerminalStatus
 from cli_agent_orchestrator.providers.base import (
     BaseProvider,
+    ComposerBeforeFirstPrompt,
+    ComposerPasteToken,
     OutputExtractionRejected,
     ProviderExitedError,
 )
@@ -818,6 +820,85 @@ class OpenCodeCliProvider(BaseProvider):
             raise ValueError("Empty OpenCode response — no content found after extraction")
 
         return result
+
+    # Composer reader (#1747). Real captures: fixtures/COMPOSER_FIXTURES.md.
+    _TUI_COMPOSER_RAIL_RE = re.compile(r"^(\s*)╹▀+$")
+    # 1.19.6 renders an ellipsis; the 1.14.19 splash (opencode_cli_idle_splash.txt) three dots.
+    _TUI_COMPOSER_PLACEHOLDER_RE = re.compile(r'^Ask anything(?:…|\.\.\.) ".*"$')
+    _MINI_COMPOSER_PLACEHOLDER_RE = re.compile(r"^Ask anything, / for commands, @ for context…$")
+    _PASTE_TOKEN_RE = re.compile(r"\[Pasted ~(\d+) lines?\]")
+
+    def extract_current_composer(self, rendered_pane: str) -> Optional[str]:
+        """Return the text sitting unsubmitted in OpenCode's input box (#1747).
+
+        Returns "" for an empty box and None when no box is on screen or its
+        content cannot be known. OpenCode shows its placeholder hint only until
+        the first prompt, so a box with the hint and no prompt above it returns
+        ``ComposerBeforeFirstPrompt``, which also equals "". Transcript
+        echoes of earlier prompts are never read: v1 shows them above the box,
+        and Mini prefixes them with ``›`` instead of the composer's ``┃``.
+
+        OpenCode v1 collapses a long or multi-line paste into a
+        ``[Pasted ~N lines]`` token, so the box does not show the text. A box
+        holding just that token returns ``ComposerPasteToken``: None would read
+        as "box unknown", and the first-task path then pastes the task again.
+        """
+        rows = [row.rstrip() for row in rendered_pane.rstrip().splitlines()]
+        if self._cli_major == 2:
+            return self._extract_mini_composer(rows)
+        return self._extract_tui_composer(rows)
+
+    def _extract_tui_composer(self, rows: List[str]) -> Optional[str]:
+        """v1 box: a ``┃`` left rail closed by a ``╹▀▀▀`` bottom rail.
+
+        Inside: a padding row, the draft, a padding row, then the agent and
+        model row. A sidebar can share those rows to the right of the box, so
+        each row is cut at the width of the bottom rail.
+        """
+        bottom = next(
+            (i for i in range(len(rows) - 1, -1, -1) if self._TUI_COMPOSER_RAIL_RE.match(rows[i])),
+            None,
+        )
+        if bottom is None:
+            return None
+        rail = self._TUI_COMPOSER_RAIL_RE.match(rows[bottom])
+        assert rail is not None
+        indent, right = len(rail.group(1)), len(rows[bottom])
+        body: List[str] = []
+        index = bottom - 1
+        while index >= 0 and rows[index][indent : indent + 1] == "┃":
+            body.append(rows[index][indent + 1 : right].rstrip())
+            index -= 1
+        body.reverse()
+        if len(body) < 4 or body[0].strip() or body[-2].strip():
+            return None
+        text = "\n".join(row[2:] for row in body[1:-2]).strip()
+        token = self._PASTE_TOKEN_RE.fullmatch(text)
+        if token:
+            return ComposerPasteToken(text, int(token.group(1)), "lines")
+        if self._TUI_COMPOSER_PLACEHOLDER_RE.match(text):
+            # A submitted prompt has the same left rail as the box.
+            prompted = any("┃" in row for row in rows[: index + 1])
+            return "" if prompted else ComposerBeforeFirstPrompt()
+        return text
+
+    def _extract_mini_composer(self, rows: List[str]) -> Optional[str]:
+        """Mini: the ``┃`` rows right above the footer (``… · ctrl+p menu``)."""
+        if not rows or "ctrl+p" not in rows[-1]:
+            return None
+        end = len(rows) - 1
+        while end > 0 and not rows[end - 1]:
+            end -= 1
+        start = end
+        while start > 0 and (rows[start - 1] == "┃" or rows[start - 1].startswith("┃ ")):
+            start -= 1
+        if start == end:
+            return None
+        text = "\n".join(row[2:] for row in rows[start:end]).strip()
+        if self._MINI_COMPOSER_PLACEHOLDER_RE.match(text):
+            prompted = any(row.lstrip().startswith("› ") for row in rows[:start])
+            return "" if prompted else ComposerBeforeFirstPrompt()
+        return text
 
     def get_idle_pattern_for_log(self) -> str:
         """Return pattern matching the idle footer in log file output."""

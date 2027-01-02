@@ -1387,7 +1387,8 @@ class InboxService:
         (test/services/test_inbox_service.py). ``screen_may_show_previous_turn``:
         an inbox receiver usually still shows its last turn's completion
         marker, so a probe that cannot tell turns apart must not read that as
-        pickup.
+        pickup. Such a marker can also be this message's own fast turn, so the
+        full re-send then needs a session that has not taken a prompt yet.
 
         Returns True when the delivery was confirmed (or the receiver was found
         already working), False when it stayed unconfirmed. The message is left

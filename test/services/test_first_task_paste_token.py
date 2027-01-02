@@ -25,6 +25,7 @@ from cli_agent_orchestrator.providers.claude_code import ClaudeCodeProvider
 from cli_agent_orchestrator.providers.codex import CodexProvider, _composer_between_rules
 from cli_agent_orchestrator.providers.kimi_cli import KimiCliProvider
 from cli_agent_orchestrator.providers.kiro_cli import KiroCliProvider
+from cli_agent_orchestrator.providers.opencode_cli import OpenCodeCliProvider
 from cli_agent_orchestrator.services import terminal_service as ts
 
 FIXTURES = Path(__file__).resolve().parents[1] / "providers" / "fixtures"
@@ -270,6 +271,36 @@ def test_a_token_after_a_swallowed_enter_gets_one_enter_and_no_second_paste(cls,
     assert sent == ["Enter"]
     # Still not started: the caller is told (task_not_started), never silent.
     assert started is False
+
+
+# What the OpenCode 1.x captures hold: three pasted lines, and one long line.
+OPENCODE_TASKS = {
+    "opencode_v1_composer_multiline.txt": (
+        "Run the migration once.\nThen report the row counts.\nDo not retry on failure."
+    ),
+    "opencode_v1_composer_wrapped.txt": "MSG2: write tests for module B " * 8,
+}
+
+
+@pytest.mark.parametrize("fixture", OPENCODE_TASKS)
+def test_an_opencode_1x_token_gets_one_enter_and_no_second_paste(fixture):
+    provider = OpenCodeCliProvider("t1", "s", "w")
+    started, sent = run_first_task(provider, fixture, OPENCODE_TASKS[fixture])
+    assert (started, sent) == (False, ["Enter"])
+
+
+@pytest.mark.parametrize("fixture", OPENCODE_TASKS)
+def test_a_workflow_step_never_pastes_onto_an_opencode_1x_token(fixture):
+    provider = OpenCodeCliProvider("t1", "s", "w")
+    _, sent = recover(provider, screen(fixture), OPENCODE_TASKS[fixture], inbox=False)
+    assert sent == []
+
+
+def test_an_opencode_1x_token_smaller_than_the_task_gets_nothing():
+    fixture = "opencode_v1_composer_multiline.txt"
+    longer = OPENCODE_TASKS[fixture] + "\nOne line more than the token holds."
+    _, sent = run_first_task(OpenCodeCliProvider("t1", "s", "w"), fixture, longer)
+    assert sent == []
 
 
 def test_two_tokens_get_nothing():

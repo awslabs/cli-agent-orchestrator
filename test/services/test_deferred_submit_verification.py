@@ -7,11 +7,13 @@ worker idle forever. These cover the confirm + re-submit logic that closes it.
 """
 
 import threading
+from pathlib import Path
 from unittest.mock import ANY, AsyncMock, MagicMock, patch
 
 import pytest
 
 from cli_agent_orchestrator.models.terminal import TerminalStatus
+from cli_agent_orchestrator.providers.opencode_cli import OpenCodeCliProvider
 from cli_agent_orchestrator.services import terminal_service as ts
 
 
@@ -1246,3 +1248,114 @@ class TestInboxRecoveryGates:
 
         assert MiniMaxCodeProvider.direct_status_probe_has_turn_identity is True
         assert OpenCodeCliProvider.direct_status_probe_has_turn_identity is False
+
+
+class TestOpenCodeInboxRecoveryOnRealCaptures:
+    """#1747: the inbox recovery driven by OpenCode's real composer reader.
+
+    OpenCode has both a direct status probe and a composer reader and, unlike
+    Kimi Code, does not require a whole-draft match, so it is the first provider
+    that can reach the full re-send. These run
+    ``redeliver_dropped_message_with_boundary`` with the inbox gates on against
+    the recorded captures (fixtures/COMPOSER_FIXTURES.md); only the pane, the
+    probe and the key/paste primitives are stubbed.
+    """
+
+    FIXTURES = Path(__file__).resolve().parents[1] / "providers" / "fixtures"
+    DRAFT = "Reply with exactly PONG. Do not use tools."
+
+    def _recover(self, major, capture, message):
+        provider = OpenCodeCliProvider("t1", "s", "w")
+        provider._cli_major = major
+        assert getattr(provider, "supports_direct_status_probe", False) is True
+        backend = MagicMock()
+        backend.get_history.return_value = (
+            self.FIXTURES / f"opencode_v{major}_composer_{capture}.txt"
+        ).read_text()
+        with (
+            patch.object(
+                ts,
+                "get_terminal_metadata",
+                return_value={"tmux_session": "s", "tmux_window": "w"},
+            ),
+            patch.object(ts.provider_manager, "get_provider", return_value=provider),
+            patch.object(ts, "get_backend", return_value=backend),
+            patch.object(ts, "_worker_is_started_direct", return_value=False),
+            patch.object(ts, "status_monitor") as sm,
+            patch.object(ts, "send_special_key") as key,
+            patch.object(ts, "dispatch_input", return_value=9) as send,
+            patch.object(ts, "logger") as log,
+        ):
+            sm.output_generation.return_value = 4
+            sm.get_status.return_value = TerminalStatus.IDLE
+            result = ts.redeliver_dropped_message_with_boundary(
+                "t1",
+                message,
+                1,
+                provider,
+                full_resend_requires_probe=True,
+                full_resend_requires_composer_evidence=True,
+                screen_may_show_previous_turn=True,
+            )
+        return result, key, send, log
+
+    @pytest.mark.parametrize("major", [1, 2])
+    def test_empty_composer_means_the_paste_was_lost_and_it_is_sent_again_once(self, major):
+        (started, boundary), key, send, _ = self._recover(major, "empty", self.DRAFT)
+        assert (started, boundary) == (False, 9)
+        key.assert_not_called()
+        send.assert_called_once()
+        assert send.call_args.kwargs["redelivery"] is True
+
+    @pytest.mark.parametrize("major", [1, 2])
+    def test_empty_composer_under_an_earlier_turn_is_not_proof_of_a_lost_paste(self, major):
+        """A fast turn can end before any status shows it, and it leaves this same screen."""
+        (started, boundary), key, send, log = self._recover(major, "transcript_only", self.DRAFT)
+        assert (started, boundary) == (False, None)
+        key.assert_not_called()
+        send.assert_not_called()
+        assert any("may already have run" in c.args[0] for c in log.warning.call_args_list)
+
+    @pytest.mark.parametrize("major", [1, 2])
+    def test_direct_probe_cannot_confirm_that_fast_turn(self, major):
+        """Why the box has to decide: the finished turn may be the receiver's earlier one."""
+        provider = OpenCodeCliProvider("t1", "s", "w")
+        provider._cli_major = major
+        backend = MagicMock()
+        backend.get_history.return_value = (
+            self.FIXTURES / f"opencode_v{major}_composer_transcript_only.txt"
+        ).read_text()
+        with (
+            patch.object(
+                ts,
+                "get_terminal_metadata",
+                return_value={"tmux_session": "s", "tmux_window": "w"},
+            ),
+            patch.object(ts, "get_backend", return_value=backend),
+        ):
+            assert (
+                ts._worker_is_started_direct("t1", provider, accept_retained_completed=False)
+                is False
+            )
+            assert ts._worker_is_started_direct("t1", provider) is True
+
+    @pytest.mark.parametrize(
+        "major, capture",
+        [(1, "draft"), (2, "draft"), (1, "transcript_and_draft"), (2, "transcript_and_draft")],
+    )
+    def test_message_still_in_the_composer_gets_a_bare_enter_not_a_second_paste(
+        self, major, capture
+    ):
+        (started, boundary), key, send, _ = self._recover(major, capture, self.DRAFT)
+        assert (started, boundary) == (False, 4)
+        key.assert_called_once_with("t1", "Enter")
+        send.assert_not_called()
+
+    @pytest.mark.parametrize("capture", ["multiline", "wrapped"])
+    def test_collapsed_paste_token_hides_the_text_so_nothing_is_sent(self, capture):
+        message = "first line of a long inbox message\nsecond line\nthird line"
+        (started, boundary), key, send, log = self._recover(1, capture, message)
+        assert (started, boundary) == (False, None)
+        key.assert_not_called()
+        send.assert_not_called()
+        assert any("holds a collapsed paste" in c.args for c in log.warning.call_args_list)

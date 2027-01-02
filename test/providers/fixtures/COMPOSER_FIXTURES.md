@@ -214,3 +214,42 @@ test folder's path is replaced by `<test-folder>` padded to the same length.
 Claude Code collapses a paste of 7 lines or more. Kiro collapses at 10 lines; the
 older fixtures above show 3 and 5 lines in full. Codex shows 612 characters in full and
 collapses 30,000. One Enter submitted the 30,000-character paste on all three.
+
+## OpenCode composer (issue #1747)
+
+The `opencode_v1_composer_*.txt` and `opencode_v2_composer_*.txt` files were
+captured on Linux on 2026-12-17 with `tmux capture-pane -p` at 150x50. Of the
+environment that `opencode_cli.py` launches with, the captures set
+`OPENCODE_DISABLE_AUTOUPDATE`, `OPENCODE_DISABLE_MOUSE`,
+`OPENCODE_DISABLE_TERMINAL_TITLE` and `OPENCODE_CLIENT=cao`; for v2 also the
+`OPENCODE_CLI_CONFIG_CONTENT` UI config and `mini --standalone`. This is not
+CAO's full launch, which also sets `OPENCODE_CONFIG`, `OPENCODE_CONFIG_DIR` and
+`TERM` and usually passes `--agent`: the agent row here shows OpenCode's own
+`Build` agent, not a CAO profile. Drafts were inserted with `tmux paste-buffer -p` and
+Enter was never sent. The shell prompt rows above the TUI were removed and the
+home directory was replaced with `/home/user`.
+
+- v1 is OpenCode 1.19.6 (npm `opencode-ai`, the full-screen TUI). v2 is
+  OpenCode 2.5.1 (npm `@opencode/cli`, `opencode mini --standalone`).
+- `empty` and `draft` show a fresh composer before and after the paste.
+  `transcript_only` and `transcript_and_draft` show a finished PONG turn with
+  an empty composer, then with the same prompt pasted again. `multiline` holds
+  three pasted lines and `wrapped` one long line.
+- v1 draws the composer as a box: a left rail `┃`, a blank pad row, the text,
+  another blank pad row, the agent and model row, and a bottom rail `╹▀▀▀`.
+  After the first reply a "Getting started" panel shares those rows to the
+  right, so the reader keeps only the columns inside the box.
+- v1 collapses a multi-line or long paste into a `[Pasted ~N lines]` token
+  (`multiline`, `wrapped`). The text is not on screen, so the reader returns
+  a `ComposerPasteToken` with that line count. The inbox sends nothing, and a new
+  worker's first task gets one bare Enter instead of a second copy.
+- v1's empty-box placeholder is `Ask anything… "<example>"` at 1.19.6 and
+  `Ask anything... "<example>"` (three dots) in the 1.14.19
+  `opencode_cli_idle_splash.txt`. Both read as an empty composer.
+- v2 draws each composer row as `┃ <text>` (a bare `┃` when empty), one blank
+  row above the footer that ends in `ctrl+p menu`. Earlier prompts appear in the
+  transcript as `› <text>`. A fresh composer shows the placeholder
+  `Ask anything, / for commands, @ for context…`, which reads as empty.
+- Both show the placeholder only until the first prompt: `transcript_only` has a
+  blank box. An empty box with the placeholder and no prompt above it reads as
+  `ComposerBeforeFirstPrompt`, the only empty box that the inbox pastes into again.
