@@ -341,6 +341,28 @@ LOGIN_MENU_FOOTER = TRUST_PROMPT_FOOTER
 UPDATE_DIALOG_PATTERN = r"Update available!\s+[\w.+-]+\s+->\s+[\w.+-]+"
 UPDATE_DIALOG_MENU_PATTERN = r"Skip until next version"
 STARTUP_PROMPT_BOTTOM_LINES = 15
+# Hooks that are new or changed since they were last trusted. Codex 0.180 stops
+# before its composer with a menu (fixture codex_hooks_menu_v0180.txt):
+#   Hooks need review
+#   › 1. Review hooks  /  2. Trust all and continue  /  3. Continue without trusting
+#   enter confirm · esc skip
+# "1. Review hooks", the default, opens the hooks table that `/hooks` also opens
+# (codex_hooks_panel_v0180.txt):
+#   Hooks
+#   Lifecycle hooks from config and enabled plugins.
+#   t trust all · enter review · esc close
+# Like the login menu, CAO must not answer either one: to trust a hook, or to run
+# without hooks that may be safety checks, is a person's decision. A message typed
+# here is lost, and its Enter takes the highlighted choice.
+# Plain text, compared with whole rows whose runs of spaces are collapsed.
+HOOKS_MENU_HEADER = "Hooks need review"
+HOOKS_MENU_FOOTERS = ("enter confirm · esc skip",)
+HOOKS_PANEL_HEADER = ("Hooks", "Lifecycle hooks from config")
+# The second footer is the table with no hook left to review.
+HOOKS_PANEL_FOOTERS = ("t trust all · enter review · esc close", "enter details · esc close")
+# The table is 19 rows from header to footer, more than STARTUP_PROMPT_BOTTOM_LINES,
+# and grows when a narrow pane wraps it or a release adds events.
+HOOKS_REVIEW_BOTTOM_LINES = 40
 # How many times initialize()'s post-readiness check re-reads a frame that
 # resolves to "transitional" (a header mid-redraw) before failing the start.
 # 6 reads 0.5s apart give a redraw ~3s to complete -- generous for a TUI
@@ -1236,13 +1258,27 @@ def _live_startup_block(bottom_region: str) -> Optional[str]:
     if login is not None and _footer_below(login, footer_starts):
         candidates["login"] = login
 
+    # The complete hooks menu never gets here (see _startup_state).
+    hooks: Optional[int] = None
+    row_start = 0
+    for row in bottom_region.split("\n"):
+        if row.strip() == HOOKS_MENU_HEADER:
+            hooks = row_start
+        row_start += len(row) + 1
+
     composer = _composer_position(bottom_region)
     if composer is not None:
         candidates["composer"] = composer
 
     incomplete = [
         position
-        for name, position in (("trust", v2), ("trust", v3), ("update", update), ("login", login))
+        for name, position in (
+            ("trust", v2),
+            ("trust", v3),
+            ("update", update),
+            ("login", login),
+            ("hooks", hooks),
+        )
         if position is not None and name not in candidates
     ]
     if not candidates:
@@ -1265,6 +1301,36 @@ def _live_startup_block(bottom_region: str) -> Optional[str]:
     if any(position > live_position for position in incomplete):
         return "transitional"
     return live
+
+
+def _hooks_review_on_screen(clean_output: str) -> bool:
+    """Whether the hooks menu or the hooks table is the last thing drawn.
+
+    The footer must be the last row with text. Codex draws its composer and
+    status bar below everything else, so a closed dialog left in scrollback, or
+    a reply that quotes one, does not match.
+    """
+    lines = clean_output.rstrip().splitlines()[-HOOKS_REVIEW_BOTTOM_LINES:]
+    rows = [" ".join(line.split()) for line in lines]
+    if not rows:
+        return False
+    if rows[-1] in HOOKS_MENU_FOOTERS:
+        return HOOKS_MENU_HEADER in rows
+    title, subtitle = HOOKS_PANEL_HEADER
+    return rows[-1] in HOOKS_PANEL_FOOTERS and any(
+        row == title and below.startswith(subtitle) for row, below in zip(rows, rows[1:])
+    )
+
+
+def _startup_state(clean_output: str) -> Optional[str]:
+    """``"hooks"`` for a live hooks review, else :func:`_live_startup_block`'s answer.
+
+    The hooks review is asked first because it only matches as the lowest thing
+    drawn, which is the rule that decides between the other blocks.
+    """
+    if _hooks_review_on_screen(clean_output):
+        return "hooks"
+    return _live_startup_block("\n".join(clean_output.splitlines()[-STARTUP_PROMPT_BOTTOM_LINES:]))
 
 
 def _modal_line_content(line: str) -> Optional[str]:
@@ -2308,8 +2374,8 @@ class CodexProvider(BaseProvider):
         """Dismiss startup prompts that block readiness.
 
         Returns ``"settled"`` when startup reached a state the caller may build
-        on (idle composer, first-run login menu, or the idle gap elapsing on a
-        frame with no dialog), ``"blocked"`` when the outer cap was reached
+        on (idle composer, first-run login menu, hooks review, or the idle gap
+        elapsing on a frame with no dialog), ``"blocked"`` when the outer cap was reached
         with a trust/update dialog or a half-drawn modal still on screen (a
         dismissal key was ignored or the redraw stalled), and ``"unresolved"``
         when the cap was reached on a frame this handler does not recognise.
@@ -2400,7 +2466,7 @@ class CodexProvider(BaseProvider):
             # so a block that is live is always the one dismissed, a block that is
             # dismissed-but-still-rendered still blocks every exit, and stale copy
             # above the live block is invisible rather than merely tolerated.
-            live = _live_startup_block(bottom_region)
+            live = _startup_state(clean_output)
             last_state = live
 
             if live == "trust" and not trust_dismissed:
@@ -2489,6 +2555,13 @@ class CodexProvider(BaseProvider):
                 logger.info(
                     "Codex first-run login menu detected — startup is settled, leaving the "
                     "menu for the operator to answer"
+                )
+                return "settled"
+            # The hooks review is settled in the same way, and is not ours to answer.
+            if live == "hooks":
+                logger.info(
+                    "Codex hooks review detected — startup is settled, leaving the "
+                    "trust decision to the operator"
                 )
                 return "settled"
             # Exit when the bottom region shows the idle composer prompt AND no
@@ -2588,8 +2661,7 @@ class CodexProvider(BaseProvider):
         if not output:
             return None
         clean_output = strip_terminal_escapes(re.sub(ANSI_CODE_PATTERN, "", output))
-        bottom_region = "\n".join(clean_output.splitlines()[-STARTUP_PROMPT_BOTTOM_LINES:])
-        return _live_startup_block(bottom_region)
+        return _startup_state(clean_output)
 
     def _try_load_profile(self):
         """Best-effort profile load for timeout resolution only.
@@ -2702,7 +2774,8 @@ class CodexProvider(BaseProvider):
                 raise ProviderError(config_error)
 
         # WAITING_USER_ANSWER is included here specifically for the first-run login/auth
-        # menu (see LOGIN_MENU_PATTERN's own comment) — an account with no credentials
+        # menu (see LOGIN_MENU_PATTERN's own comment), and for the hooks review
+        # (see HOOKS_MENU_HEADER) — an account with no credentials
         # configured yet is a real, expected state at this exact point (trust/update
         # dialogs above are already auto-dismissed by _handle_trust_prompt, so nothing
         # else should legitimately produce WAITING_USER_ANSWER this early), not a failure.
@@ -2744,9 +2817,9 @@ class CodexProvider(BaseProvider):
             # a number the code never used.
             raise TimeoutError(f"Codex initialization timed out after {init_timeout}s")
 
-        # WAITING_USER_ANSWER satisfied the wait; only the login menu is entitled
-        # to. A trust/update dialog that appeared after the handler returned (or
-        # a modal mid-redraw) is a failed start, not a settled one. But a
+        # WAITING_USER_ANSWER satisfied the wait; only the login menu and the hooks
+        # review are entitled to. A trust/update dialog that appeared after the
+        # handler returned (or a modal mid-redraw) is a failed start, not a settled one. But a
         # transitional frame is not condemned on one read: it may be the login
         # menu (or the composer) caught between redraw writes at this exact
         # instant, so it gets re-read -- the same hold the startup handler gives
@@ -2877,6 +2950,11 @@ class CodexProvider(BaseProvider):
         # on herdr the buffer is never fed, so buffer parsing can't leave UNKNOWN.
         native = self._resolve_native_status(output)
         if native is not None:
+            if (
+                native in (TerminalStatus.IDLE, TerminalStatus.COMPLETED)
+                and self._pane_shows_hooks_review()
+            ):
+                return TerminalStatus.WAITING_USER_ANSWER
             return native
 
         # herdr never pushes a buffer (pipe_pane is a no-op there); read live
@@ -2917,6 +2995,20 @@ class CodexProvider(BaseProvider):
         ):
             return TerminalStatus.ERROR
         return status
+
+    def _pane_shows_hooks_review(self) -> bool:
+        """Read the pane for a hooks review that a ready native status did not report.
+
+        A failed read answers False: the native status then stands, as before.
+        """
+        try:
+            pane = get_backend().get_history(
+                self.session_name, self.window_name, strip_escapes=True, visible_only=True
+            )
+        except Exception:
+            logger.debug("Could not read the pane for a Codex hooks review", exc_info=True)
+            return False
+        return isinstance(pane, str) and _hooks_review_on_screen(strip_terminal_escapes(pane))
 
     def _exited_to_shell(self, *, fresh: bool) -> bool:
         """Return True when the pane is back at the shell that ran before Codex.
@@ -3106,9 +3198,8 @@ class CodexProvider(BaseProvider):
         # in that ordering, so the option line a dismissed v0.130+ trust dialog
         # leaves above the composer is history, not a prompt (round-5 review of
         # #731). Bottom-anchored: a live dialog is in view by definition.
-        bottom_region = "\n".join(clean_output.splitlines()[-STARTUP_PROMPT_BOTTOM_LINES:])
-        startup_state = _live_startup_block(bottom_region)
-        if startup_state in ("trust", "update", "login"):
+        startup_state = _startup_state(clean_output)
+        if startup_state in ("trust", "update", "login", "hooks"):
             return TerminalStatus.WAITING_USER_ANSWER
         # ``transitional`` is a STARTUP-ONLY answer. It names a lone recognised
         # header with no completing footer/menu -- during startup that is a modal

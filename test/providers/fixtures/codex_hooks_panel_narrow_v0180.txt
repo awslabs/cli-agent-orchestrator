@@ -1,0 +1,40 @@
+
+  >_ OpenAI Codex (v0.180.0)
+     /tmp/project
+  permissions: YOLO mode
+
+  Tip: Press ^g to edit your current draft in an
+  external editor.
+
+
+  Hooks
+  Lifecycle hooks from config and enabled
+  plugins.
+
+  ⚠ 1 hook needs review before it can run.
+
+  Event               Active/Installed
+
+  PreToolUse          0/0
+  PermissionRequest   0/0
+  PostToolUse         0/0
+  PreCompact          0/0
+  PostCompact         0/0
+› SessionStart        0/1 !
+  SessionEnd          0/0
+  UserPromptSubmit    0/0
+↓
+
+  t trust all · enter review · esc close
+
+
+
+
+
+
+
+
+
+
+
+

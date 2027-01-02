@@ -381,6 +381,7 @@ PY
 - Command building is handled by `CodexProvider._build_codex_command()` which constructs the launch command with flags and optional `developer_instructions`.
 - A warm-up `echo ready` command is sent before launching Codex to prevent immediate exit in fresh tmux sessions.
 - Workspace trust prompts are auto-accepted by `CodexProvider._handle_trust_prompt()` during initialization.
+- The hooks review ("Hooks need review", and the "Hooks" table behind it) is never answered by CAO. The terminal reads `waiting_user_answer` until a person decides, and inbox messages stay queued.
 - Status detection uses a bottom-N-lines approach (`IDLE_PROMPT_TAIL_LINES = 5`) to check the last few lines for the idle prompt, since `--no-alt-screen` mode keeps history in scrollback.
 - `ASSISTANT_PREFIX_PATTERN` matches both `assistant:` (label style) and `•` (Codex bullet style) for detecting assistant responses after user messages.
 - `USER_PREFIX_PATTERN` matches both `You` (label style) and `› text` (Codex interactive prompt), using `[^\S\n]` to prevent crossing newline boundaries.

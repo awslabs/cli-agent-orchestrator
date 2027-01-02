@@ -74,7 +74,11 @@ ENUM_SUBSET_ALLOWLIST = {
         "cli_agent_orchestrator/providers/codex.py",
         "TerminalStatus",
         "COMPLETED, IDLE",
-    ): "launch readiness gate: the CLI has reached a prompt",
+    ): (
+        2,
+        "the CLI has reached a prompt: the launch readiness gate, and herdr's"
+        " ready state that a hooks review on screen overrides",
+    ),
     (
         "cli_agent_orchestrator/providers/copilot_cli.py",
         "TerminalStatus",

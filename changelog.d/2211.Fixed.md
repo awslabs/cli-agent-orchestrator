@@ -1,0 +1,1 @@
+- Codex: when Codex stops at startup to have new or changed hooks reviewed ("Hooks need review", or the "Hooks" table behind it), the terminal now reads `waiting_user_answer` and inbox messages stay queued until a person decides. Before, the first message was typed into that screen and lost. CAO never answers it.
