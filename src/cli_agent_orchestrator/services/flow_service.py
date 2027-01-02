@@ -11,7 +11,7 @@ import subprocess
 import tempfile
 from datetime import datetime, timedelta, timezone, tzinfo
 from pathlib import Path
-from typing import Any, Dict, List, Mapping, Optional, Tuple, TypedDict, cast
+from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple, TypedDict, cast
 
 import frontmatter  # type: ignore
 from apscheduler.triggers.cron import CronTrigger  # type: ignore
@@ -559,8 +559,24 @@ def _stop_recycled_pipelines(terminals: List[Dict[str, Any]]) -> List[str]:
     return stopped_ids
 
 
-async def execute_flow(name: str) -> bool:
-    """Execute flow: run script, render prompt, launch session."""
+async def execute_flow(
+    name: str,
+    *,
+    is_busy_elsewhere: Optional[Callable[[Optional[str]], bool]] = None,
+    on_busy: Optional[Callable[[], None]] = None,
+) -> bool:
+    """Execute flow: run script, render prompt, launch session.
+
+    Args:
+        name: The flow to execute.
+        is_busy_elsewhere: Checks another process and confirms the same terminal still holds
+            the session before recycling it. Gets ``None`` for a live session without a
+            terminal row. Used off the event loop by callers outside cao-server.
+        on_busy: Called when the run is skipped because the session is busy.
+
+    Returns:
+        False when the run was skipped, True when the prompt was sent to a new session.
+    """
     try:
         logger.info(f"Executing flow: {name}")
         flow = get_flow(name)
@@ -653,8 +669,15 @@ async def execute_flow(name: str) -> bool:
             # Off the loop: get_status() can fork a tmux capture-pane for a
             # PROCESSING terminal (status_monitor.py's stale-PROCESSING
             # fallback), and execute_flow runs on the shared event loop.
-            if conductor and await asyncio.to_thread(_is_terminal_busy, conductor["id"]):
+            if (conductor and await asyncio.to_thread(_is_terminal_busy, conductor["id"])) or (
+                is_busy_elsewhere is not None
+                and await asyncio.to_thread(
+                    is_busy_elsewhere, conductor["id"] if conductor else None
+                )
+            ):
                 logger.info(f"Flow {name}: session {session_name} is busy, skipping")
+                if on_busy is not None:
+                    on_busy()
                 return False
             stopped_ids = await asyncio.to_thread(_stop_recycled_pipelines, terminals)
             backend.kill_session(session_name)

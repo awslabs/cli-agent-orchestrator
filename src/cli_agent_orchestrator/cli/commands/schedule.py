@@ -1,11 +1,21 @@
 """Schedule commands for CLI Agent Orchestrator (scheduled agent flows)."""
 
 import asyncio
+import threading
+from concurrent.futures import Future
+from datetime import datetime, timezone
+from typing import Callable, Optional
 
 import click
+from urllib3.exceptions import MaxRetryError, NewConnectionError
 
 from cli_agent_orchestrator.clients.database import init_db
+from cli_agent_orchestrator.constants import API_BASE_URL, MCP_REQUEST_TIMEOUT
+from cli_agent_orchestrator.models.terminal import TerminalStatus
 from cli_agent_orchestrator.services import flow_service
+from cli_agent_orchestrator.services.session_service import list_current_session_terminals
+from cli_agent_orchestrator.utils import api_http
+from cli_agent_orchestrator.utils.init_allowance import init_allowance
 
 
 @click.group()
@@ -94,7 +104,72 @@ def enable(name):
         raise click.ClickException(str(e))
 
 
-async def _run_flow_with_pipeline(name):
+def _end_session_hint(flow_name: str) -> str:
+    """How to end the flow's session when cao-server can't do it."""
+    return (
+        f"\"tmux kill-session -t '=cao-flow-{flow_name}'\", or close the workspace "
+        f"cao-flow-{flow_name} on Herdr"
+    )
+
+
+def _get_within(url: str, seconds: float) -> api_http.Response:
+    """GET ``url`` and raise ``Timeout`` if the whole answer takes longer than ``seconds``.
+
+    The timeout of Requests limits only the wait for the next piece of an answer. The thread
+    is a daemon, so an unfinished request ends with the command.
+    """
+    answer: Future[api_http.Response] = Future()
+
+    def ask() -> None:
+        try:
+            # A refusal after a redirect says nothing about cao-server, so do not follow one.
+            answer.set_result(api_http.get(url, timeout=seconds, allow_redirects=False))
+        except Exception as e:
+            answer.set_exception(e)
+
+    threading.Thread(target=ask, daemon=True).start()
+    try:
+        return answer.result(timeout=seconds)
+    except TimeoutError as e:
+        raise api_http.exceptions.Timeout(f"no complete answer in {seconds} seconds") from e
+
+
+def _server_status(flow_name: str, terminal_id: str) -> Optional[TerminalStatus]:
+    """Ask cao-server for the status of ``terminal_id``, ``None`` without a server or a row.
+
+    This process never watched that terminal. On tmux its own status monitor reads
+    ``unknown``, and on Herdr it can't know that the server still waits for the last output.
+    A refused connection or the server's own not-found reply permits a local run. Other
+    failed reads stop the run, a 404 for an unreadable row or from a proxy included.
+    """
+    try:
+        response = _get_within(f"{API_BASE_URL}/terminals/{terminal_id}", MCP_REQUEST_TIMEOUT)
+        if 300 <= response.status_code < 400:
+            raise ValueError(f"the answer was a redirect (HTTP {response.status_code})")
+        not_found = {"detail": f"Terminal '{terminal_id}' not found"}
+        if response.status_code == 404 and response.json() == not_found:
+            return None
+        response.raise_for_status()
+        return TerminalStatus(response.json()["status"])
+    except (api_http.exceptions.RequestException, ValueError, KeyError, TypeError) as e:
+        # Requests wraps urllib3's connection attempt error in the first argument.
+        retry = e.args[0] if isinstance(e, api_http.exceptions.ConnectionError) and e.args else None
+        if isinstance(retry, MaxRetryError):
+            reason = retry.reason
+            if isinstance(reason, NewConnectionError) and isinstance(
+                reason.__cause__ or reason.__context__, ConnectionRefusedError
+            ):
+                return None
+        raise click.ClickException(
+            f"Could not ask cao-server if the flow's last agent (terminal {terminal_id}) is still "
+            f"working: {e}. Its session was not replaced. Try again when cao-server answers, or end "
+            f"that session without it: {_end_session_hint(flow_name)}."
+        ) from e
+
+
+async def _run_flow_with_pipeline(
+    name: str, is_busy_elsewhere: Callable[[Optional[str]], bool], on_busy: Callable[[], None]
+) -> bool:
     """Run a flow with the in-process event pipeline bootstrapped.
 
     ``execute_flow`` -> ``create_terminal`` -> ``provider.initialize`` relies on
@@ -112,7 +187,9 @@ async def _run_flow_with_pipeline(name):
     status_task = asyncio.create_task(status_monitor.run())
     log_task = asyncio.create_task(log_writer.run())
     try:
-        return await flow_service.execute_flow(name)
+        return await flow_service.execute_flow(
+            name, is_busy_elsewhere=is_busy_elsewhere, on_busy=on_busy
+        )
     finally:
         status_task.cancel()
         log_task.cancel()
@@ -121,16 +198,53 @@ async def _run_flow_with_pipeline(name):
 
 @schedule.command()
 @click.argument("name")
-def run(name):
-    """Manually run a flow."""
+def run(name: str) -> None:
+    """Manually run a flow.
+
+    Skipped if the previous flow session is busy.
+    """
     init_db()
+    busy = False
+    session_name = f"cao-flow-{name}"
+
+    def mark_busy() -> None:
+        nonlocal busy
+        busy = True
+
+    def session_is_busy(terminal_id: Optional[str]) -> bool:
+        if terminal_id is None:
+            # A session is created before its terminal row, so another run can be starting it.
+            raise click.ClickException(
+                f"Session {session_name} has no terminal record, so another run may be starting "
+                f"it. It was not replaced. Try again, or if it stays like this, end that "
+                f"session: {_end_session_hint(name)}."
+            )
+        status = _server_status(name, terminal_id)
+        busy = status == TerminalStatus.PROCESSING
+        if not busy:
+            current = list_current_session_terminals(session_name)
+            busy = bool(not current or current[0]["id"] != terminal_id)
+        if not busy and status == TerminalStatus.UNKNOWN:
+            # The row is written before the agent starts, and until then it has no status.
+            age = (datetime.now(timezone.utc) - current[0]["last_active"]).total_seconds()
+            wait = init_allowance(current[0]["agent_profile"]) - int(age)
+            if wait > 0:
+                raise click.ClickException(
+                    f"cao-server has no status for the agent in session {session_name}, so it may "
+                    f"still be starting. It was not replaced. Try again in {wait} seconds, or "
+                    f"first run 'cao shutdown --session {session_name}'."
+                )
+        return busy
+
     try:
         # execute_flow is async in the event-driven architecture (it awaits the
         # async create_terminal); drive it to completion from this sync command
         # with the event pipeline bootstrapped (see _run_flow_with_pipeline).
-        executed = asyncio.run(_run_flow_with_pipeline(name))
+        executed = asyncio.run(_run_flow_with_pipeline(name, session_is_busy, mark_busy))
         if executed:
             click.echo(f"Flow '{name}' executed successfully")
+        elif busy:
+            click.echo(f"Flow '{name}' skipped (session {session_name} is busy)")
         else:
             click.echo(f"Flow '{name}' skipped (execute=false)")
     except Exception as e:
