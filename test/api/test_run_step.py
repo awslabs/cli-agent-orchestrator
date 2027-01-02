@@ -580,6 +580,23 @@ class TestRunStepEndpoint:
         assert (detail["kind"], detail["retryable"]) == ("identity_pending", True)
         assert "Retry when it is ready" in detail["message"]
 
+    def test_a_reused_kiro_terminal_with_another_agent_is_a_409_that_is_not_retryable(self, client):
+        """#1135: a person has to switch the agent back first, so a retry cannot help."""
+        from cli_agent_orchestrator.models.terminal import TerminalInputBlockedReason
+        from cli_agent_orchestrator.services.terminal_service import TerminalInputBlockedError
+
+        refusal = TerminalInputBlockedError(
+            "Terminal abc12345: The Kiro agent in this terminal is now 'Plan'",
+            reason=TerminalInputBlockedReason.AGENT_CHANGED,
+        )
+        with patch(_RUN_STEP, new=AsyncMock(side_effect=refusal)):
+            resp = client.post(TERMINALS_RUN_STEP_ROUTE, json=_body())
+
+        assert resp.status_code == 409
+        detail = resp.json()["detail"]
+        assert (detail["kind"], detail["retryable"]) == ("agent_changed", False)
+        assert "is now 'Plan'" in detail["message"]
+
     def test_a_reused_kiro_terminal_whose_init_ended_unverified_stays_504(self, client):
         """The permanent refusal is not retryable; it keeps the timeout shape."""
         from cli_agent_orchestrator.models.terminal import (
