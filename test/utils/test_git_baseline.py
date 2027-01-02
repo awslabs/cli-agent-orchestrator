@@ -135,21 +135,19 @@ def test_untracked_file_replaced_by_fifo_before_open_returns_unavailable_without
 
     monkeypatch.setattr(os, "lstat", _replace_after_entry_validation)
     result = []
-    completed = threading.Event()
 
     def _derive():
         result.append(git_baseline.derive_baseline(str(tmp_path)))
-        completed.set()
 
     worker = threading.Thread(target=_derive, daemon=True)
     worker.start()
-    try:
-        assert completed.wait(1), "opening the replacement FIFO must not block baseline derivation"
-    finally:
-        if worker.is_alive():
-            writer = os.open(untracked_path, os.O_WRONLY | os.O_NONBLOCK)
-            os.close(writer)
-        worker.join(timeout=1)
+    worker.join(timeout=30)  # Long, because git runs in it too. Only a hang takes all of it.
+    blocked = worker.is_alive()
+    if blocked:
+        # Let the thread go. Opened for both, a FIFO needs nobody at the other end.
+        os.close(os.open(untracked_path, os.O_RDWR | os.O_NONBLOCK))
+        worker.join(timeout=5)
+    assert not blocked, "opening the replacement FIFO must not block baseline derivation"
 
     assert result == [
         {
