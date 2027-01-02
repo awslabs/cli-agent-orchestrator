@@ -1,4 +1,4 @@
-"""Turn recalled notes into cards: one short summary per note, in the same order (#1329).
+"""Card recall returns one card per note, in the same order (#1329).
 
 Pure text work: no file, database, settings or network access. The input is what recall
 already returned to this caller, after every filter, so a card can only show text the
