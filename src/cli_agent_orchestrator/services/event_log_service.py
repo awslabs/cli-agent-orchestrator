@@ -25,6 +25,32 @@ RING_CAPACITY = 500
 # Events older than this are excluded from ``history()`` results.
 TTL = timedelta(hours=24)
 
+# When this process started, taken as this module is first imported (``api/main.py`` imports it
+# at load, before any request). Every event in a ring was appended by this process, so all of
+# them are at or after this time; ``event_history`` reads the journal for the time before it.
+STARTED_AT = datetime.now(timezone.utc)
+
+
+def parse_since(since: Optional[str]) -> Optional[datetime]:
+    """Parse a ``since`` lower bound into an aware datetime, or ``None`` for no filter.
+
+    The value is compared chronologically, not as a string: lexicographic comparison of
+    ISO-8601 is unreliable across valid forms (``Z`` vs ``+00:00``, differing fractional
+    precision). ``Z`` is normalized to ``+00:00`` for Python 3.10 (whose ``fromisoformat`` does
+    not accept the ``Z`` suffix); a naive value is assumed UTC. An unparseable value is ignored
+    (no filter), consistent with the tolerant TTL handling that skips rows with bad timestamps.
+    """
+
+    if since is None:
+        return None
+    try:
+        since_dt = datetime.fromisoformat(since.replace("Z", "+00:00"))
+    except (ValueError, AttributeError):
+        return None
+    if since_dt.tzinfo is None:
+        since_dt = since_dt.replace(tzinfo=timezone.utc)
+    return since_dt
+
 
 class EventLog:
     """Thread-safe, bounded, time-windowed fleet event buffer.
@@ -101,19 +127,7 @@ class EventLog:
 
         cutoff = datetime.now(timezone.utc) - TTL
 
-        # Parse the ``since`` lower bound once into an aware datetime so the
-        # comparison below is chronological rather than lexicographic. ``Z`` is
-        # normalized to ``+00:00`` for Python 3.10 (whose ``fromisoformat`` does
-        # not accept the ``Z`` suffix); a naive value is assumed UTC.
-        since_dt: Optional[datetime] = None
-        if since is not None:
-            try:
-                since_dt = datetime.fromisoformat(since.replace("Z", "+00:00"))
-            except (ValueError, AttributeError):
-                since_dt = None
-            else:
-                if since_dt.tzinfo is None:
-                    since_dt = since_dt.replace(tzinfo=timezone.utc)
+        since_dt = parse_since(since)
 
         with self._lock:
             items = list(self._buf)

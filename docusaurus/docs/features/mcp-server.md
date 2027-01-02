@@ -114,7 +114,7 @@ cao config set apps.enabled true
 
 - `render_dashboard` / `render_agent_view` -- return snapshot HTML the host renders
 - `render_graph_view` -- opens the memory graph in the host
-- `cao_fetch_history` -- replay normalized events from the ring buffer
+- `cao_fetch_history` -- replay normalized events from the ring buffer, and from the event store for the time before a server restart
 - `subscribe_events` -- returns the live SSE endpoint descriptor
 - `submit_command` -- single mutation choke point (classifies, scope-checks, routes)
 

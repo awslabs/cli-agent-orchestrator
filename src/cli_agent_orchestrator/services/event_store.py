@@ -252,6 +252,59 @@ def read(
     }
 
 
+def read_newest(
+    *,
+    kinds: list[str],
+    after_ts: str,
+    before_ts: str,
+    limit: int,
+    before_seq: Optional[int] = None,
+) -> list[dict]:
+    """Rows of exactly these kinds with ``after_ts < ts < before_ts``, newest first.
+
+    Both bounds are UTC ISO-8601 strings in the form this module writes (compared as text).
+    ``before_seq`` continues from the last ``seq`` of an earlier page. Raises on an unreadable
+    store or payload: the caller decides what that means.
+    """
+    if not kinds or limit <= 0:
+        return []
+    migrate()
+    filters = ["ts > ?", "ts < ?", "kind IN (" + ", ".join("?" * len(kinds)) + ")"]
+    params: list[Any] = [after_ts, before_ts, *kinds]
+    if before_seq is not None:
+        filters.append("seq < ?")
+        params.append(before_seq)
+    with closing_transaction(_connect()) as conn:
+        rows = conn.execute(
+            "SELECT * FROM cao_events WHERE "
+            + " AND ".join(filters)
+            + " ORDER BY seq DESC LIMIT ?",
+            (*params, limit),
+        ).fetchall()
+    return [{**dict(row), "payload": json.loads(row["payload"])} for row in rows]
+
+
+def read_queued(inbox_ids: list[int]) -> dict[int, dict]:
+    """The ``message.queued`` payload of each of these inbox ids that still has a row."""
+    found: dict[int, dict] = {}
+    if not inbox_ids:
+        return found
+    migrate()
+    with closing_transaction(_connect()) as conn:
+        for start in range(0, len(inbox_ids), 500):
+            chunk = [str(i) for i in inbox_ids[start : start + 500]]
+            rows = conn.execute(
+                "SELECT subject_id, payload FROM cao_events WHERE kind = 'message.queued' "
+                "AND subject_type = 'message' AND subject_id IN ("
+                + ", ".join("?" * len(chunk))
+                + ")",
+                chunk,
+            ).fetchall()
+            for row in rows:
+                found[int(row["subject_id"])] = json.loads(row["payload"])
+    return found
+
+
 def sweep(*, retention_days: int, retention_max_rows: int) -> int:
     """Prune by both age and row count, retaining AUTOINCREMENT's high-water mark."""
     if not get_event_settings()["enabled"]:

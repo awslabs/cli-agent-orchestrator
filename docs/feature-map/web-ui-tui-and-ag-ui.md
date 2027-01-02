@@ -52,6 +52,12 @@
   event or message ID. Evicting old entries cannot cause reuse of a generated
   ID. IDs supplied by upstream events can overlap with generated IDs.
 
+- `GET /events/history` (MCP Apps, default off) returns events from before the last server start
+  as well as the ring's: session and terminal starts and ends and messages sent through the inbox
+  come from the durable journal, with `detail.source == "journal"`. UI cards and status changes
+  are live only.
+  Details: [mcp-apps.md](../mcp-apps.md#history-across-a-restart).
+
 ## How a user reaches it
 
 - Tap the phone bottom bar or open `#/inbox`, `#/more` or `#/new`. Cancel or a
@@ -78,6 +84,17 @@
 
 ## How to drive it
 
+To check history across a restart, run (no server needed):
+
+```bash
+uv run --all-extras pytest -q -o addopts='' -p no:cacheprovider test/services/test_event_history.py test/api/test_events_history_durable.py
+```
+
+Expect all to pass. Live: start a throwaway `cao-server` with `CAO_MCP_APPS_ENABLED=true` (own HOME,
+`CAO_HOME_DIR`, `TMUX_TMPDIR` and port), launch a `mock_cli` session, restart the server, then
+`curl -s localhost:$PORT/events/history`. Events from before the restart have
+`"source": "journal"` in `detail`; on a build without this change the list is empty.
+
 ```bash
 uv run --python 3.12 --all-extras pytest -q -o addopts='' -p no:cacheprovider test/api/test_prompt_answer_route.py test/api/test_scope_coverage.py::test_prompt_answer_requires_write_scope
 ```
@@ -103,6 +120,19 @@ npm --prefix web test -- --run src/test/agent-description-views.test.tsx src/tes
 Expect the marker on ephemeral terminal rows only.
 
 ## What usually lies
+
+- Symptom: `/events/history` after a restart lacks the first message an `assign` gave a worker
+  or the task message of a `handoff`, or shows a message with `orchestration_type: null`. Cause:
+  that first prompt and that task message are pasted straight into the terminal and never go
+  through the inbox, so the journal has no row for them; a reply queued without a type has none.
+  Fix: none; it is live only.
+- Symptom: a replayed terminal event has `session_name: null`. Cause: no launch record fits the
+  event's time (a launch from before records existed, or a pruned one), or a record from an older
+  version was saved just after the event and the terminal id was reused within 60 s. It is left
+  unknown on purpose.
+- Symptom: `/events/history` answers with `"incomplete": "journal_unreadable"`. Cause: the event
+  store could not be read; the events are the in-memory ring's only. Look for the WARNING
+  "Event history: the journal could not be read" in the server log.
 
 - Symptom: old terminal text disappears after input. Cause: the latest rolling
   buffer is not full history. Fix: use the live terminal or on-disk log for
