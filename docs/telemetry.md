@@ -164,13 +164,18 @@ A service manager can stop all processes of a service together; systemd does so 
 (`KillMode=control-group`). Then each restart of cao-server also stops the receiver that it started.
 The new cao-server starts a new one at once, on the same port, and running agents go on sending to
 it, but records from the time between can be lost. To avoid that, run the receiver as a service of
-its own. cao-server finds it and starts none.
+its own. It must run as the user of cao-server and with the same `CAO_HOME_DIR`; then cao-server finds
+it and starts none. Otherwise cao-server doesn't see it and starts its own.
 
 ```ini
 [Unit]
 Before=cao-server.service
 
 [Service]
+# The user of cao-server. Leave this line out in a user unit (systemctl --user).
+User=<user of cao-server>
+# Only if cao-server has a CAO_HOME_DIR: the same value.
+Environment=CAO_HOME_DIR=/path/to/cao-home
 ExecStart=/path/to/cao-telemetry-receiver
 Restart=always
 RestartSec=30

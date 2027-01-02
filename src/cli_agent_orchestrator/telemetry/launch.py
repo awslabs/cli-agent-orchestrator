@@ -46,11 +46,13 @@ ENDED = "the receiver that cao-server started ended with an error, see telemetry
 # Status 7 if HOME is the argument, no proxy is in the way (see ``intake.proxies_in_the_way``) and
 # Claude Code's names are unset. Not 0: an ``awk`` that isn't one must not give the key.
 # ENVIRON and not ``env``: a value can hold a line break. No exclamation mark: bash would expand it.
+# Where this differs from the Python rule it is stricter: a proxy's name in any case, ASCII spaces.
 _CHECK = (
-    "BEGIN{for(k in ENVIRON){v=ENVIRON[k];k=tolower(k);"
+    "BEGIN{for(k in ENVIRON){v=ENVIRON[k];"
+    r'if(k~/^(no_proxy|NO_PROXY)$/){gsub(/[\t\n\r\f\v]/," ",v);'
+    r"if(v~/(^|[, ])127\.0\.0\.1([, ]|$)|^ *\* *$/)n=1;else m=1}k=tolower(k);"
     "if(k~/^claude_(config_dir|code_enable_telemetry)$/)u=1;"
-    "if(k~/^(https?|all)_proxy$/&&length(v))p=1;"
-    r'if(k=="no_proxy"){if(v~/(^|[, ])127\.0\.0\.1([, ]|$)|^ *\* *$/)n=1;else m=1}}'
+    "if(k~/^(https?|all)_proxy$/&&length(v))p=1}"
     'exit(u+p*(m+1-n)==0&&ENVIRON["HOME"]""==ARGV[1]""?7:1)}'
 )
 _child: Optional["subprocess.Popen[bytes]"] = None

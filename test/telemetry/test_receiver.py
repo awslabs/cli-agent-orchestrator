@@ -285,6 +285,41 @@ def test_an_agent_of_cao_is_named_and_its_coverage_shown_and_written(server, hom
     assert launch.coverage_of("abab0007")["state"] == "intake_unavailable"
 
 
+PROFILES = {
+    "d": True,
+    "a" * 64: True,
+    "a" * 65: False,
+    "dev-12345": True,
+    "dev-123456": False,
+    "123456789012": False,
+    "Dev_1.2-x": True,
+    ".dev": False,
+    "team/dev": False,
+    "d\u00e9v": False,
+    "dev\u0661": False,  # A digit, but not 0-9.
+    "dev\n": False,
+    "": False,
+}
+
+
+@pytest.mark.parametrize("profile", PROFILES)
+def test_only_a_plain_profile_name_gets_into_the_file(server, home, profile):
+    """A name can say who someone is. The record itself is stored in every case."""
+    register(until=None, started=time.time(), agent_profile=profile)
+    assert send(url(), export([0]).SerializeToString()) == 200
+    server.tick()  # The line about the coverage names the agent too.
+    logs = [line["resourceLogs"] for line in lines(home)]
+    found = [
+        {item["key"]: item["value"] for item in one["resource"]["attributes"]}
+        for one in (log for part in logs for log in part)
+    ]
+    assert len(found) == 2
+    for facts in found:
+        assert facts["cao.terminal.id"] == {"stringValue": AGENT}
+        expected = {"stringValue": profile} if PROFILES[profile] else None
+        assert facts.get("cao.agent.profile") == expected
+
+
 @pytest.mark.parametrize("layout", ["one scope", "two batches", "two scopes", "equal timestamps"])
 def test_clear_needs_one_export_to_prove_a_contiguous_transition(server, monkeypatch, layout):
     register(until=None, started=time.time())

@@ -226,6 +226,8 @@ START_UP = {
     "a proxy with a way around": ("export HTTPS_PROXY=PLANT NO_PROXY=x,127.0.0.1", True),
     "one of two lists": ("export https_proxy=PLANT NO_PROXY=127.0.0.1 no_proxy=x", False),
     "a similar address": ("export http_proxy=PLANT NO_PROXY=127.0.0.10,127x0.0.1", False),
+    "a list with a name in mixed case": ("export http_proxy=PLANT No_Proxy=127.0.0.1", False),
+    "a list with a tab": ("export http_proxy=PLANT NO_PROXY='x\t127.0.0.1'", True),
     "a list in another value": ("export http_proxy=PLANT X='\nNO_PROXY=127.0.0.1\n'", False),
     "another home": ("export HOME=/PLANT", False),
     "no home": ("unset HOME", False),
@@ -259,6 +261,21 @@ async def test_the_agents_own_shell_decides(running, shell, name):
     assert said() == (("waiting", None) if free else ("kept_elsewhere", telemetry.OTHER_ROUTE))
     path = intake.launches_dir() / f"{AGENT}.settings.json"
     assert keys() == [path] and ("/ingest/" in path.read_text()) == free
+
+
+LISTS = ("", "x", "127.0.0.1", "127.0.0.10", "*", "x,*", "*,", " \t*\n", ",,127.0.0.1")
+LISTS += tuple(f"x{space}127.0.0.1{space}y" for space in " \t\n\r\f\v,;")
+
+
+@pytest.mark.parametrize("proxy", ["http_proxy", "HTTPS_PROXY", "all_proxy"])
+@pytest.mark.parametrize("name", ["no_proxy", "NO_PROXY", "No_Proxy", "nO_pROXY"])
+def test_the_shell_and_python_have_one_proxy_rule(name, proxy):
+    """The line that the agent's shell runs, and ``--connect-claude``, on the same variables."""
+    for text, more in product(LISTS, ({}, {"NO_PROXY": "127.0.0.1"}, {"no_proxy": "x"})):
+        variables = {proxy: "PLANT", **more, name: text}
+        command = [shutil.which("awk"), telemetry._CHECK, "/home"]
+        status = subprocess.run(command, env={"HOME": "/home", **variables}).returncode
+        assert status == (1 if intake.proxies_in_the_way(variables) else 7), variables
 
 
 @pytest.mark.asyncio

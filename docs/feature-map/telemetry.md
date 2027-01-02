@@ -40,7 +40,7 @@ fake claude ready
 
 ## What usually lies
 
-- **The port can answer before the receiver is ready.** Another program can take the saved port.
+- **The saved port answers, but another program holds it.**
   CAO checks the lock holder (`_receiver` in `telemetry/intake.py`). Free the port, or follow
   the steps for changing it in [the receiver guide](../telemetry.md#the-receiver).
 - **The launch says `kept_elsewhere`.** CAO preserves a telemetry or proxy route from user, project
