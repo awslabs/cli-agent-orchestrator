@@ -772,7 +772,8 @@ class IdempotentCreateFailed(Exception):
     create has already been rolled back; this allocates nothing.
 
     ``terminal_id`` is set when that rollback kept the failed terminal's row
-    because its provider deferred cleanup (issue #943): the row is then the
+    because its cleanup was incomplete -- a deferred provider cleanup (issue
+    #943) or a FIFO reader that would not stop (#1483): the row is then the
     only handle an operator has to find and delete it.
 
     ``detail`` is the caller-facing message, kept as its own field so the 424
@@ -792,8 +793,9 @@ def _failed_replay_error(
     """Build the replay's error for a failed original, naming a retained row.
 
     The waiter settles only after the original's rollback, so a row that still
-    exists here was kept on purpose (a deferred provider cleanup) and is
-    surfaced so it can be removed (issue #943).
+    exists here was kept on purpose (its cleanup is incomplete: a deferred
+    provider cleanup, or a FIFO reader that would not stop) and is surfaced so
+    it can be removed (issue #943).
     """
     message = (
         f"terminal {terminal_id!r} for idempotency_key "
@@ -811,8 +813,8 @@ def _failed_replay_error(
             terminal_id=terminal_id,
         )
     return IdempotentCreateFailed(
-        f"{message}; its terminal record was retained because provider cleanup was "
-        "deferred: delete it using this terminal_id",
+        f"{message}; its terminal record was retained because its cleanup was "
+        "incomplete: delete it using this terminal_id",
         terminal_id=terminal_id,
     )
 
@@ -1808,6 +1810,7 @@ def _roll_back_cancelled_create(
     window_name: str,
     *,
     created_session: bool,
+    storage_key: Optional[str] = None,
 ) -> None:
     """Undo a create whose awaiter was cancelled AFTER the worker succeeded.
 
@@ -1836,6 +1839,12 @@ def _roll_back_cancelled_create(
     only retry handle and is kept, as ``dismantle_terminal_runtime`` keeps it.
     For both, only an explicit ``False`` counts: a raised error does not keep
     the row (the provider's error is logged; the reader's is ignored).
+
+    A retained row is a retry handle for DELETE, not a replayable create, so the
+    retained path drops this create's idempotency-key mapping exactly like
+    ``_roll_back_failed_create``'s (review on PR #1592): with the mapping left
+    standing and the waiter gone, a same-key replay would find the row and hand
+    the dead terminal back as a success.
 
     Best-effort like its sibling: the cancellation is already propagating and
     is what the caller must see.
@@ -1869,6 +1878,11 @@ def _roll_back_cancelled_create(
                 "retaining terminal metadata for retry",
                 terminal_id,
             )
+            if storage_key is not None:
+                try:
+                    delete_idempotency_key(storage_key, terminal_id)
+                except Exception:
+                    pass  # Ignore cleanup errors
             return
         if not reader_complete:
             logger.warning(
@@ -1876,6 +1890,11 @@ def _roll_back_cancelled_create(
                 "retaining terminal metadata for retry",
                 terminal_id,
             )
+            if storage_key is not None:
+                try:
+                    delete_idempotency_key(storage_key, terminal_id)
+                except Exception:
+                    pass  # Ignore cleanup errors
             return
         try:
             db_delete_terminal(terminal_id, end_reason="launch_failed")
@@ -1928,13 +1947,16 @@ async def _finish_and_roll_back_cancelled_create(
     create_worker: "asyncio.Task[Tuple[str, bool, bool]]",
     session_name: str,
     terminal_id: str,
+    storage_key: Optional[str] = None,
 ) -> None:
     """Await the un-cancellable create worker, then compensate its outcome.
 
     If the worker RAISED, its locked closure already rolled the backend
     resource back and never wrote the row — nothing to do. If it RETURNED, it
     built a session/window and committed a row that no caller will ever hear
-    about; roll both back under the lifecycle lock.
+    about; roll both back under the lifecycle lock. ``storage_key`` rides along
+    so the compensation's retained-row path can drop the create's
+    idempotency-key mapping (review on PR #1592), like ``_roll_back_failed_create``.
     """
     try:
         window_name, session_created, _ = await create_worker
@@ -1946,6 +1968,7 @@ async def _finish_and_roll_back_cancelled_create(
         terminal_id,
         window_name,
         created_session=session_created,
+        storage_key=storage_key,
     )
 
 
@@ -1957,6 +1980,7 @@ def _roll_back_failed_create(
     session_created: bool,
     window_created: bool,
     worktree_repo_root: Optional[str],
+    storage_key: Optional[str] = None,
 ) -> None:
     """Undo everything a failed ``create_terminal`` built, in dependency order.
 
@@ -1984,21 +2008,33 @@ def _roll_back_failed_create(
        still writing it (Grok's updater can still be writing ``$GROK_HOME``
        while its initialization fails; its cleanup verifies no such process
        remains).
-    4. Registry row -- unless the provider deferred its cleanup (an explicit
-       ``False`` from ``cleanup_provider``), in which case the row is the only
-       retry handle and is retained so the failed terminal stays discoverable
-       and its deletion retryable rather than leaking credentials/config.
-       Idempotent (``DELETE ... WHERE id = ?``), a no-op when the failure
-       happened before the row was written.
+    4. Registry row -- unless a cleanup is incomplete: the provider deferred
+       its cleanup (an explicit ``False`` from ``cleanup_provider``), or
+       ``stop_reader`` returned ``False`` (its reader thread is still alive or
+       its FIFO is still on disk, and fifo_manager keeps it tracked for a
+       retry). In either case the row is the only retry handle and is retained
+       so the failed terminal stays discoverable and its deletion retryable
+       rather than leaking credentials/config, as ``dismantle_terminal_runtime``
+       and ``_roll_back_cancelled_create`` retain it. For both, only an explicit
+       ``False`` counts: a raised error does not keep the row (the provider's
+       error is logged; the reader's is ignored). Idempotent
+       (``DELETE ... WHERE id = ?``), a no-op when the failure happened before
+       the row was written. Two things the retained row does NOT retain: the
+       ephemeral claim is released whenever provider cleanup completed, even
+       here -- ``dismantle_terminal_runtime`` releases the same way (review on
+       PR #1592) -- and the create's idempotency-key mapping is dropped, so a
+       retry with that key creates a new terminal instead of replaying the
+       dead row as a successful one.
     5. Worktree -- a worktree created before a later step failed would
        otherwise survive as an orphan worktree + branch with no CAO-side
        record pointing at it.
     """
+    reader_complete = True
     if terminal_id is not None:
         _clear_deferred_init_external_owner_active(terminal_id)
         _clear_identity_check_in_flight(terminal_id)
         try:
-            fifo_manager.stop_reader(terminal_id)
+            reader_complete = fifo_manager.stop_reader(terminal_id) is not False
         except Exception:
             pass  # Ignore cleanup errors
         try:
@@ -2030,19 +2066,42 @@ def _roll_back_failed_create(
         # provider-manager failure. Only an explicit False is a Grok
         # cleanup deferral with enough information to retry safely.
         cleanup_complete = True
-    if cleanup_complete:
-        if terminal_id is not None:
-            ephemeral_service.release(terminal_id, "launch_failed")
+    if cleanup_complete and terminal_id is not None:
+        # Review on PR #1592: the ephemeral claim is released whenever provider
+        # cleanup completed, even when the row is retained below -- the claim
+        # must not outlive a terminal whose provider state is already gone.
+        # ``dismantle_terminal_runtime`` releases the same way: a FIFO reader
+        # that would not stop keeps the row for a retry, not the claim.
+        ephemeral_service.release(terminal_id, "launch_failed")
+    if cleanup_complete and reader_complete:
         try:
             if terminal_id is not None:
                 db_delete_terminal(terminal_id, end_reason="launch_failed")
         except Exception:
             pass  # Ignore cleanup errors
     elif terminal_id is not None:
-        logger.warning(
-            "Create rollback deferred Grok cleanup for %s; retaining terminal metadata for retry",
-            terminal_id,
-        )
+        if not cleanup_complete:
+            logger.warning(
+                "Create rollback deferred Grok cleanup for %s; retaining terminal metadata for retry",
+                terminal_id,
+            )
+        else:
+            logger.warning(
+                "Create rollback could not stop the FIFO reader for %s; "
+                "retaining terminal metadata for retry",
+                terminal_id,
+            )
+        # Review on PR #1592: a retained row is a retry handle for DELETE, not
+        # a replayable create. With the mapping left in place, a replay finds
+        # the row still standing and hands the dead terminal back as a
+        # successful replay. Drop it -- compare-and-delete, so a concurrent
+        # caller's fresh mapping is never erased -- and the retry creates a new
+        # terminal, as it does when the row itself is dropped.
+        if storage_key is not None:
+            try:
+                delete_idempotency_key(storage_key, terminal_id)
+            except Exception:
+                pass  # Ignore cleanup errors
     if worktree_repo_root is not None and terminal_id is not None:
         try:
             worktree_service.remove_worktree(worktree_repo_root, terminal_id)
@@ -4285,7 +4344,9 @@ async def _create_terminal_unguarded(
         except asyncio.CancelledError:
             if not create_worker.cancelled():
                 compensator = asyncio.ensure_future(
-                    _finish_and_roll_back_cancelled_create(create_worker, session_name, terminal_id)
+                    _finish_and_roll_back_cancelled_create(
+                        create_worker, session_name, terminal_id, storage_key=storage_key
+                    )
                 )
                 try:
                     await asyncio.shield(compensator)
@@ -4586,6 +4647,7 @@ async def _create_terminal_unguarded(
                 session_created=session_created,
                 window_created=window_created,
                 worktree_repo_root=worktree_repo_root,
+                storage_key=storage_key,
             )
         finally:
             if sync_init_waiter is not None:
