@@ -153,6 +153,7 @@ def test_force_include_roots_ship_whole_into_the_wheel(tmp_path: Path) -> None:
     )
 
     names = _build_wheel_members(tmp_path)
+    assert "cli_agent_orchestrator/clients/schema_v1.sql" in names
 
     missing = {root: sorted(files - names) for root, files in expected.items() if files - names}
     assert not missing, (

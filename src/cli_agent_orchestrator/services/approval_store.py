@@ -81,8 +81,8 @@ def _connect() -> sqlite3.Connection:
         require_writable_path,
     )
 
-    require_writable_path(DATABASE_FILE)
-    _migrate_workflow_plan_approval()
+    if require_writable_path(DATABASE_FILE) < 2:
+        _migrate_workflow_plan_approval()
     # The caller owns the connection and closes it (closing_transaction).
     return connect_checked(DATABASE_FILE)
 

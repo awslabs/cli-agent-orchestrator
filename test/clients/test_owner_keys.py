@@ -1,4 +1,4 @@
-"""Exercise the dormant owner-key migration on released databases."""
+"""Exercise the owner-key migration on released databases."""
 
 import json
 import re
@@ -161,8 +161,8 @@ def test_filled_releases_keep_data_and_table_rules(release, release_db):
             assert set(now) - set(names[table]) == set(OWNER) | (
                 {EXTRA[table]} if table in EXTRA else set()
             )
-            for name in OWNER:
-                assert now[name] == ("TEXT", 1, None)
+            for name, value in zip(OWNER, (tenant, principal), strict=True):
+                assert now[name] == ("TEXT", 1, repr(value))
             for name, rules in old_types[table].items():
                 assert now[name] == (("INTEGER", 1, "'0'") if name == "access_count" else rules), (
                     table,
@@ -482,7 +482,7 @@ def test_foreign_key_validation_checks_unchanged_children(legacy, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_start_never_rebuilds_owner_keys(release_db):
+async def test_version_one_start_skips_owner_key_rebuild(release_db):
     with (
         patch.object(migrations, "rebuild_owner_keys") as rebuild,
         _patched_lifespan(MagicMock(), []),

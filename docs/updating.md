@@ -66,10 +66,10 @@ On startup, CAO checks its numbered schema-migration record before modifying
 the database. An unrecorded existing database is backed up before the 2.5
 baseline is verified and stamped; future pending upgrades are backed up before
 their first migration. Backups are consistent SQLite snapshots in
-`CAO_HOME_DIR/db/backups/`, one per upgrade, with no automatic rotation. CAO
-refuses an upgrade if it cannot make and verify a backup, or if available space
-is less than twice the database file's size. Never use a live file copy as a
-backup: it can omit transactions or WAL data.
+`CAO_HOME_DIR/db/backups/`, with no automatic rotation. CAO refuses an upgrade
+if it cannot make and verify a backup. The [version 2 space check](#first-start-with-database-schema-version-2)
+applies to both migration steps and covers temporary files. A live file copy can omit
+transactions or WAL data.
 
 Other database-writing entry points check the record before writing, including
 the CLI, gateway and local memory paths. After a newer binary upgrades the
@@ -210,6 +210,53 @@ Review the recovered data before replacing the original database; move its
 `-journal`, `-wal` and `-shm` sidecars aside first.
 
 ## Restarting the server
+
+### First start with database schema version 2
+
+Before the first start, stop the server and every older CAO process that uses its
+database, including CLI jobs. Start the new server. The first start takes longer
+because CAO backs up an existing database in `db/backups/` and upgrades it to
+version 2. The database path, files and settings stay the same. This release
+supports local use only.
+If `db/backups/` is a symbolic link, replace the link with a real folder, then start again.
+
+Have six times the database size free if the database, backup and SQLite temp
+files share a volume. If SQLite temporary files are on a separate volume, have
+four times the size free there and twice the size free for the database. The volume containing
+`db/backups/` also needs space for one copy of the database.
+If the database and SQLite temporary files share a volume, allow five times the
+size for them together plus the space for the backup. If SQLite cannot find a
+usable temporary directory, set `SQLITE_TMPDIR` to one and retry.
+If the version 2 transaction fails, correct the reported problem and retry the
+current database. An interrupted transaction is rolled back by SQLite.
+
+### Go back after upgrading to version 2
+
+1. Stop the server and all CAO processes that use the database.
+2. With the new CLI, use `cao db status` and `cao db backups` to find the snapshot
+   from before the upgrade. `cao db status` shows the recorded backup path
+   next to the migration version. A `v0-to-v2` snapshot is for CAO 2.7 or
+   earlier. A `v1-to-v2` snapshot is for a CAO 3.0 beta. The snapshot contains
+   data only up to its timestamp.
+3. Move `CAO_HOME_DIR/db/cli-agent-orchestrator.db` and any matching `-journal`,
+   `-wal` and `-shm` files to a safe location. Copy the chosen snapshot to
+   `CAO_HOME_DIR/db/cli-agent-orchestrator.db`. Keep the snapshot and moved files.
+4. Reinstall and start the matching older release after the copy is in place.
+   Keep older releases away from the version 2 file.
+
+### Version 2 database changed by an older CAO
+
+CAO 2.7.0, 2.6.0 and 2.4.1 can open a version 2 database and remove ownership
+columns from `memory_metadata` or `project_aliases`. CAO 2.7.0 also empties the
+project alias cache. New tasks, events, and plan requests then fail in 2.7.0.
+
+If startup names a version 2 file and missing columns or tables, stop any older
+CAO processes using that file. The current release stops before startup repairs.
+Keep the current database and its journal files. They hold writes made after
+the upgrade backup. Do not restore that backup over the current database.
+Report the startup error to the CAO maintainers for repair guidance.
+
+### Normal restart
 
 Restart any running `cao-server` so it picks up the new version:
 

@@ -3,9 +3,12 @@
 import json as _json
 import logging
 import os
+import sqlite3
 import uuid
 from contextvars import ContextVar
 from datetime import datetime, timedelta, timezone
+from importlib.resources import files
+from pathlib import Path
 from threading import Lock
 from typing import (
     TYPE_CHECKING,
@@ -27,6 +30,7 @@ from sqlalchemy import (
     Boolean,
     CheckConstraint,
     DateTime,
+    FetchedValue,
     Float,
     Index,
     Integer,
@@ -39,12 +43,13 @@ from sqlalchemy import (
     event,
     exists,
     func,
+    inspect,
     literal_column,
     or_,
     text,
 )
 from sqlalchemy.exc import StatementError
-from sqlalchemy.orm import Session, aliased, declarative_base, sessionmaker
+from sqlalchemy.orm import Mapped, Session, aliased, declarative_base, mapped_column, sessionmaker
 from sqlalchemy.sql.expression import cast as sql_cast
 from sqlalchemy.types import TypeDecorator
 
@@ -92,6 +97,33 @@ _RUNNING_LEGACY_MIGRATION: ContextVar[bool] = ContextVar("running_legacy_migrati
 Base: Any = declarative_base()
 
 
+class TenantColumns:
+    # Legacy and scratch databases can omit the columns. On version 2 the database
+    # supplies its own defaults, without asking SQLite to return them on INSERT.
+    # Count a key column explicitly. query(Model).count() includes deferred columns.
+    tenant_id: Mapped[str | None] = mapped_column(
+        Text, deferred=True, server_default=FetchedValue()
+    )
+    __mapper_args__ = {"eager_defaults": False}
+
+
+class OwnerColumns(TenantColumns):
+    owner_principal_id: Mapped[str | None] = mapped_column(
+        Text, deferred=True, server_default=FetchedValue()
+    )
+
+
+_OWNERSHIP_COLUMNS = frozenset(("tenant_id", "owner_principal_id"))
+
+
+def model_public_fields(row: Any) -> Dict[str, Any]:
+    return {
+        column.name: getattr(row, column.name)
+        for column in row.__table__.columns
+        if column.name not in _OWNERSHIP_COLUMNS
+    }
+
+
 def _utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
@@ -119,7 +151,7 @@ class UTCDateTime(TypeDecorator):
         return as_utc(value)
 
 
-class SessionIncarnationModel(Base):
+class SessionIncarnationModel(OwnerColumns, Base):
     """Current logical lifetime of a reusable session name.
 
     Keep the pointer after teardown so retries cannot claim historical terminal
@@ -151,7 +183,7 @@ def _add_session_incarnation(db: Session, name: str, incarnation_id: str) -> Non
         db.add(SessionIncarnationModel(session_name=name, incarnation_id=incarnation_id))
 
 
-class EphemeralAgentModel(Base):
+class EphemeralAgentModel(OwnerColumns, Base):
     """Server-owned ephemeral registry with guarded lifecycle transitions."""
 
     __tablename__ = "ephemeral_agents"
@@ -183,14 +215,13 @@ def get_ephemeral_agent(name: str) -> Optional[Dict[str, Any]]:
     """Read registry facts without creating, claiming or modifying a row."""
     with SessionLocal() as db:
         row = db.query(EphemeralAgentModel).filter(EphemeralAgentModel.name == name).first()
-        if row is None:
-            return None
-        result = {
-            column.name: getattr(row, column.name)
-            for column in EphemeralAgentModel.__table__.columns
-        }
-        result["effective_tools"] = _json.loads(result["effective_tools"])
-        return result
+        return ephemeral_agent_dict(row) if row is not None else None
+
+
+def ephemeral_agent_dict(row: EphemeralAgentModel) -> Dict[str, Any]:
+    result = model_public_fields(row)
+    result["effective_tools"] = _json.loads(result["effective_tools"])
+    return result
 
 
 def _is_ephemeral_terminal(db: Any, terminal_id: str) -> bool:
@@ -226,7 +257,7 @@ def _ephemeral_terminal_ids(db: Any, terminal_query: Any) -> set[str]:
     }
 
 
-class TerminalModel(Base):
+class TerminalModel(OwnerColumns, Base):
     """SQLAlchemy model for terminal metadata only."""
 
     __tablename__ = "terminals"
@@ -362,7 +393,7 @@ class TerminalModel(Base):
     # terminal's spawn parent; it is not worth its price as a sort key.
 
 
-class MemoryBriefingRecordModel(Base):
+class MemoryBriefingRecordModel(OwnerColumns, Base):
     """Content-free assignment audit that survives worker teardown."""
 
     __tablename__ = "memory_briefing_records"
@@ -372,7 +403,7 @@ class MemoryBriefingRecordModel(Base):
     created_at = Column(UTCDateTime, nullable=False, default=_utcnow)
 
 
-class MemoryWriteEventModel(Base):
+class MemoryWriteEventModel(OwnerColumns, Base):
     """Content-free, source-terminal-bound store event or failed receipt marker."""
 
     __tablename__ = "memory_write_events"
@@ -386,11 +417,11 @@ class MemoryWriteEventModel(Base):
     created_at = Column(UTCDateTime, nullable=False, default=_utcnow)
 
 
-class MemoryUsageEventModel(Base):
+class MemoryUsageEventModel(OwnerColumns, Base):
     """One content-free receipt that an agent used memory, or a count of lost receipts.
 
     Written and pruned only by ``services/memory_usage_receipt.py``, over its own
-    short-wait connection; declared here so ``create_all`` makes the table.
+    short-wait connection. The version 1 SQL creates the table.
     """
 
     __tablename__ = "memory_usage_events"
@@ -415,7 +446,7 @@ class MemoryUsageEventModel(Base):
     )
 
 
-class MemoryUsageNoteModel(Base):
+class MemoryUsageNoteModel(TenantColumns, Base):
     """A note named by one ``memory_usage_events`` row. ``key`` is blank once forgotten."""
 
     __tablename__ = "memory_usage_notes"
@@ -431,14 +462,14 @@ class MemoryUsageNoteModel(Base):
     __table_args__ = (Index("ix_memory_usage_notes_key", "key", "scope"),)
 
 
-class KeptTerminalModel(Base):
+class KeptTerminalModel(TenantColumns, Base):
     """A finished child terminal CAO is keeping instead of tearing down (#1225).
 
     Only written while ``terminal.keep_finished.enabled`` is on, so with the setting
     off this table stays empty and no ``terminals`` row changes. Content-free on
     purpose: ids, the session, two times and a reason label. A separate table rather
-    than columns on ``terminals`` so the migration is additive (``create_all`` makes
-    it) and the terminal rows themselves stay byte-identical.
+    than columns on ``terminals``, so the migration is additive and leaves terminal
+    rows byte-identical. The version 1 SQL creates this table.
 
     The row is deleted in the same transaction as its terminal row by every
     database teardown function below, so a reused terminal id can never inherit a
@@ -490,7 +521,7 @@ def _with_kept_until(terminal_query: Any) -> List[Tuple[Any, Optional[datetime]]
     return [(row[0], as_utc(row[1])) for row in rows]
 
 
-class InboxModel(Base):
+class InboxModel(OwnerColumns, Base):
     """SQLAlchemy model for inbox messages."""
 
     __tablename__ = "inbox"
@@ -508,7 +539,7 @@ class InboxModel(Base):
     is_system_notice = Column(Integer, nullable=False, default=0, server_default="0")
 
 
-class DelegationEdgeModel(Base):
+class DelegationEdgeModel(OwnerColumns, Base):
     """A caller -> worker delegation that expects a callback (assign-callback-guarantee)."""
 
     __tablename__ = "delegation_edges"
@@ -527,7 +558,7 @@ class DelegationEdgeModel(Base):
     receipt_after_id = Column(Integer, nullable=False, default=0, server_default="0")
 
 
-class DecisionRecordModel(Base):
+class DecisionRecordModel(OwnerColumns, Base):
     """Content-free decision records retained independently of terminals."""
 
     __tablename__ = "decision_records"
@@ -631,7 +662,7 @@ LAUNCH_END_REASONS = (
 )
 
 
-class LaunchRecordModel(Base):
+class LaunchRecordModel(OwnerColumns, Base):
     """Content-free per-launch record, kept after teardown (issue #1082).
 
     One row per launch: never prompts, briefs, messages or output -- only
@@ -675,7 +706,7 @@ class LaunchRecordModel(Base):
     )
 
 
-class LaunchStatusEventModel(Base):
+class LaunchStatusEventModel(OwnerColumns, Base):
     """Status transitions for a launch, used to compute busy time (issue #1082).
 
     Content-free: just the status label and when it was observed. tmux
@@ -716,7 +747,7 @@ SPAWN_PRIMITIVES = (
 )
 
 
-class SpawnEdgeModel(Base):
+class SpawnEdgeModel(TenantColumns, Base):
     """Data Foundation P0: one lineage edge per launch, keyed on ``launch_records.id``.
 
     Content-free like ``launch_records``: ids, labels and trace ids only. UNIQUE
@@ -828,14 +859,11 @@ def list_spawn_edges(terminal_id: Optional[str] = None) -> List[Dict[str, Any]]:
         if terminal_id is not None:
             query = query.filter(SpawnEdgeModel.terminal_id == terminal_id)
         rows = query.order_by(SpawnEdgeModel.id.asc()).all()
-        return [
-            {column.name: getattr(row, column.name) for column in SpawnEdgeModel.__table__.columns}
-            for row in rows
-        ]
+        return [_spawn_edge_dict(row) for row in rows]
 
 
 def _spawn_edge_dict(row: SpawnEdgeModel) -> Dict[str, Any]:
-    return {column.name: getattr(row, column.name) for column in SpawnEdgeModel.__table__.columns}
+    return model_public_fields(row)
 
 
 #: The most values one ``IN (...)`` list of the lineage reads holds. SQLite before
@@ -1361,9 +1389,7 @@ def link_launch_outcome(record_id: int, success: bool, reporter_id: str) -> bool
 
 
 def _launch_record_dict(row: LaunchRecordModel) -> Dict[str, Any]:
-    result = {
-        column.name: getattr(row, column.name) for column in LaunchRecordModel.__table__.columns
-    }
+    result = model_public_fields(row)
     if result["record_ids"]:
         result["record_ids"] = _json.loads(result["record_ids"])
     return result
@@ -1477,7 +1503,7 @@ def compute_busy_seconds(record_id: int) -> float:
     return total.total_seconds()
 
 
-class MemoryMetadataModel(Base):
+class MemoryMetadataModel(OwnerColumns, Base):
     """SQLAlchemy model for memory metadata (Phase 2 U1).
 
     SQLite is the source of truth for metadata queries; wiki markdown
@@ -1678,7 +1704,7 @@ class VaultRecallCounterModel(Base):
 RELATIONSHIP_SCOPE_ID_SENTINEL = ""
 
 
-class MemoryRelationshipModel(Base):
+class MemoryRelationshipModel(OwnerColumns, Base):
     """SQLAlchemy model for a typed, durable memory relationship edge (issue #511).
 
     The authoritative relationship store that replaces the lossy
@@ -1753,7 +1779,7 @@ class MemoryRelationshipModel(Base):
     )
 
 
-class ProjectAliasModel(Base):
+class ProjectAliasModel(OwnerColumns, Base):
     """SQLAlchemy model for project identity aliases (Phase 2.5 U6).
 
     Maps historical/alternate project identifiers (cwd hashes, manual labels)
@@ -1773,7 +1799,7 @@ class ProjectAliasModel(Base):
     created_at = Column(DateTime(timezone=True), default=_utcnow)
 
 
-class WorkflowOutcomeModel(Base):
+class WorkflowOutcomeModel(OwnerColumns, Base):
     """SQLAlchemy model for workflow outcome records (self-learning Phase 1).
 
     One row per reported outcome of a unit of agent work (a workflow step,
@@ -1796,7 +1822,7 @@ class WorkflowOutcomeModel(Base):
     created_at = Column(DateTime(timezone=True), default=_utcnow)
 
 
-class FlowModel(Base):
+class FlowModel(OwnerColumns, Base):
     """SQLAlchemy model for flow metadata."""
 
     __tablename__ = "flows"
@@ -1812,7 +1838,7 @@ class FlowModel(Base):
     enabled = Column(Boolean, default=True)
 
 
-class HandoffResultModel(Base):
+class HandoffResultModel(OwnerColumns, Base):
     """Durable record of a handoff step result (issue #447).
 
     The caller generates a ``job_id`` and passes it to ``POST /terminals/run-step``;
@@ -1851,7 +1877,7 @@ class HandoffResultModel(Base):
     updated_at = Column(DateTime(timezone=True), default=_utcnow, onupdate=_utcnow)
 
 
-class IdempotencyKeyModel(Base):
+class IdempotencyKeyModel(OwnerColumns, Base):
     """Maps a caller-supplied idempotency key to the terminal it created.
 
     Review on PR #634, issue #616: a caller that retries the same logical
@@ -1950,7 +1976,25 @@ SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 
 
 def _create_orm_tables() -> None:
-    Base.metadata.create_all(bind=engine)
+    create_legacy_orm_tables(engine)
+
+
+def create_legacy_orm_tables(target_engine: Any, *, tables: Collection[str] | None = None) -> None:
+    """Create missing version 1 tables from their fixed definitions."""
+    schema = (
+        files("cli_agent_orchestrator.clients")
+        .joinpath("schema_v1.sql")
+        .read_text(encoding="utf-8")
+    )
+    with target_engine.begin() as connection:
+        inspector = inspect(connection)
+        # Each block starts with CREATE TABLE, followed by that table's indexes.
+        # Legacy repairs handle tables that already exist, including their indexes.
+        for block in schema.strip().split("\n\n"):
+            table = block.split(maxsplit=3)[2]
+            if (tables is None or table in tables) and not inspector.has_table(table):
+                for statement in block.removesuffix(";").split(";\n"):
+                    connection.exec_driver_sql(statement)
 
 
 def _apply_legacy_schema() -> None:
@@ -2006,7 +2050,7 @@ def _apply_legacy_schema() -> None:
     # columns with anything above, so registry order is immaterial here too.
     run_step(_migrate_add_handoff_results)
     # Appended LAST (issue #1067). One nullable column on decision_records, which
-    # create_all made above; no backfill, so registry order is immaterial here too.
+    # the version 1 SQL creates above. There is no backfill.
     run_step(_migrate_decision_records_target_kind)
     # Appended LAST (issue #1099). Three nullable decision_records columns, no backfill.
     run_step(_migrate_decision_records_provider_route)
@@ -2137,10 +2181,14 @@ def _migrate_ephemeral_memory_family() -> None:
 
 
 def _migrate_event_store() -> None:
-    """Add the independent global journal after the legacy migration chain."""
+    """Add the independent global journal when enabled on the baseline."""
+    from cli_agent_orchestrator.clients.schema_migrations import connect_checked
     from cli_agent_orchestrator.services.event_store import migrate
+    from cli_agent_orchestrator.services.settings_service import get_event_settings
 
-    migrate()
+    if get_event_settings()["enabled"]:
+        with closing_transaction(connect_checked()) as conn:
+            migrate(conn)
 
 
 def _event(kind: str, *, payload: Dict[str, Any], subject_type: str, subject_id: str) -> None:
@@ -2196,7 +2244,7 @@ def _closed_event(edge_id: int, state: EdgeState) -> None:
 def _migrate_add_spawn_edges() -> None:
     """Create ``spawn_edges`` and its indexes on existing databases (Data Foundation P0).
 
-    Fresh databases get it from ``create_all``. Idempotent and never raises, in
+    Fresh databases get it from ``schema_v1.sql``. Idempotent and never raises, in
     the shape of ``_migrate_add_handoff_results``.
     """
     import sqlite3
@@ -2245,7 +2293,7 @@ def _restrict_db_file_permissions() -> None:
 
     The DB persists sensitive data (workflow spec_snapshot prompt bodies,
     inputs_json), matching the owner-only posture of prompt files and the audit
-    log. Called after ``create_all`` so the file exists. Best-effort: a chmod
+    log. Called after the version 1 tables are created. Best-effort: a chmod
     failure (exotic filesystems) degrades permissions only, never blocks startup.
     """
     from cli_agent_orchestrator.constants import DATABASE_FILE
@@ -2266,7 +2314,7 @@ def _restrict_db_file_permissions() -> None:
 def _migrate_add_handoff_results() -> None:
     """Create the handoff_results table on existing databases (issue #447).
 
-    ``Base.metadata.create_all`` already handles fresh databases; this
+    ``schema_v1.sql`` already handles fresh databases. This
     idempotent migration handles existing ones where the table does not
     exist yet.  SQLite supports ``CREATE TABLE IF NOT EXISTS``, so we
     delegate to raw SQL rather than a full schema rebuild.
@@ -2307,7 +2355,7 @@ def _migrate_decision_records_target_kind() -> None:
     """Add the nullable target_kind column to decision_records if missing (issue #1067).
 
     Idempotent: PRAGMA table_info gate, ALTER TABLE ADD COLUMN only when missing. Fresh
-    DBs already have the column from ``Base.metadata.create_all``. Existing rows keep
+    DBs already have the column from ``schema_v1.sql``. Existing rows keep
     NULL: their target kind was never recorded, and deriving it now from a profile name
     could mislabel them, so they are not backfilled.
     """
@@ -2353,8 +2401,8 @@ def _migrate_delivery_failure_columns() -> None:
     """Add the reply-delivery-failure columns to existing tables (idempotent).
 
     PRAGMA table_info gate per table, ALTER TABLE ADD COLUMN only for a missing
-    column. A table that does not exist yet is skipped: create_all makes it with
-    the columns. Existing rows read as "no reply in flight", "no failures" and
+    column. A table that does not exist yet is skipped because the version 1 SQL
+    creates it with the columns. Existing rows read as "no reply in flight", "no failures" and
     "not a CAO notice".
     """
     import sqlite3
@@ -2395,7 +2443,7 @@ def _migrate_decision_records_provider_route() -> None:
 
     Idempotent, like ``_migrate_decision_records_target_kind``: PRAGMA table_info gate, one
     ALTER TABLE ADD COLUMN per missing column. Fresh DBs already have them from
-    ``Base.metadata.create_all``. Existing rows keep NULL: they are not provider.route rows.
+    ``schema_v1.sql``. Existing rows keep NULL: they are not provider.route rows.
     """
     import sqlite3
 
@@ -2458,7 +2506,7 @@ def _migrate_decision_records_match() -> None:
 
     Idempotent, like ``_migrate_decision_records_provider_route``: PRAGMA table_info gate, one
     ALTER TABLE ADD COLUMN per missing column, nothing without the table. Fresh DBs already
-    have them from ``Base.metadata.create_all``. Existing rows keep NULL: no match touched
+    have them from ``schema_v1.sql``. Existing rows keep NULL: no match touched
     them. There is no down migration, as for every decision_records column: older code
     selects only its own columns.
     """
@@ -2493,8 +2541,8 @@ def _migrate_project_aliases_schema() -> None:
     nondeterministic. The new schema keys on ``alias`` alone. SQLite cannot
     alter a primary key in place, so drop and recreate. The table is an
     opportunistic identity cache rebuilt by ``resolve_project_id`` on demand,
-    so dropping rows is safe. Runs before ``create_all`` so the fresh schema
-    is created with the new PK.
+    so dropping rows is safe. Runs before the version 1 SQL creates missing tables
+    with the current primary key.
     """
     import sqlite3
 
@@ -2506,7 +2554,7 @@ def _migrate_project_aliases_schema() -> None:
                 "SELECT name FROM sqlite_master " "WHERE type='table' AND name='project_aliases'"
             ).fetchone()
             if row is None:
-                return  # table doesn't exist yet — create_all builds it fresh
+                return  # The version 1 SQL creates the missing table.
             cols = conn.execute("PRAGMA table_info(project_aliases)").fetchall()
             # PRAGMA returns rows: (cid, name, type, notnull, dflt_value, pk).
             # In the legacy schema both project_id and alias have pk>0; in the
@@ -2650,7 +2698,7 @@ def _migrate_add_access_count() -> None:
 
     Idempotent: PRAGMA table_info gate, ALTER TABLE ADD COLUMN only
     when missing. Fresh DBs already have the columns from
-    ``Base.metadata.create_all``. Existing rows get ``0`` / ``NULL`` — the
+    ``schema_v1.sql``. Existing rows get ``0`` / ``NULL`` — the
     correct values for "never recalled".
     """
     import sqlite3
@@ -2734,9 +2782,8 @@ def _migrate_memory_relationships() -> None:
     Idempotent, zero-arg, self-connecting — mirrors the existing migrators.
     Failure is logged at debug outside the ordered runner (a missing table is
     recoverable; the service degrades). Under the runner it propagates. ``CREATE TABLE IF NOT EXISTS`` covers
-    existing DBs where ``Base.metadata.create_all`` (which builds the model with
-    its CHECK constraints on fresh DBs) has already run or will run — the same
-    fresh-vs-existing split the codebase uses for ``related_keys``.
+    existing DBs whether or not the version 1 SQL has already run. On fresh
+    databases, that SQL creates the table with its CHECK constraints.
 
     Disjoint from the ``workflow_run*`` tables (#504); registry order is
     immaterial.
@@ -2773,7 +2820,7 @@ def _migrate_memory_relationships() -> None:
             # so ON CONFLICT fires for all scopes including global.
             #
             # ACCEPTED REDUNDANCY on a FRESH db (human review, PR #524): there,
-            # create_all() has already satisfied the model's UniqueConstraint via
+            # the version 1 SQL has already created the unique constraint via
             # an unnamed sqlite_autoindex, so this statement adds a SECOND index
             # over identical columns (the name matches the constraint, but SQLite
             # does not treat a table-level UNIQUE as a named index, so
@@ -2895,6 +2942,11 @@ def _migrate_workflow_plan_request() -> None:
 
 def _ensure_needs_you_record_schema(conn: Any) -> None:
     """Create ``needs_you_record`` and its open-item partial unique index if missing."""
+    from cli_agent_orchestrator import constants
+    from cli_agent_orchestrator.clients.schema_migrations import require_writable
+
+    if require_writable(conn, constants.DATABASE_FILE) >= 2:
+        return
     # Value lists stay in code: SQLite cannot alter CHECK without rebuild; later slices add more.
     conn.execute(
         "CREATE TABLE IF NOT EXISTS needs_you_record ("
@@ -2917,12 +2969,65 @@ def _ensure_needs_you_record_schema(conn: Any) -> None:
     )
 
 
+def _repair_plan_records(conn: sqlite3.Connection) -> None:
+    from cli_agent_orchestrator.services import event_store
+    from cli_agent_orchestrator.services.needs_you_record import (
+        backfill_plan_records,
+        reconcile_plan_approvals,
+    )
+    from cli_agent_orchestrator.services.settings_service import get_event_settings
+
+    journal = get_event_settings()["enabled"] is True
+    if journal:
+        event_store.migrate(conn)
+    existing = {
+        row[0]
+        for row in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'table' "
+            "AND name IN ('workflow_plan_request', 'workflow_plan_approval')"
+        )
+    }
+    if "workflow_plan_request" in existing:
+        backfill_plan_records(
+            conn, approvals_table="workflow_plan_approval" in existing, journal=journal
+        )
+    if "workflow_plan_approval" in existing:
+        reconcile_plan_approvals(conn, journal=journal)
+
+
+def _repair_needs_you_after_upgrade(path: Path) -> None:
+    from cli_agent_orchestrator.clients.schema_migrations import (
+        MigrationFailedError,
+        SchemaRetryableError,
+        _sqlite_cause,
+        connect_checked,
+    )
+
+    try:
+        with closing_transaction(connect_checked(path)) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            _repair_plan_records(conn)
+    except Exception as error:
+        cause = _sqlite_cause(error)
+        if cause is not None and getattr(cause, "sqlite_errorcode", 0) & 0xFF in (
+            sqlite3.SQLITE_BUSY,
+            sqlite3.SQLITE_LOCKED,
+        ):
+            reason = getattr(cause, "sqlite_errorname", type(cause).__name__)
+            raise SchemaRetryableError(
+                f"Needs-you startup repair failed ({reason}). Stop other database writers and retry."
+            ) from cause
+        reason = getattr(error, "sqlite_errorname", type(error).__name__)
+        raise MigrationFailedError(
+            f"Needs-you startup repair failed ({reason}). Correct the problem and restart."
+        ) from None
+
+
 def _migrate_needs_you_record() -> None:
     """Create ``needs_you_record``, backfill plan requests, and reconcile approvals (issue #1768).
 
-    Runs on every ``init_db``. Idempotent, zero-arg, self-connecting; failures are logged at
-    WARNING with the exception type only and never propagated, matching
-    ``_migrate_workflow_plan_request``. Backfill inserts at most one row per
+    Runs on the version 1 baseline. Failures propagate on startup and are otherwise logged at
+    WARNING with the exception type only. Backfill inserts at most one row per
     ``workflow_plan_request`` that has no ``needs_you_record`` row at all (open or closed) and was
     not already approved when first requested, then reconciles open rows against
     ``workflow_plan_approval`` in the same transaction so approved plans land closed and reruns
@@ -2935,32 +3040,11 @@ def _migrate_needs_you_record() -> None:
     import sqlite3
 
     from cli_agent_orchestrator.constants import DATABASE_FILE
-    from cli_agent_orchestrator.services import event_store
-    from cli_agent_orchestrator.services.needs_you_record import (
-        backfill_plan_records,
-        reconcile_plan_approvals,
-    )
-    from cli_agent_orchestrator.services.settings_service import get_event_settings
 
     try:
-        journal = get_event_settings()["enabled"] is True
         with closing_transaction(sqlite3.connect(str(DATABASE_FILE))) as conn:
             _ensure_needs_you_record_schema(conn)
-            if journal:
-                event_store.migrate(conn)
-            existing = {
-                row[0]
-                for row in conn.execute(
-                    "SELECT name FROM sqlite_master WHERE type = 'table' "
-                    "AND name IN ('workflow_plan_request', 'workflow_plan_approval')"
-                )
-            }
-            if "workflow_plan_request" in existing:
-                backfill_plan_records(
-                    conn, approvals_table="workflow_plan_approval" in existing, journal=journal
-                )
-            if "workflow_plan_approval" in existing:
-                reconcile_plan_approvals(conn, journal=journal)
+            _repair_plan_records(conn)
     except Exception as e:  # noqa: BLE001 — raised only under the migration runner
         if _RUNNING_LEGACY_MIGRATION.get():
             raise
@@ -2999,7 +3083,19 @@ def _migrate_memory_scope_null_uniqueness(engine: Any = None, *, strict: bool = 
     """
     import sqlite3
 
+    from cli_agent_orchestrator.clients.schema_migrations import has_column
     from cli_agent_orchestrator.constants import DATABASE_FILE
+
+    def statements(connection: sqlite3.Connection) -> tuple[str, str]:
+        key = "key, scope, source_kind"
+        if has_column(connection, "memory_metadata", "owner_principal_id"):
+            key = f"tenant_id, owner_principal_id, {key}"
+        return (
+            f"SELECT key, scope, source_kind, COUNT(*) FROM memory_metadata "
+            f"WHERE scope_id IS NULL GROUP BY {key} HAVING COUNT(*) > 1",
+            "CREATE UNIQUE INDEX IF NOT EXISTS uq_memory_key_scope_null "
+            f"ON memory_metadata ({key}) WHERE scope_id IS NULL",
+        )
 
     target = str(DATABASE_FILE)
     try:
@@ -3013,10 +3109,8 @@ def _migrate_memory_scope_null_uniqueness(engine: Any = None, *, strict: bool = 
                 ).fetchall()
                 if index_rows:
                     return
-                duplicates = conn.exec_driver_sql(
-                    "SELECT key, scope, source_kind, COUNT(*) FROM memory_metadata "
-                    "WHERE scope_id IS NULL GROUP BY key, scope, source_kind HAVING COUNT(*) > 1"
-                ).fetchall()
+                find_duplicates, create_index = statements(conn.connection.driver_connection)
+                duplicates = conn.exec_driver_sql(find_duplicates).fetchall()
                 if duplicates:
                     rendered = ", ".join(
                         f"{scope}:{key}[{source_kind}]x{count}"
@@ -3028,10 +3122,7 @@ def _migrate_memory_scope_null_uniqueness(engine: Any = None, *, strict: bool = 
                         "reconcile them; the unique index is created on the next startup."
                     )
                     return
-                conn.exec_driver_sql(
-                    "CREATE UNIQUE INDEX IF NOT EXISTS uq_memory_key_scope_null "
-                    "ON memory_metadata (key, scope, source_kind) WHERE scope_id IS NULL"
-                )
+                conn.exec_driver_sql(create_index)
                 conn.commit()
                 if strict:
                     created = conn.exec_driver_sql(
@@ -3045,10 +3136,8 @@ def _migrate_memory_scope_null_uniqueness(engine: Any = None, *, strict: bool = 
                         )
             return
         with closing_transaction(sqlite3.connect(target)) as conn:
-            duplicates = conn.execute(
-                "SELECT key, scope, source_kind, COUNT(*) FROM memory_metadata "
-                "WHERE scope_id IS NULL GROUP BY key, scope, source_kind HAVING COUNT(*) > 1"
-            ).fetchall()
+            find_duplicates, create_index = statements(conn)
+            duplicates = conn.execute(find_duplicates).fetchall()
             if duplicates:
                 rendered = ", ".join(
                     f"{scope}:{key}[{source_kind}]x{count}"
@@ -3060,10 +3149,7 @@ def _migrate_memory_scope_null_uniqueness(engine: Any = None, *, strict: bool = 
                     "reconcile them; the unique index is created on the next startup."
                 )
                 return
-            conn.execute(
-                "CREATE UNIQUE INDEX IF NOT EXISTS uq_memory_key_scope_null "
-                "ON memory_metadata (key, scope, source_kind) WHERE scope_id IS NULL"
-            )
+            conn.execute(create_index)
             if strict:
                 created = conn.execute(
                     "SELECT name FROM sqlite_master "
@@ -3604,8 +3690,8 @@ def _migrate_workflow_run_step() -> None:
 def _migrate_workflow_outcome_indexes() -> None:
     """Add indexes on workflow_outcomes for retrospector queries.
 
-    The table itself is created by ``Base.metadata.create_all`` (it ships in
-    the model, so fresh and existing DBs both get it). Retrospection filters
+    The version 1 SQL creates the table for fresh and existing databases.
+    Retrospection filters
     by session and by agent profile over a recency window — index both.
     Idempotent and self-connecting — mirrors ``_migrate_memory_indexes``.
     Failure is logged at debug for lazy callers but propagates under the
@@ -4503,7 +4589,7 @@ def count_runtime_allocated_terminals() -> int:
 
     with SessionLocal() as db:
         return int(
-            db.query(TerminalModel)
+            db.query(TerminalModel.id)
             .filter(TerminalModel.deferred_init_runtime_reclaimed.is_(False))
             .count()
         )

@@ -6,11 +6,11 @@ from cli_agent_orchestrator.utils.sqlite_connection import closing_transaction
 
 
 def test_fresh_database_has_ordered_event_table(tmp_path, monkeypatch):
+    from cli_agent_orchestrator import constants
     from cli_agent_orchestrator.clients import database
-    from cli_agent_orchestrator.services import event_store
 
     path = tmp_path / "fresh.sqlite"
-    monkeypatch.setattr(event_store, "DATABASE_FILE", path)
+    monkeypatch.setattr(constants, "DATABASE_FILE", path)
     database._migrate_event_store()
     with closing_transaction(sqlite3.connect(path)) as conn:
         assert {row[1] for row in conn.execute("PRAGMA table_info(cao_events)")} >= {
@@ -25,18 +25,18 @@ def test_fresh_database_has_ordered_event_table(tmp_path, monkeypatch):
 
 
 def test_migration_is_idempotent_for_existing_database(tmp_path, monkeypatch):
+    from cli_agent_orchestrator import constants
     from cli_agent_orchestrator.clients import database
-    from cli_agent_orchestrator.services import event_store
 
     path = tmp_path / "existing.sqlite"
     with closing_transaction(sqlite3.connect(path)) as conn:
-        conn.execute("CREATE TABLE existing_data (id INTEGER PRIMARY KEY)")
-        conn.execute("INSERT INTO existing_data VALUES (42)")
-    monkeypatch.setattr(event_store, "DATABASE_FILE", path)
+        conn.execute("CREATE TABLE terminals (id INTEGER PRIMARY KEY)")
+        conn.execute("INSERT INTO terminals VALUES (42)")
+    monkeypatch.setattr(constants, "DATABASE_FILE", path)
     database._migrate_event_store()
     database._migrate_event_store()
     with closing_transaction(sqlite3.connect(path)) as conn:
-        assert conn.execute("SELECT id FROM existing_data").fetchone() == (42,)
+        assert conn.execute("SELECT id FROM terminals").fetchone() == (42,)
         assert {row[1] for row in conn.execute("PRAGMA table_info(cao_events)")} >= {
             "seq",
             "ts",

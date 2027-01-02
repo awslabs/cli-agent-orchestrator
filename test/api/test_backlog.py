@@ -6,6 +6,7 @@ import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 from test.fixtures.database_file import use_database_file
+from unittest.mock import patch
 from uuid import UUID, uuid4
 
 import click
@@ -15,7 +16,6 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from starlette.staticfiles import StaticFiles
 
-from cli_agent_orchestrator import constants
 from cli_agent_orchestrator.api import main
 from cli_agent_orchestrator.cli.main import cli
 from cli_agent_orchestrator.services import event_store, settings_service
@@ -855,8 +855,11 @@ def _backlog_db_snapshot(database):
     with closing_transaction(sqlite3.connect(database)) as connection:
         schema = connection.execute("""SELECT type,name,sql FROM sqlite_master
                WHERE name GLOB 'backlog_*' ORDER BY name""").fetchall()
+        connection.row_factory = sqlite3.Row
         rows = {
-            name: connection.execute(f'SELECT * FROM "{name}" ORDER BY rowid').fetchall()
+            name: [
+                dict(row) for row in connection.execute(f'SELECT * FROM "{name}" ORDER BY rowid')
+            ]
             for kind, name, _ in schema
             if kind == "table"
         }
@@ -866,19 +869,14 @@ def _backlog_db_snapshot(database):
 @pytest.mark.parametrize("era", ["fresh", "main-era", "1675-era", "partly migrated", "re-enabled"])
 @pytest.mark.parametrize("requested", [False, True], ids=["off", "diagnostic"])
 def test_inert_backlog_across_real_server_startup(isolated, tmp_path, monkeypatch, era, requested):
-    from sqlalchemy import create_engine
-    from sqlalchemy.orm import sessionmaker
-
-    from cli_agent_orchestrator.clients import database as db_client
+    from cli_agent_orchestrator.api import backlog as backlog_api
+    from cli_agent_orchestrator.clients import schema_migrations
     from cli_agent_orchestrator.services.backlog import migration
 
     _, settings = isolated
     database = tmp_path / "startup.sqlite3"
-    monkeypatch.setattr(constants, "DATABASE_FILE", database)
+    engine = use_database_file(monkeypatch, database)
     monkeypatch.setattr(event_store, "DATABASE_FILE", database)
-    engine = create_engine(f"sqlite:///{database}", connect_args={"check_same_thread": False})
-    monkeypatch.setattr(db_client, "engine", engine)
-    monkeypatch.setattr(db_client, "SessionLocal", sessionmaker(bind=engine))
     fixtures = Path(__file__).resolve().parents[1] / "fixtures"
     try:
         with closing_transaction(sqlite3.connect(database)) as connection:
@@ -889,6 +887,18 @@ def test_inert_backlog_across_real_server_startup(isolated, tmp_path, monkeypatc
             if era == "partly migrated":
                 connection.execute(migration.DDL[0])
                 connection.execute(migration.DDL[1])
+                connection.execute(
+                    "INSERT INTO backlog_workplaces "
+                    "(slug,root,root_device,root_inode,created_by,created_at,input_revision) "
+                    "VALUES ('demo',?,2,3,'operator',4,5)",
+                    (str(tmp_path),),
+                )
+                connection.execute(
+                    "INSERT INTO backlog_items "
+                    "(workplace,item_id,item_key,title,priority,weight,created_by,created_at,version) "
+                    "VALUES ('demo',?,'saved','Saved item',7,'light','operator',8,9)",
+                    (str(uuid4()),),
+                )
         if era == "re-enabled":
             configure(settings)
             with client() as api:
@@ -897,17 +907,25 @@ def test_inert_backlog_across_real_server_startup(isolated, tmp_path, monkeypatc
                 refresh(api)
                 assert show(api, "saved")["state"] == "waiting"
 
-        before = _backlog_db_snapshot(database)
+        before_schema, expected_rows = _backlog_db_snapshot(database)
         configure(settings, backlog=requested, tasks=False)
-        with client() as api:
+        with patch.object(backlog_api, "RefreshLoop") as loop, client() as api:
             assert api.get("/backlog/status").status_code == (200 if requested else 404)
             assert api.post(f"{WORKPLACE}/refresh").status_code == 404
-            assert _backlog_db_snapshot(database) == before
-        assert _backlog_db_snapshot(database) == before
-        # Base DDL on this file proves the real lifespan initializer used the fixture.
-        with closing_transaction(sqlite3.connect(database)) as connection:
-            assert connection.execute(
-                "SELECT name FROM sqlite_master WHERE name='tasks'"
-            ).fetchone()
+            after_schema, after_rows = _backlog_db_snapshot(database)
+            with closing_transaction(sqlite3.connect(database)) as connection:
+                assert schema_migrations.applied_schema_version(connection) == 2
+                if era == "partly migrated":
+                    tenant, principal = schema_migrations.local_owner(connection)
+                    (workplace,) = expected_rows["backlog_workplaces"]
+                    (item,) = expected_rows["backlog_items"]
+                    del workplace["owner_id"]
+                    workplace.update(tenant_id=tenant, owner_principal_id=principal, name="demo")
+                    item.update(tenant_id=tenant)
+                else:
+                    assert after_schema == before_schema
+            assert after_rows == expected_rows
+        loop.assert_not_called()
+        assert _backlog_db_snapshot(database) == (after_schema, after_rows)
     finally:
         engine.dispose()

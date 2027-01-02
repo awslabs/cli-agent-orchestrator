@@ -23,9 +23,12 @@ def _backups(path: Path) -> list[dict[str, Any]]:
     if not directory.is_dir() or directory.is_symlink():
         return []
     entries = []
+    staging = {file.name for file in migrations.backup_staging_paths(path)}
     pattern = re.compile(rf"{re.escape(path.stem)}\.v\d+-to-v\d+\.(\d{{8}}T\d{{12}}Z)\.db")
     with os.scandir(directory) as iterator:
         for entry in iterator:
+            if entry.name in staging:
+                continue
             regular = entry.is_file(follow_symlinks=False)
             if regular or entry.is_symlink():
                 file_stat = entry.stat(follow_symlinks=False)

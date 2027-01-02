@@ -9,7 +9,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 from cli_agent_orchestrator.clients import database as db_mod
-from cli_agent_orchestrator.clients.database import Base, MemoryMetadataModel
+from cli_agent_orchestrator.clients.database import MemoryMetadataModel
 
 
 @pytest.fixture
@@ -25,7 +25,7 @@ def fresh_db(tmp_path, monkeypatch):
 
     monkeypatch.setattr(consts, "DATABASE_FILE", db_path, raising=False)
     engine = create_engine(f"sqlite:///{db_path}", connect_args={"check_same_thread": False})
-    Base.metadata.create_all(bind=engine)
+    db_mod.create_legacy_orm_tables(engine)
     monkeypatch.setattr(db_mod, "SessionLocal", sessionmaker(bind=engine))
     return db_path, engine
 

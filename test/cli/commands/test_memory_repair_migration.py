@@ -53,10 +53,10 @@ def _seed_legacy_schema(db_file: Path) -> None:
     """Create the schema WITHOUT the #657 partial index, as old databases have."""
     from sqlalchemy import create_engine
 
-    from cli_agent_orchestrator.clients.database import Base
+    from cli_agent_orchestrator.clients.database import create_legacy_orm_tables
 
     engine = create_engine(f"sqlite:///{db_file}")
-    Base.metadata.create_all(bind=engine)
+    create_legacy_orm_tables(engine)
     engine.dispose()
     with closing_transaction(sqlite3.connect(str(db_file))) as conn:
         conn.execute("DROP INDEX IF EXISTS uq_memory_key_scope_null")

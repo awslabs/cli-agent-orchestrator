@@ -1,4 +1,4 @@
-"""Prove each owned table accepts a write through its store after the test upgrade."""
+"""Prove each owned table accepts a write through its store after the upgrade."""
 
 import asyncio
 import sqlite3
@@ -206,13 +206,16 @@ def _write_backlog(path, tmp_path):
 def test_product_writers_cover_all_owned_tables(shape, tmp_path, monkeypatch):
     path, _ = shape
     monkeypatch.setattr(approval_store, "DATABASE_FILE", path)
-    # Membership governs access, has no resource owner and is only seeded by the test upgrade.
-    # The shape fixture requires it to be absent after ordinary startup.
+    # The upgrade seeds membership. It governs access and has no resource owner.
     expected = {row.store for row in _read_list("Tables") if row.organisation == "yes"} - {
         "membership"
     }
     assert len(expected) == 53
     with closing(sqlite3.connect(path)) as connection:
+        assert connection.execute(
+            "SELECT m.role,m.status FROM membership AS m JOIN installation AS i "
+            "ON m.tenant_id=i.local_tenant_id AND m.principal_id=i.local_principal_id"
+        ).fetchall() == [("admin", "active")]
         assert not {
             table
             for table in expected

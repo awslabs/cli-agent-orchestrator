@@ -10,9 +10,7 @@ import sqlite3
 
 import pytest
 from sqlalchemy import create_engine
-from sqlalchemy.dialects import sqlite
 from sqlalchemy.orm import sessionmaker
-from sqlalchemy.schema import CreateTable
 
 from cli_agent_orchestrator.clients import database as db_mod
 from cli_agent_orchestrator.utils.sqlite_connection import closing_transaction
@@ -20,17 +18,11 @@ from cli_agent_orchestrator.utils.sqlite_connection import closing_transaction
 
 def _base_schema_db(path):
     """Every current table, with ``terminals`` created without the column."""
-    table = db_mod.Base.metadata.tables["terminals"]
-    ddl = str(CreateTable(table).compile(dialect=sqlite.dialect()))
-    base_ddl = ddl.replace("\tidentity_verified BOOLEAN, \n", "")
-    assert base_ddl != ddl and "identity_verified" not in base_ddl
     engine = create_engine(f"sqlite:///{path}")
     try:
-        db_mod.Base.metadata.create_all(
-            engine, tables=[t for t in db_mod.Base.metadata.sorted_tables if t is not table]
-        )
+        db_mod.create_legacy_orm_tables(engine)
         with engine.begin() as conn:
-            conn.exec_driver_sql(base_ddl)
+            conn.exec_driver_sql("ALTER TABLE terminals DROP COLUMN identity_verified")
     finally:
         engine.dispose()
     with closing_transaction(sqlite3.connect(str(path))) as conn:

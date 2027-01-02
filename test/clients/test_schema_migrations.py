@@ -209,7 +209,7 @@ def test_create_all_failure_names_legacy_step(schema_db, monkeypatch):
     def fail_create_all(*args, **kwargs):
         raise sqlite3.OperationalError("injected create_all failure")
 
-    monkeypatch.setattr(database_module.Base.metadata, "create_all", fail_create_all)
+    monkeypatch.setattr(database_module, "create_legacy_orm_tables", fail_create_all)
     with pytest.raises(migrations.SchemaRetryableError, match=r"legacy step: _create_orm_tables: "):
         database_module.init_db()
 
@@ -397,7 +397,7 @@ def test_sqlalchemy_wrapped_busy_retries_on_upgrade(schema_db, monkeypatch):
     monkeypatch.setattr(database_module, "_apply_legacy_schema", locked_create_all)
     try:
         with pytest.raises(
-            migrations.SchemaRetryableError, match="retry when SQLite is available"
+            migrations.SchemaRetryableError, match="stop other database writers"
         ) as caught:
             database_module.init_db()
         assert "restore" not in str(caught.value).lower()
@@ -428,7 +428,7 @@ def test_upgrade_locked_migrator_retries_without_restoring(schema_db, monkeypatc
 
     monkeypatch.setattr(database_module, migrator_name, locked_migrator)
     with pytest.raises(
-        migrations.SchemaRetryableError, match="retry when SQLite is available"
+        migrations.SchemaRetryableError, match="stop other database writers"
     ) as caught:
         database_module.init_db()
     assert f"legacy step: {migrator_name}: " in str(caught.value)
@@ -916,6 +916,9 @@ def test_memory_uniqueness_duplicate_is_repairable_on_restart(schema_db, caplog)
 
 @pytest.fixture
 def schema_db(tmp_path, monkeypatch):
+    from test.fixtures.database_file import use_legacy_schema
+
+    use_legacy_schema(monkeypatch)
     path = tmp_path / "test.db"
     engine = create_engine(f"sqlite:///{path}", connect_args={"check_same_thread": False})
     monkeypatch.setattr(database_module, "engine", engine)
@@ -1475,7 +1478,34 @@ def test_failed_backup_removes_partial_copy(schema_db, monkeypatch):
     for _ in range(2):
         with pytest.raises(migrations.SchemaBackupError, match="integrity"):
             database_module.init_db()
-        assert list((schema_db.parent / "backups").glob("*.db")) == []
+        assert list((schema_db.parent / "backups").iterdir()) == []
+
+
+@pytest.mark.parametrize(
+    ("code", "advice"),
+    [
+        (sqlite3.SQLITE_BUSY, "stop other database writers"),
+        (sqlite3.SQLITE_READONLY, "make the database writable"),
+        (sqlite3.SQLITE_FULL, "free space and retry"),
+    ],
+)
+def test_backup_record_failure_gives_recovery_advice(schema_db, monkeypatch, code, advice):
+    database_module.init_db()
+    with closing_transaction(sqlite3.connect(schema_db)) as connection:
+        connection.execute("DELETE FROM cao_schema_migrations")
+    connect = sqlite3.connect
+
+    class RefuseBackupRecord(sqlite3.Connection):
+        def execute(self, statement, *args):
+            if statement == "BEGIN IMMEDIATE":
+                raise _sqlite_failure(code)
+            return super().execute(statement, *args)
+
+    monkeypatch.setattr(
+        sqlite3, "connect", lambda path, **opts: connect(path, factory=RefuseBackupRecord, **opts)
+    )
+    with pytest.raises(migrations.SchemaRetryableError, match=advice):
+        database_module.init_db()
 
 
 def test_unreadable_schema_raises_schema_error(schema_db):
@@ -1735,6 +1765,8 @@ def test_numbered_upgrade_uses_safe_sqlite_code_from_rebuild(schema_db, monkeypa
         assert "retry when SQLite is available" not in message
     elif code == sqlite3.SQLITE_NOMEM:
         assert "free memory and retry" in message
+    elif code in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+        assert "stop other database writers" in message
     elif retry:
         assert "retry when SQLite is available" in message
     else:
@@ -1884,14 +1916,16 @@ def test_baseline_reports_only_the_original_statement_error(
     def fail_create_all(*args, **kwargs):
         raise OperationalError(statement, (parameter,), original) from original
 
-    monkeypatch.setattr(database_module.Base.metadata, "create_all", fail_create_all)
+    monkeypatch.setattr(database_module, "create_legacy_orm_tables", fail_create_all)
     error_type = migrations.SchemaRetryableError if retryable else migrations.MigrationFailedError
     with pytest.raises(error_type) as refusal:
         database_module.init_db()
     message = str(refusal.value)
     assert "_create_orm_tables: safe driver explanation" in message
     if retryable:
-        assert "retry when SQLite is available" in message
+        assert (
+            "retry when SQLite is available" if already_applied else "stop other database writers"
+        ) in message
     elif already_applied:
         assert "earlier legacy steps of this start may already be committed" in message
     else:

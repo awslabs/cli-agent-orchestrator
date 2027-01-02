@@ -7,6 +7,7 @@ and legacy changes made before v2 require a corresponding manifest update.
 
 from __future__ import annotations
 
+import errno
 import fcntl
 import logging
 import os
@@ -147,7 +148,69 @@ def _apply_baseline(connection: sqlite3.Connection) -> None:
     _verify_manifest(connection)
 
 
-MIGRATIONS = (Migration(1, "baseline_2_5", _apply_baseline, False, True),)
+def _check_local_installation(connection: sqlite3.Connection) -> None:
+    if not connection.execute(
+        "SELECT 1 FROM installation AS i "
+        "JOIN tenant AS t ON t.id=i.local_tenant_id "
+        "JOIN principal AS p ON p.id=i.local_principal_id "
+        "JOIN membership AS m ON m.tenant_id=t.id AND m.principal_id=p.id "
+        "WHERE i.mode='local' AND t.kind='local' AND t.status='active' "
+        "AND p.status='active' AND m.role='admin' AND m.status='active' "
+        "AND (SELECT count(*) FROM principal)=1"
+    ).fetchone():
+        raise MigrationFailedError(
+            "CAO requires one active local owner. Shared use is unavailable."
+        )
+
+
+def _check_mapped_owners(connection: sqlite3.Connection, path: Path) -> None:
+    from cli_agent_orchestrator.clients.database import _OWNERSHIP_COLUMNS, Base
+
+    missing: list[str] = []
+    for table in Base.metadata.sorted_tables:
+        expected = _OWNERSHIP_COLUMNS.intersection(table.c.keys())
+        if expected:
+            actual = {
+                row[0]
+                for row in connection.execute(
+                    "SELECT name FROM pragma_table_info(?, 'main')", (table.name,)
+                )
+            }
+            if not actual:
+                missing.append(f"the {table.name} table")
+            else:
+                missing.extend(f"{table.name}.{name}" for name in sorted(expected - actual))
+    if missing:
+        raise MigrationFailedError(
+            f"Cannot start with version 2 database {path}. Missing {', '.join(missing)}. "
+            "An older CAO may have changed the file. CAO stopped before startup repairs. "
+            "Keep this file to preserve writes made after the upgrade backup. "
+            "Do not restore the backup over it. "
+            "See docs/updating.md#version-2-database-changed-by-an-older-cao."
+        )
+
+
+def _apply_ownership(connection: sqlite3.Connection) -> None:
+    before = _foreign_key_violations(connection)
+    create_tenant_tables(connection)
+    seed_local_identity(connection)
+    add_owner_columns(connection)
+    rebuild_owner_keys(connection)
+    backfill_journal_task_backlog_ownership(connection)
+    _check_local_installation(connection)
+    _check_new_foreign_key_violations(connection, before, "apply ownership")
+    if before:
+        counts: Counter[str] = Counter()
+        for (table, *_), count in before.items():
+            counts[table] += count
+        logger.warning(
+            "Existing foreign-key violations before ownership upgrade: %s",
+            ", ".join(f"{table} ({count})" for table, count in sorted(counts.items())),
+        )
+
+
+OWNERSHIP = Migration(2, "local_ownership", _apply_ownership, True, False)
+MIGRATIONS = (Migration(1, "baseline_2_5", _apply_baseline, False, True), OWNERSHIP)
 HEAD = MIGRATIONS[-1].version
 
 
@@ -267,8 +330,22 @@ _OWNER_CHILD_TABLES = (
 )
 
 
-_CHILD_TENANT_COLUMN = "TEXT NOT NULL DEFAULT '' REFERENCES tenant(id)"
+_CHILD_TENANT_COLUMN = "TEXT NOT NULL DEFAULT {tenant} REFERENCES tenant(id)"
 _OWNER_SNAPSHOT = "temp._cao_owner_snapshot"
+
+
+def quote_owner_defaults(
+    connection: sqlite3.Connection, identity: tuple[str, str]
+) -> tuple[str, str]:
+    """Render this database's IDs as SQLite literals for DEFAULT clauses."""
+    tenant, principal = connection.execute("SELECT quote(?), quote(?)", identity).fetchone()
+    return tenant, principal
+
+
+def render_owner_defaults(definition: str, defaults: tuple[str, str], **values: str) -> str:
+    # The templates already have delimiters. Preserve the escapes from SQLite's quote().
+    tenant, principal = defaults
+    return definition.format(tenant=tenant[1:-1], principal=principal[1:-1], **values)
 
 
 def _snapshot_owner_rows(
@@ -299,6 +376,7 @@ def add_owner_columns(connection: sqlite3.Connection) -> None:
         if not identity or not all(identity):
             raise MigrationFailedError("Cannot assign ownership to installation: no local identity")
         parameters = {"tenant": identity[0], "principal": identity[1]}
+        tenant_default, principal_default = quote_owner_defaults(connection, tuple(identity))
         table, operation = "database", "list existing tables"
         present = {
             row[0]
@@ -316,7 +394,7 @@ def add_owner_columns(connection: sqlite3.Connection) -> None:
                 )
             ]
             nullable = table in ("memory_usage_events", "memory_usage_notes")
-            required = "TEXT" if nullable else "TEXT NOT NULL DEFAULT ''"
+            required = "TEXT" if nullable else "TEXT NOT NULL"
             tenant, principal = ":tenant", ":principal"
             if table == "memory_usage_events":
                 lost = "target.kind = 'gap' AND target.outcome = 'write_failed'"
@@ -328,10 +406,12 @@ def add_owner_columns(connection: sqlite3.Connection) -> None:
                     "WHERE event.id = target.event_id AND event.tenant_id IS NULL) "
                     "THEN NULL ELSE :tenant END"
                 )
-            additions = {"tenant_id": (f"{required} REFERENCES tenant(id)", tenant)}
+            additions = {
+                "tenant_id": (f"{required} DEFAULT {tenant_default} REFERENCES tenant(id)", tenant)
+            }
             if table in _OWNER_ROOT_TABLES:
                 additions["owner_principal_id"] = (
-                    f"{required} REFERENCES principal(id)",
+                    f"{required} DEFAULT {principal_default} REFERENCES principal(id)",
                     principal,
                 )
             if table == "workflow_run":
@@ -722,19 +802,23 @@ def rebuild_table(
 
 _OWNER_KEY = "tenant_id, owner_principal_id"
 _OWNER_KEY_COLUMNS = """
-    tenant_id TEXT NOT NULL REFERENCES tenant(id),
-    owner_principal_id TEXT NOT NULL REFERENCES principal(id)
+    tenant_id TEXT NOT NULL DEFAULT '{tenant}' REFERENCES tenant(id),
+    owner_principal_id TEXT NOT NULL DEFAULT '{principal}' REFERENCES principal(id)
 """
 # Legacy SQLite TEXT PRIMARY KEY columns can contain NULL. The copied name can too.
-BACKLOG_WORKPLACES_OWNER_DDL = """CREATE TABLE backlog_workplaces (
+BACKLOG_WORKPLACES_OWNER_DDL = f"""CREATE TABLE IF NOT EXISTS backlog_workplaces (
     slug TEXT PRIMARY KEY, root TEXT NOT NULL, root_device INTEGER NOT NULL,
     root_inode INTEGER NOT NULL, created_by TEXT NOT NULL, created_at INTEGER NOT NULL,
     input_revision INTEGER NOT NULL DEFAULT 0, refresh_id TEXT, computed_at INTEGER,
     duration_ms INTEGER, heartbeat_at INTEGER,
-    tenant_id TEXT NOT NULL REFERENCES tenant(id),
-    owner_principal_id TEXT NOT NULL REFERENCES principal(id),
+    {_OWNER_KEY_COLUMNS},
     name TEXT, UNIQUE (tenant_id, owner_principal_id, name),
     CHECK (name IS NOT NULL OR slug IS NULL)
+)"""
+_MEMORY_MENTIONS_OWNER_DDL = f"""CREATE TABLE IF NOT EXISTS memory_mentions (
+    scope TEXT NOT NULL, scope_id TEXT NOT NULL, key TEXT NOT NULL, entity_id TEXT NOT NULL,
+    origin TEXT NOT NULL, status TEXT NOT NULL, {_OWNER_KEY_COLUMNS},
+    PRIMARY KEY ({_OWNER_KEY}, scope, scope_id, key, entity_id)
 )"""
 _MEMORY_LENGTH_CHECK = (
     "CONSTRAINT ck_related_keys_length CHECK (related_keys IS NULL OR length(related_keys) < 1024)"
@@ -780,11 +864,7 @@ _OWNER_KEY_DEFINITIONS = {
         CONSTRAINT uq_memory_key_scope UNIQUE ({_OWNER_KEY}, "key", scope, scope_id, source_kind)
         {{length_check}}
     )""",
-    "memory_mentions": f"""(
-        scope TEXT NOT NULL, scope_id TEXT NOT NULL, key TEXT NOT NULL, entity_id TEXT NOT NULL,
-        origin TEXT NOT NULL, status TEXT NOT NULL, {_OWNER_KEY_COLUMNS},
-        PRIMARY KEY ({_OWNER_KEY}, scope, scope_id, key, entity_id)
-    )""",
+    "memory_mentions": _MEMORY_MENTIONS_OWNER_DDL[_MEMORY_MENTIONS_OWNER_DDL.index("(") :],
     "memory_relationships": f"""(
         id VARCHAR NOT NULL, scope VARCHAR NOT NULL, scope_id VARCHAR NOT NULL,
         source_key VARCHAR NOT NULL, target_key VARCHAR NOT NULL, type VARCHAR NOT NULL,
@@ -810,6 +890,11 @@ _OWNER_KEY_EXTRAS = {
     "backlog_workplaces": {"name": "slug"},
 }
 _MEMORY_RELATIONSHIP_KEY = ("scope", "scope_id", "source_key", "target_key", "type", "origin")
+
+
+def owned_memory_mentions_ddl(connection: sqlite3.Connection) -> str:
+    defaults = quote_owner_defaults(connection, local_owner(connection))
+    return render_owner_defaults(_MEMORY_MENTIONS_OWNER_DDL, defaults)
 
 
 _FKViolation = tuple[str, int | None, str, tuple[tuple[str, str | None], ...]]
@@ -843,11 +928,7 @@ def _check_new_foreign_key_violations(
 
 
 def rebuild_owner_keys(connection: sqlite3.Connection) -> None:
-    """Scope legacy names to the local identity using the migration's transaction.
-
-    Update the workplace INSERT in services/backlog/refresh.py when schema
-    version 2 activates this rebuild (#775).
-    """
+    """Scope legacy names to the local identity during the version 2 upgrade."""
     if not connection.in_transaction:
         raise MigrationFailedError("Cannot rebuild owner keys: an active transaction is required")
     if connection.execute("PRAGMA foreign_keys").fetchone()[0]:
@@ -861,6 +942,7 @@ def rebuild_owner_keys(connection: sqlite3.Connection) -> None:
         if not identity or not all(identity):
             raise MigrationFailedError("Cannot rebuild owner keys: no local identity")
         parameters = {"tenant": identity[0], "principal": identity[1]}
+        defaults = quote_owner_defaults(connection, tuple(identity))
         definitions = dict(
             connection.execute("SELECT name, sql FROM main.sqlite_master WHERE type = 'table'")
         )
@@ -893,13 +975,13 @@ def rebuild_owner_keys(connection: sqlite3.Connection) -> None:
             change_columns: tuple[str, ...] = ()
             change_unique: tuple[tuple[str, ...], ...] = ()
             indexes: dict[str, str | None] = {}
+            check = ""
             if table == "memory_metadata":
                 check = (
                     ", " + _MEMORY_LENGTH_CHECK
                     if "ck_related_keys_length" in definitions[table]
                     else ""
                 )
-                definition = definition.format(length_check=check)
                 change_columns = ("access_count",)
                 change_unique = (("key", "scope", "scope_id", "source_kind"),)
                 operation = "check NULL-scope note keys"
@@ -949,7 +1031,7 @@ def rebuild_owner_keys(connection: sqlite3.Connection) -> None:
             rebuild_table(
                 connection,
                 table,
-                definition,
+                render_owner_defaults(definition, defaults, length_check=check),
                 new_columns,
                 parameters=parameters,
                 change_primary_key=table
@@ -1025,6 +1107,8 @@ def backfill_journal_task_backlog_ownership(connection: sqlite3.Connection) -> N
         if not identity or not all(identity):
             raise MigrationFailedError("Cannot backfill ownership: no local identity")
         parameters = {"tenant": identity[0], "principal": identity[1]}
+        tenant_default, _ = quote_owner_defaults(connection, tuple(identity))
+        tenant_column = _CHILD_TENANT_COLUMN.format(tenant=tenant_default)
         table, operation = "database", "list existing tables"
         present = {
             row[0]
@@ -1068,9 +1152,7 @@ def backfill_journal_task_backlog_ownership(connection: sqlite3.Connection) -> N
                 )
             elif add_tenant:
                 operation = "add tenant_id"
-                connection.execute(
-                    f"ALTER TABLE {source} ADD COLUMN tenant_id {_CHILD_TENANT_COLUMN}"
-                )
+                connection.execute(f"ALTER TABLE {source} ADD COLUMN tenant_id {tenant_column}")
 
             tenant, owner = ":tenant", ":principal"
             if table == "cao_events":
@@ -1170,6 +1252,8 @@ _RETRYABLE_UPGRADE_CODES = frozenset(
 
 
 _UPGRADE_RETRY_ADVICE = {
+    sqlite3.SQLITE_BUSY: "stop other database writers before retrying",
+    sqlite3.SQLITE_LOCKED: "stop other database writers before retrying",
     sqlite3.SQLITE_FULL: "SQLite ran out of space, free space and retry",
     sqlite3.SQLITE_NOMEM: "free memory and retry",
     sqlite3.SQLITE_PERM: "correct the database and directory permissions before retrying",
@@ -1308,25 +1392,114 @@ def _baseline_retry_advice(backup_path: str | None) -> str:
     return f"retry first; the backup is from {stamp:%Y-%m-%d %H:%M:%S} UTC and lacks everything written after it"
 
 
-def _backup(source: sqlite3.Connection, path: Path, from_version: int) -> Path:
+def _sqlite_temp_directory() -> Path:
+    candidates = (
+        os.getenv("SQLITE_TMPDIR"),
+        os.getenv("TMPDIR"),
+        "/var/tmp",
+        "/usr/tmp",
+        "/tmp",
+        ".",
+    )
+    for candidate in candidates:
+        try:
+            if candidate and Path(candidate).is_dir() and os.access(candidate, os.W_OK | os.X_OK):
+                return Path(candidate).resolve()
+        except OSError:
+            continue
+    raise SchemaBackupError("No usable SQLite temporary directory. Set SQLITE_TMPDIR and retry.")
+
+
+def _check_ownership_space(
+    connection: sqlite3.Connection,
+    path: Path,
+    *,
+    backup_space_paid: Mapping[int, int] | None = None,
+) -> None:
+    size = (
+        connection.execute("PRAGMA page_count").fetchone()[0]
+        * connection.execute("PRAGMA page_size").fetchone()[0]
+    )
+    temporary = _sqlite_temp_directory()
+    backup_dir = path.parent / "backups"
+    if backup_dir.is_symlink() or not backup_dir.is_dir():
+        backup_dir = path.parent
+    shared_temp = path.parent.stat().st_dev == temporary.stat().st_dev
+    requirements = [(path.parent, 5 if shared_temp else 2), (backup_dir, 1)]
+    if not shared_temp:
+        requirements.append((temporary, 4))
+    volumes: dict[int, tuple[Path, int]] = {}
+    for directory, multiplier in requirements:
+        device = directory.stat().st_dev
+        volume, total = volumes.get(device, (directory, 0))
+        volumes[device] = (volume, total + multiplier * size)
+    for device, (directory, total) in volumes.items():
+        needed = max(0, total - (backup_space_paid or {}).get(device, 0))
+        if shutil.disk_usage(directory).free < needed:
+            raise SchemaBackupError(
+                f"Insufficient free space for schema version 2 in {directory}. "
+                f"Need {needed} bytes free. Free space there and retry."
+            )
+
+
+def _backup_is_readable(path: str) -> bool:
+    try:
+        with closing(sqlite3.connect(Path(path).resolve().as_uri() + "?mode=ro", uri=True)) as copy:
+            return bool(copy.execute("PRAGMA quick_check").fetchone() == ("ok",))
+    except (OSError, sqlite3.Error):
+        return False
+
+
+def backup_staging_paths(path: Path) -> tuple[Path, ...]:
+    directory = path.parent / "backups"
+    return tuple(
+        directory / (path.name + ".partial" + suffix) for suffix in ("", "-journal", "-wal", "-shm")
+    )
+
+
+def _discard_staged_backup(path: Path) -> None:
+    staged = backup_staging_paths(path)
+    if staged[0].parent.is_symlink():
+        return
+    try:
+        for file in staged:
+            file.unlink(missing_ok=True)
+    except OSError as error:
+        raise SchemaBackupError(f"Cannot remove interrupted backup of {path}: {error}") from error
+
+
+def _backup(
+    source: sqlite3.Connection,
+    path: Path,
+    from_version: int,
+    *,
+    check_space: bool = True,
+    backup_space_paid: dict[int, int] | None = None,
+) -> Path:
     backup_dir = path.parent / "backups"
     destination = backup_dir / (
         f"{path.stem}.v{from_version}-to-v{HEAD}."
         f"{datetime.now(timezone.utc):{_BACKUP_TIMESTAMP}}.db"
     )
+    partial = backup_staging_paths(path)[0]
     try:
         size = path.stat().st_size
-        if shutil.disk_usage(path.parent).free < 2 * size:
+        if check_space and shutil.disk_usage(path.parent).free < 2 * size:
             raise SchemaBackupError(
                 f"Insufficient free space for schema backup of {path}: need at least "
                 f"{2 * size} bytes; clear space, including old backups in {backup_dir}, and retry"
             )
+        if backup_dir.is_symlink():
+            raise SchemaBackupError(
+                f"Backup directory is a symbolic link: {backup_dir}. "
+                "Replace the link with a real folder, then start again."
+            )
         backup_dir.mkdir(mode=0o700, exist_ok=True)
         os.chmod(backup_dir, 0o700)
-        descriptor = os.open(destination, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        descriptor = os.open(partial, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
         os.close(descriptor)
         try:
-            with closing(sqlite3.connect(destination)) as copy:
+            with closing(sqlite3.connect(partial)) as copy:
                 with copy:
                     source.backup(copy)
                     if copy.execute("PRAGMA quick_check").fetchone()[0] != "ok":
@@ -1335,8 +1508,34 @@ def _backup(source: sqlite3.Connection, path: Path, from_version: int) -> Path:
                             "restore a known-good copy or recover with sqlite3 .recover "
                             "(see docs/updating.md)"
                         )
+            if destination.exists() or destination.is_symlink():
+                raise SchemaBackupError(f"Schema backup already exists at {destination}")
+            partial.rename(destination)
+            if backup_space_paid is not None:
+                allocation = destination.stat()
+                backup_space_paid[allocation.st_dev] = allocation.st_blocks * 512
+            # Persist the published name and the backup directory if it was just created.
+            for directory in (backup_dir, path.parent):
+                try:
+                    descriptor = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+                    try:
+                        os.fsync(descriptor)
+                    finally:
+                        os.close(descriptor)
+                except OSError as error:
+                    if error.errno not in (
+                        errno.EINVAL,
+                        errno.ENOTSUP,
+                        errno.EOPNOTSUPP,
+                        errno.EACCES,
+                        errno.EPERM,
+                    ):
+                        raise
+                    logger.warning(
+                        "Cannot sync directory %s for schema backup: %s", directory, error
+                    )
         except BaseException:
-            destination.unlink(missing_ok=True)
+            partial.unlink(missing_ok=True)
             raise
         return destination
     except (OSError, sqlite3.Error) as error:
@@ -1395,27 +1594,34 @@ def _migration_skip_active() -> bool:
     )
 
 
-def require_writable(connection: sqlite3.Connection, path: Path) -> None:
+def require_writable(connection: sqlite3.Connection, path: Path) -> int:
     try:
-        _require_writable(connection, path)
+        applied = _require_writable(connection, path)
+        if applied >= OWNERSHIP.version and OWNERSHIP in MIGRATIONS:
+            connection.execute("PRAGMA foreign_keys = ON")
+            if not connection.execute("PRAGMA foreign_keys").fetchone()[0]:
+                raise MigrationFailedError(
+                    "Cannot enable SQLite foreign keys on a runtime connection"
+                )
+        return applied
     except sqlite3.DatabaseError as error:
         raise _schema_read_error(error, path) from error
 
 
-def _require_writable(connection: sqlite3.Connection, path: Path) -> None:
+def _require_writable(connection: sqlite3.Connection, path: Path) -> int:
     if _migration_skip_active():
-        return
+        return 0
     record = connection.execute(
         "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (RECORD_TABLE,)
     ).fetchone()
     if record is None:
-        return
+        return 0
     rows = connection.execute(
         "SELECT version, name, state, cao_version, backup_path "
         "FROM cao_schema_migrations ORDER BY version"
     ).fetchall()
     try:
-        _check_record_rows(rows)
+        return _check_record_rows(rows)
     except SchemaError as error:
         if isinstance(error, MigrationInterruptedError):
             with _migration_lock_holder(path) as holder:
@@ -1433,11 +1639,9 @@ def _require_writable(connection: sqlite3.Connection, path: Path) -> None:
                     "FROM cao_schema_migrations ORDER BY version"
                 ).fetchall()
                 try:
-                    _check_record_rows(rows)
+                    return _check_record_rows(rows)
                 except SchemaError as updated_error:
                     error = updated_error
-                else:
-                    return
         if isinstance(error, SchemaTooNewError) and not isinstance(error, SchemaHistoryGapError):
             recorded = max((row[0] for row in rows), default=0)
             writer = next((row[3] for row in rows if row[0] == recorded), "unknown")
@@ -1449,15 +1653,15 @@ def _require_writable(connection: sqlite3.Connection, path: Path) -> None:
         raise type(error)(f"{path}: {error}") from error
 
 
-def require_writable_path(path: Path | None = None) -> None:
+def require_writable_path(path: Path | None = None) -> int:
     if _migration_skip_active():
-        return
+        return 0
     path = Path(path if path is not None else constants.DATABASE_FILE)
     if not path.is_file():
-        return
+        return 0
     try:
         with closing(sqlite3.connect(f"{path.resolve().as_uri()}?mode=rw", uri=True)) as connection:
-            require_writable(connection, path)
+            return require_writable(connection, path)
     except sqlite3.DatabaseError as error:
         raise _schema_read_error(error, path) from error
 
@@ -1470,6 +1674,50 @@ def has_column(connection: sqlite3.Connection, table: str, column: str) -> bool:
         ).fetchone()
         is not None
     )
+
+
+def has_table(connection: sqlite3.Connection, table: str) -> bool:
+    return (
+        connection.execute(
+            "SELECT 1 FROM main.sqlite_master WHERE type='table' AND name=?", (table,)
+        ).fetchone()
+        is not None
+    )
+
+
+def applied_schema_version(connection: sqlite3.Connection) -> int:
+    if has_table(connection, RECORD_TABLE):
+        rows = connection.execute(
+            "SELECT version, name, state, cao_version, backup_path "
+            "FROM main.cao_schema_migrations ORDER BY version"
+        ).fetchall()
+        if not rows and HEAD >= 2:
+            raise sqlite3.DatabaseError(
+                "Cannot read applied schema version: empty migration history"
+            )
+        if any(row[2] not in ("started", "applied") for row in rows):
+            raise sqlite3.DatabaseError(
+                "Cannot read applied schema version: invalid migration state"
+            )
+        applied = _check_record_rows(rows)
+    else:
+        applied = 1  # Legacy and scratch databases may have no migration history.
+    if applied < 2 and has_table(connection, "installation"):
+        raise sqlite3.DatabaseError("Cannot read applied schema version for an owned database")
+    return applied
+
+
+@contextmanager
+def late_table_version(connection: sqlite3.Connection, table: str) -> Iterator[int | None]:
+    """Yield the applied version for a missing table, holding it stable through creation."""
+    if has_table(connection, table):
+        yield None
+    elif HEAD < 2 or connection.in_transaction:
+        yield applied_schema_version(connection)
+    else:
+        with connection:
+            connection.execute("BEGIN IMMEDIATE")
+            yield applied_schema_version(connection)
 
 
 def local_owner(connection: sqlite3.Connection) -> tuple[str, str]:
@@ -1548,6 +1796,10 @@ def _classify(connection: sqlite3.Connection) -> tuple[int, bool, str | None]:
                 backup
                 and Path(backup[0]).is_file()
                 and backup[1] == _change_counter(constants.DATABASE_FILE)
+                and (
+                    OWNERSHIP not in MIGRATIONS
+                    or connection.execute("PRAGMA journal_mode").fetchone()[0] != "wal"
+                )
             ):
                 pending_backup = backup[0]
     return applied, False, pending_backup
@@ -1613,22 +1865,58 @@ def migrate(*, caller: str = "cli") -> None:
         except sqlite3.DatabaseError as error:
             raise _schema_read_error(error, path) from error
         with closing(connection), connection:
+            try:
+                connection.execute("PRAGMA foreign_keys = OFF")
+                data_version = connection.execute("PRAGMA data_version").fetchone()[0]
+            except sqlite3.DatabaseError as error:
+                raise _schema_read_error(error, path) from error
             current, fresh, pending_backup = _classify_safe(connection, path)
+            if pending_backup and pending_backup.endswith(".partial"):
+                pending_backup = None
             steps = [step for step in MIGRATIONS if step.version > current]
             if caller != "server" and any(step.version > 1 for step in steps):
                 _check_server()
+            # A started legacy baseline can have committed writes since its snapshot.
+            if (
+                OWNERSHIP in steps
+                and pending_backup
+                and (current == 0 or not _backup_is_readable(pending_backup))
+            ):
+                pending_backup = None
             backup_path = pending_backup
-            if not fresh and steps and backup_path is None:
+            backup_space_paid: dict[int, int] = {}
+            make_backup = not fresh and bool(steps) and backup_path is None
+            if make_backup:
+                _discard_staged_backup(path)
+            if OWNERSHIP in steps:
+                _check_ownership_space(connection, path)
+            if make_backup:
                 _lock_phase(lock_descriptor, "backing up")
                 try:
-                    backup_path = str(_backup(connection, path, current))
+                    backup_path = str(
+                        _backup(
+                            connection,
+                            path,
+                            current,
+                            check_space=False,
+                            backup_space_paid=backup_space_paid,
+                        )
+                        if OWNERSHIP in steps
+                        else _backup(connection, path, current)
+                    )
                 except SchemaBackupError:
                     raise
                 except Exception as error:
                     raise SchemaBackupError(f"Cannot back up database: {error}") from error
-                counter = _change_counter(path)
-                connection.execute("BEGIN IMMEDIATE")
+                counter: int | None = _change_counter(path)
+                if OWNERSHIP in steps and (
+                    connection.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+                    or connection.execute("PRAGMA data_version").fetchone()[0] != data_version
+                ):
+                    # This snapshot is useful for recovery but cannot be matched by the file header.
+                    counter = None
                 try:
+                    connection.execute("BEGIN IMMEDIATE")
                     connection.execute(
                         "CREATE TABLE IF NOT EXISTS cao_schema_migration_backups ("
                         "target_version INTEGER PRIMARY KEY, from_version INTEGER NOT NULL, "
@@ -1648,19 +1936,53 @@ def migrate(*, caller: str = "cli") -> None:
                         "INSERT OR REPLACE INTO cao_schema_migration_backups "
                         "(target_version, from_version, backup_path, change_counter) "
                         "VALUES (?, ?, ?, ?)",
-                        (HEAD, current, backup_path, counter + 1),
+                        (HEAD, current, backup_path, None if counter is None else counter + 1),
                     )
                     connection.execute("COMMIT")
-                except BaseException:
+                except BaseException as error:
                     if connection.in_transaction:
                         connection.execute("ROLLBACK")
+                    if isinstance(error, sqlite3.DatabaseError):
+                        backup_refusal = _numbered_upgrade_retry(
+                            error, path, str(error), redacted=False
+                        )
+                        raise (backup_refusal or _schema_read_error(error, path)) from error
                     raise
             connection.execute(CREATE_RECORD)
             for step in steps:
                 _lock_phase(lock_descriptor, f"applying v{step.version}")
                 try:
+                    repair_baseline = False
+                    if step == OWNERSHIP and current == 1:
+                        try:
+                            _verify_manifest(connection)
+                        except ValueError:
+                            repair_baseline = True
+                            try:
+                                _apply_baseline(connection)
+                            except ValueError as error:
+                                raise LegacyMigratorError(
+                                    str(error), step="verify version 1"
+                                ) from error
+                    if step == OWNERSHIP and (current != 1 or repair_baseline):
+                        _check_ownership_space(
+                            connection, path, backup_space_paid=backup_space_paid
+                        )
                     if step.transactional:
                         connection.execute("BEGIN IMMEDIATE")
+                    if (
+                        step == OWNERSHIP
+                        and current == 1
+                        and not repair_baseline
+                        and connection.execute("PRAGMA data_version").fetchone()[0] != data_version
+                    ):
+                        # A writer slipped in after the snapshot. Copy again with writers excluded.
+                        _discard_staged_backup(path)
+                        _check_ownership_space(connection, path)
+                        with closing(
+                            sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)
+                        ) as source:
+                            backup_path = str(_backup(source, path, current, check_space=False))
                     connection.execute(
                         "INSERT OR REPLACE INTO cao_schema_migrations "
                         "(version, name, state, cao_version, started_at, applied_at, backup_path) "
@@ -1701,10 +2023,27 @@ def migrate(*, caller: str = "cli") -> None:
                         error, path, detail, redacted=failure is not error
                     )
                     if retry_refusal is not None:
+                        if (
+                            step == OWNERSHIP
+                            and getattr(_sqlite_cause(error), "sqlite_errorcode", 0) & 0xFF
+                            == sqlite3.SQLITE_FULL
+                        ):
+                            try:
+                                temporary = _sqlite_temp_directory()
+                            except SchemaBackupError:
+                                temporary = None
+                            if temporary is not None:
+                                retry_refusal.args = (
+                                    f"{retry_refusal}. SQLite temporary files use {temporary}",
+                                )
                         raise retry_refusal from failure
                     advice = f"restore {backup_path or 'a known-good backup'}"
-                    if step.version == 1:
+                    if step.version == 1 or (
+                        repair_baseline and isinstance(error, LegacyMigratorError)
+                    ):
                         advice = _baseline_retry_advice(backup_path)
+                    elif step == OWNERSHIP:
+                        advice = "the version 2 transaction was rolled back. Correct the problem and retry"
                     raise MigrationFailedError(
                         f"Migration {step.version} ({step.name}) failed: {detail}; {advice} "
                         f"(see docs/updating.md); database: {path}"
@@ -1742,6 +2081,14 @@ def migrate(*, caller: str = "cli") -> None:
                         "run before this one; if this release applied the baseline, do not downgrade. "
                         f"Report this (see docs/updating.md); database: {path}"
                     ) from failure
-            from cli_agent_orchestrator.clients.database import _restrict_db_file_permissions
+            from cli_agent_orchestrator.clients.database import (
+                _repair_needs_you_after_upgrade,
+                _restrict_db_file_permissions,
+            )
+
+            if OWNERSHIP in MIGRATIONS and (current >= OWNERSHIP.version or OWNERSHIP in steps):
+                _check_local_installation(connection)
+                _check_mapped_owners(connection, path)
+                _repair_needs_you_after_upgrade(path)
 
             _restrict_db_file_permissions()

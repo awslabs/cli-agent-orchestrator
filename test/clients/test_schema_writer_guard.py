@@ -8,6 +8,7 @@ import subprocess
 import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from test.fixtures.database_file import use_database_file
 from types import SimpleNamespace
 
 import pytest
@@ -644,51 +645,62 @@ def test_history_gap_does_not_advise_restart(versioned_db, monkeypatch):
     assert "must be restarted" not in str(refusal.value)
 
 
-def test_nonrerunnable_migration_can_use_guarded_engine(versioned_db, monkeypatch):
-    engine = create_engine(f"sqlite:///{versioned_db}")
-    database.guard_engine(engine)
-
-    def apply_step(connection):
-        with ThreadPoolExecutor(max_workers=1) as worker:
-            with pytest.raises(schema_migrations.MigrationInterruptedError):
-                worker.submit(schema_migrations.require_writable_path, versioned_db).result()
-        with engine.connect() as checked_out:
-            checked_out.execute(text("SELECT 1"))
-        with schema_migrations.connect_checked(versioned_db) as checked:
-            checked.execute("SELECT 1")
-        schema_migrations.require_writable_path(versioned_db)
-        connection.execute("CREATE TABLE migration_probe (id INTEGER)")
-
-    second = schema_migrations.Migration(2, "orm_step", apply_step, False, False)
-    monkeypatch.setattr(schema_migrations, "MIGRATIONS", (*schema_migrations.MIGRATIONS, second))
-    monkeypatch.setattr(schema_migrations, "HEAD", 2)
+@pytest.fixture
+def current_db(tmp_path, monkeypatch):
+    path = tmp_path / "current.db"
+    engine = use_database_file(monkeypatch, path)
     try:
-        schema_migrations.migrate()
-        with closing_transaction(sqlite3.connect(versioned_db)) as connection:
-            assert connection.execute(
-                "SELECT state FROM cao_schema_migrations WHERE version=2"
-            ).fetchone() == ("applied",)
-            connection.execute(
-                "INSERT INTO cao_schema_migrations VALUES "
-                "(3, 'future', 'applied', 'future-writer', 'now', 'now', NULL)"
-            )
-        with pytest.raises(schema_migrations.SchemaTooNewError):
-            with engine.connect() as checked_out:
-                checked_out.execute(text("SELECT 1"))
+        database.guard_engine(engine)
+        schema_migrations.migrate(caller="server")
+        yield path, engine
     finally:
         engine.dispose()
 
 
-def test_migration_skip_does_not_escape_to_task_or_thread(versioned_db, monkeypatch):
+def test_nonrerunnable_migration_can_use_guarded_engine(current_db, monkeypatch):
+    path, engine = current_db
+
+    def apply_step(connection):
+        with ThreadPoolExecutor(max_workers=1) as worker:
+            with pytest.raises(schema_migrations.MigrationInterruptedError):
+                worker.submit(schema_migrations.require_writable_path, path).result()
+        with engine.connect() as checked_out:
+            checked_out.execute(text("SELECT 1"))
+        with schema_migrations.connect_checked(path) as checked:
+            checked.execute("SELECT 1")
+        schema_migrations.require_writable_path(path)
+        connection.execute("CREATE TABLE migration_probe (id INTEGER)")
+
+    version = schema_migrations.HEAD + 1
+    step = schema_migrations.Migration(version, "orm_step", apply_step, False, False)
+    monkeypatch.setattr(schema_migrations, "MIGRATIONS", (*schema_migrations.MIGRATIONS, step))
+    monkeypatch.setattr(schema_migrations, "HEAD", version)
+    schema_migrations.migrate()
+    with closing_transaction(sqlite3.connect(path)) as connection:
+        assert connection.execute(
+            "SELECT state FROM cao_schema_migrations WHERE version=?", (version,)
+        ).fetchone() == ("applied",)
+        connection.execute(
+            "INSERT INTO cao_schema_migrations VALUES "
+            "(?, 'future', 'applied', 'future-writer', 'now', 'now', NULL)",
+            (version + 1,),
+        )
+    with pytest.raises(schema_migrations.SchemaTooNewError):
+        with engine.connect() as checked_out:
+            checked_out.execute(text("SELECT 1"))
+
+
+def test_migration_skip_does_not_escape_to_task_or_thread(current_db, monkeypatch):
+    path, _ = current_db
     proceed = threading.Event()
     created = []
 
     async def check_later():
-        schema_migrations.require_writable_path(versioned_db)
+        schema_migrations.require_writable_path(path)
 
     def check_inherited_context():
         assert proceed.wait(timeout=10)
-        schema_migrations.require_writable_path(versioned_db)
+        schema_migrations.require_writable_path(path)
 
     async def run_migration():
         with ThreadPoolExecutor(max_workers=1) as worker:
@@ -700,17 +712,19 @@ def test_migration_skip_does_not_escape_to_task_or_thread(versioned_db, monkeypa
                 )
                 connection.execute("CREATE TABLE context_probe (id INTEGER)")
 
-            second = schema_migrations.Migration(2, "context_step", apply_step, False, False)
+            version = schema_migrations.HEAD + 1
+            step = schema_migrations.Migration(version, "context_step", apply_step, False, False)
             monkeypatch.setattr(
-                schema_migrations, "MIGRATIONS", (*schema_migrations.MIGRATIONS, second)
+                schema_migrations, "MIGRATIONS", (*schema_migrations.MIGRATIONS, step)
             )
-            monkeypatch.setattr(schema_migrations, "HEAD", 2)
+            monkeypatch.setattr(schema_migrations, "HEAD", version)
             try:
                 schema_migrations.migrate()
-                with closing_transaction(sqlite3.connect(versioned_db)) as connection:
+                with closing_transaction(sqlite3.connect(path)) as connection:
                     connection.execute(
                         "INSERT INTO cao_schema_migrations VALUES "
-                        "(3, 'future', 'applied', 'future-writer', 'now', 'now', NULL)"
+                        "(?, 'future', 'applied', 'future-writer', 'now', 'now', NULL)",
+                        (version + 1,),
                     )
                 proceed.set()
                 with pytest.raises(schema_migrations.SchemaTooNewError):

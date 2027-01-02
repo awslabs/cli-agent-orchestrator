@@ -48,8 +48,8 @@ DB_BUSY_TIMEOUT_SECONDS = 5.0
 def migrate() -> None:
     from cli_agent_orchestrator.clients.schema_migrations import require_writable_path
 
-    require_writable_path(constants.DATABASE_FILE)
-    _migrate_tasks()
+    if require_writable_path(constants.DATABASE_FILE) < 2:
+        _migrate_tasks()
     with _db(write=True) as conn:
         event_store.migrate(conn)
 
