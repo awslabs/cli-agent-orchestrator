@@ -572,6 +572,9 @@ class TestWebViewCleanup:
     def test_unhinted_identity_scan_skips_views(self, tmux):
         real, view = MagicMock(), MagicMock()
         real.name, view.name = "cao-s", "caoweb-1"
+        tmux.server.cmd.return_value = MagicMock(
+            returncode=0, stdout=["cao-s", "caoweb-1"], stderr=[]
+        )
         tmux.server.sessions = [real, view]
 
         assert tmux._sessions_for_identity_scan(None) == [real]
