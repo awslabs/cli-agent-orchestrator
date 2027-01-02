@@ -183,7 +183,7 @@ from cli_agent_orchestrator.providers.kiro_v3_schema import (
 )
 from cli_agent_orchestrator.providers.kiro_workspace import check_kiro_helper_workspace
 from cli_agent_orchestrator.providers.manager import ProviderManager, provider_manager
-from cli_agent_orchestrator.services import ephemeral_service, worktree_service
+from cli_agent_orchestrator.services import ephemeral_service, memory_briefing, worktree_service
 from cli_agent_orchestrator.services.elastic_worker_gateway import (
     elastic_worker_gateway_headers,
 )
@@ -8484,6 +8484,7 @@ def dispatch_input(
     # Set just before the backend's send call: a failure before it typed nothing.
     sending = False
     exiting = False
+    memory_added, briefing = False, ""
     try:
         if redelivery and allow_failed_turn:
             raise ValueError("A redelivery cannot be allowed after a failed turn")
@@ -8628,7 +8629,9 @@ def dispatch_input(
         original_message = message
         # A direct exit command goes out as it is, with no memory block.
         if not exiting:
+            briefing = memory_briefing.peek_briefing_block(terminal_id)
             message = inject_memory_context(message, terminal_id, frozen_memory)
+            memory_added = message != original_message
         if typed_text is not None:
             # The injection only prepends, so what it added is all but the message.
             message = message[: len(message) - len(original_message)] + typed_text
@@ -8811,6 +8814,11 @@ def dispatch_input(
         return dispatch_boundary
 
     except Exception as e:
+        if memory_added and isinstance(e, HistoryUnavailableError):
+            # Nothing was typed, so the next try brings the one-time memory block again.
+            memory_briefing.put_back_briefing_block(terminal_id, briefing)
+            with _memory_injected_lock:
+                _memory_injected_terminals.discard(terminal_id)
         # ERROR, except for a pane-check hold whose episode was already logged
         # at ERROR once (#896): the inbox retries it for as long as the dialog
         # stays open.

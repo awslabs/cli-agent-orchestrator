@@ -23,12 +23,13 @@ from cli_agent_orchestrator.models.inbox import MessageStatus
 from cli_agent_orchestrator.providers.manager import provider_manager
 from cli_agent_orchestrator.services import agent_step
 from cli_agent_orchestrator.services import delegation_callback_service as delegation
-from cli_agent_orchestrator.services import terminal_service
+from cli_agent_orchestrator.services import memory_briefing, terminal_service
 from cli_agent_orchestrator.services.inbox_service import InboxService, inbox_service
 from cli_agent_orchestrator.services.status_monitor import status_monitor
 
 A, B, SENDER = "aaaa0001", "aaaa0002", "cccc0003"
 ANSWER = "the whole answer"
+REAL_INJECT = terminal_service.inject_memory_context  # the ``cao`` fixture replaces it
 
 
 @pytest.fixture
@@ -257,6 +258,26 @@ class TestAPersonsAnswer:
         monkeypatch.setattr(terminal_service, "inject_memory_context", inject)
         marked.client.post(f"/terminals/{A}/input", params={"message": "yes"})
         inject.assert_not_called()
+
+    def test_a_send_that_finds_the_hang_gives_the_memory_back(self, cao, monkeypatch):
+        """Claude Code reads the history after the memory step, so this refusal comes late."""
+        monkeypatch.setattr(terminal_service, "inject_memory_context", REAL_INJECT)
+        monkeypatch.setattr(
+            terminal_service,
+            "_inject_start_memory",
+            lambda text, _id, _frozen, briefing="": f"MEMORY {briefing} {text}",
+        )
+        monkeypatch.setattr(terminal_service, "_memory_injected_terminals", set())
+        monkeypatch.setattr(memory_briefing, "_pending_blocks", {A: "BRIEFING"})
+
+        def send(text):
+            return cao.client.post(f"/terminals/{A}/input", params={"message": text}).status_code
+
+        cao.hang()
+        assert send("one") == 409
+        cao.free()
+        assert [send("two"), send("three")] == [200, 200]
+        assert cao.core.texts == ["MEMORY BRIEFING two", "three"]
 
     def test_a_key_is_refused_in_plain_words(self, marked):
         answer = marked.client.post(f"/terminals/{A}/key", params={"key": "Enter"})

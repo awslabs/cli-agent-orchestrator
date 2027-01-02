@@ -1260,7 +1260,12 @@ export const api = {
   getTerminal: (id: string) =>
     fetchJSON<Terminal>(`/terminals/${encodeURIComponent(id)}`),
   getTerminalOutput: (id: string, mode: 'full' | 'last' = 'full') =>
-    fetchJSON<{ output: string; mode: string }>(`/terminals/${id}/output?mode=${mode}`),
+    fetchJSON<{ output: string; mode: string }>(
+      `/terminals/${id}/output?mode=${mode}`,
+      // The server may need up to 20.5 s to say that it can't read the last answer (503):
+      // it tries for 10 s (_LAST_ANSWER_WAIT_S), and a try can hang for 10 s more.
+      mode === 'last' ? { timeoutMs: 25_000 } : undefined,
+    ),
   // Both wait out the server, which can hold text or a key back for up to 90 s
   // after someone typed in the terminal (herdr-app). A page that gives up first
   // can't say whether the text arrived.
