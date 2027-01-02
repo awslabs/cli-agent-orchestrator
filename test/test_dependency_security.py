@@ -323,9 +323,9 @@ def test_cargo_manifest_does_not_make_trivy_drop_development_dependencies(reposi
     assert Path("another-project/Cargo.toml") not in inputs
 
 
-# must_run("unit"): only the 3.12 Unit Tests leg and the nightly Python 3.14 job
-# install Trivy, and they are the only places this assertion runs. If the 3.12
-# install step goes away, the skipif makes this a no-op on both ci.yml legs.
+# must_run("unit"): only the 3.12 Unit Tests leg and the nightly Python 3.14 and
+# 3.15 jobs install Trivy, and they are the only places this assertion runs. If the
+# 3.12 install step goes away, the skipif makes this a no-op on both ci.yml legs.
 @pytest.mark.must_run("unit")
 @pytest.mark.skipif(shutil.which("trivy") is None, reason="Requires the CI-pinned Trivy binary")
 def test_real_trivy_keeps_dev_only_packages_in_published_inventory(repository, tmp_path):
