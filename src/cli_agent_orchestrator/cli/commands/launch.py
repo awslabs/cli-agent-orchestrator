@@ -239,6 +239,15 @@ NO_CALLER_ROW_MARKER = "has no registered row"
     "(claude --resume <id>). claude_code provider only.",
 )
 @click.option(
+    "--display-name",
+    default=None,
+    metavar="NAME",
+    help=(
+        "Operator-facing display name for this terminal instance. Display-only; "
+        "not unique and never used for routing."
+    ),
+)
+@click.option(
     "--workplace",
     default=None,
     metavar="NAME",
@@ -259,6 +268,7 @@ def launch(
     memory,
     env_pairs,
     resume_session_id,
+    display_name,
     workplace,
 ):
     """Launch cao session with specified agent profile.
@@ -521,6 +531,8 @@ def launch(
             params["memory_manager"] = "true"
         if resume_session_id:
             params["resume_session_id"] = resume_session_id
+        if display_name:
+            params["display_name"] = display_name
         if workplace is not None:
             # The key's record keeps CAO from giving this terminal's id to another before the bind.
             params["idempotency_key"] = uuid4().hex

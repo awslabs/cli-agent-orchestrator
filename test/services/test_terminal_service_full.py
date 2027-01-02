@@ -127,6 +127,66 @@ class TestCreateTerminal:
         mock_tmux.create_session.assert_called_once()
         mock_provider.initialize.assert_called_once()
 
+    @pytest.mark.parametrize(
+        ("profile_default", "explicit", "expected"),
+        [
+            (None, "  Toast\nworker  ", "Toast worker"),
+            ("Profile default", None, "Profile default"),
+            ("Profile default", "Explicit", "Explicit"),
+            ("😀" * 65, None, "😀" * 64),
+        ],
+    )
+    @pytest.mark.asyncio
+    @patch("cli_agent_orchestrator.services.terminal_service.delete_terminals_by_session")
+    @patch("cli_agent_orchestrator.services.terminal_service.status_monitor")
+    @patch("cli_agent_orchestrator.services.terminal_service.fifo_manager")
+    @patch("cli_agent_orchestrator.services.terminal_service.FIFO_DIR")
+    @patch("cli_agent_orchestrator.services.terminal_service.provider_manager")
+    @patch("cli_agent_orchestrator.services.terminal_service.db_create_terminal")
+    @patch("cli_agent_orchestrator.backends.registry._backend")
+    @patch("cli_agent_orchestrator.services.terminal_service.generate_window_name")
+    @patch("cli_agent_orchestrator.services.terminal_service.generate_session_name")
+    @patch("cli_agent_orchestrator.services.terminal_service.generate_terminal_id")
+    @patch("cli_agent_orchestrator.services.terminal_service.agent_profiles.load_agent_profile")
+    async def test_create_terminal_display_name_precedence(
+        self,
+        mock_load_profile,
+        mock_gen_id,
+        mock_gen_session,
+        mock_gen_window,
+        mock_tmux,
+        mock_db_create,
+        mock_provider_manager,
+        mock_fifo_dir,
+        mock_fifo_manager,
+        mock_status_monitor,
+        mock_delete_terminals_by_session,
+        profile_default,
+        explicit,
+        expected,
+    ):
+        """Explicit launch labels win over profile displayName; both normalize at creation."""
+        mock_gen_id.return_value = "test1234"
+        mock_gen_session.return_value = "cao-session"
+        mock_gen_window.return_value = "developer-abcd"
+        mock_tmux.session_exists.return_value = False
+        mock_load_profile.return_value = AgentProfile(
+            name="developer", description="Developer", displayName=profile_default
+        )
+        mock_provider = AsyncMock()
+        mock_provider.identity_verified = True
+        mock_provider.initialize.return_value = True
+        mock_provider_manager.create_provider.return_value = mock_provider
+        mock_fifo_dir.__truediv__ = MagicMock(return_value="fake.fifo")
+        mock_db_create.return_value = {}
+
+        result = await create_terminal(
+            "kiro_cli", "developer", new_session=True, display_name=explicit
+        )
+
+        assert result.display_name == expected
+        assert mock_db_create.call_args.kwargs["display_name"] == expected
+
     @pytest.mark.asyncio
     @patch("cli_agent_orchestrator.services.terminal_service.delete_terminals_by_session")
     @patch("cli_agent_orchestrator.services.terminal_service.status_monitor")
@@ -468,6 +528,7 @@ class TestCreateTerminal:
             group=None,
             metadata=None,
             description=None,
+            display_name=None,
             working_directory=os.path.realpath(os.getcwd()),
             deferred_init_external_owner=False,
             session_incarnation_id=result.session_incarnation_id,

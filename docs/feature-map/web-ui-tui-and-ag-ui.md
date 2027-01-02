@@ -18,6 +18,11 @@
 - Ephemeral terminals show a small marker beside the profile in Home, the agent
   panel, Workspace agent tabs and switcher, and the phone agent detail view;
   ordinary terminals have no marker.
+- A terminal's optional `display_name` is the primary label in Home, Agents,
+  Workspace, phone inbox/detail, live-terminal headers, MCP Apps fleet/detail
+  cards, and AG-UI subagent announcements. When unset, these surfaces fall back
+  to the agent profile (or provider/ID); display names remain labels only and
+  are never routing aliases.
 - The phone agent screen shows recent plain-text output, not full scrollback.
   Its rolling buffer can reset on input or truncate older bytes; the live terminal
   remains available separately (`src/cli_agent_orchestrator/services/terminal_service.py:7188`,

@@ -67,6 +67,7 @@ def _client(workers, *, terminal=None, output="done", terminal_exc=None):
         "name": "developer-1",
         "session_name": "cao-work",
         "agent_profile": "developer",
+        "display_name": "Toast",
         "provider": "claude_code",
         "status": "completed",
         "caller_id": "should-not-leak",
@@ -116,6 +117,7 @@ def test_detail_has_lease_terminal_and_last_output(client):
         "name": "developer-1",
         "session_name": "cao-work",
         "agent_profile": "developer",
+        "display_name": "Toast",
         "provider": "claude_code",
         "status": "completed",
     }

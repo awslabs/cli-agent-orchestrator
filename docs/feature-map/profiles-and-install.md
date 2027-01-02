@@ -3,9 +3,11 @@
 ## What exists
 
 A **profile** is one Markdown file: YAML frontmatter (`name`, `description`,
-`role`, `tags`, `capabilities`, `mcpServers`, optional `provider:`) plus the
-prompt body. A profile is not a running agent; an agent is a profile plus a
-provider plus a model, launched. Six profiles ship built in
+`role`, `tags`, `capabilities`, `mcpServers`, optional `provider:`, optional
+`displayName:`) plus the prompt body. `displayName` is only the default
+display-only instance label for terminals launched from the profile; an explicit
+launch label overrides it. A profile is not a running agent; an agent is a
+profile plus a provider plus a model, launched. Six profiles ship built in
 (`src/cli_agent_orchestrator/agent_store/`: `code_supervisor`, `developer`,
 `memory_manager`, `retrospector`, `reviewer`, `workflow_scout`).
 

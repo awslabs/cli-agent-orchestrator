@@ -286,6 +286,7 @@ export interface Session {
 export interface Terminal {
   ephemeral?: boolean
   description: string | null
+  display_name?: string | null
   id: string
   name: string
   provider: string
@@ -304,6 +305,7 @@ export interface SessionDetail {
 export interface TerminalMeta {
   ephemeral?: boolean
   description: string | null
+  display_name?: string | null
   id: string
   pending_inbox_count?: number
   oldest_pending_inbox_at?: string | null
@@ -802,6 +804,7 @@ export interface FleetWorkerDetail {
     name: string | null
     session_name: string | null
     agent_profile: string | null
+    display_name?: string | null
     provider: string | null
     status: string | null
   } | null
@@ -1242,6 +1245,13 @@ export const api = {
   },
 
   // Terminals
+  updateTerminalDisplayName: async (id: string, displayName: string | null) => {
+    return fetchJSON<Terminal>(`/terminals/${encodeURIComponent(id)}/display-name`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ display_name: displayName }),
+    })
+  },
   updateTerminalDescription: async (id: string, description: string | null) => {
     const terminal = await fetchJSON<Terminal>(`/terminals/${encodeURIComponent(id)}/description`, {
       method: 'PATCH',

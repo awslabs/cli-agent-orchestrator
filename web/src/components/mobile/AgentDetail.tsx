@@ -49,7 +49,7 @@ export function AgentDetail({ terminalId, onBack }: AgentDetailProps) {
   const keyboardOpen = viewport.height < window.innerHeight - 100
   const compact = keyboardOpen && viewport.height < 480
   const status = (terminal?.status || '').toLowerCase()
-  const name = terminal?.agent_profile || terminal?.name || terminalId
+  const name = terminal?.display_name || terminal?.agent_profile || terminal?.name || terminalId
   const onSent = () => {
     setSentCount(n => n + 1)
     poller.refresh()
@@ -108,6 +108,7 @@ export function AgentDetail({ terminalId, onBack }: AgentDetailProps) {
           terminalId={terminalId}
           provider={terminal?.provider}
           agentProfile={terminal?.agent_profile}
+          displayName={terminal?.display_name}
           onClose={() => setLive(false)}
         />
       )}

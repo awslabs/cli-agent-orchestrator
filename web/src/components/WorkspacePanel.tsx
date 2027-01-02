@@ -17,8 +17,10 @@ import { ATTENTION_LABEL, Attention, strongest, summaryStatus } from '../workspa
 import { EMPTY_LAYOUT, PaneCount } from '../workspace/layout'
 import { FONT_SIZES, WORKSPACE_POLL_MS, useWorkspace } from '../workspace/workspaceStore'
 
-export function agentLabel(t: Pick<TerminalMeta, 'agent_profile' | 'provider'>): string {
-  return t.agent_profile || t.provider
+export function agentLabel(
+  t: Pick<TerminalMeta, 'agent_profile' | 'provider' | 'display_name'>,
+): string {
+  return t.display_name || t.agent_profile || t.provider
 }
 
 function StatusDot({ status, className = '' }: { status: string | null | undefined; className?: string }) {

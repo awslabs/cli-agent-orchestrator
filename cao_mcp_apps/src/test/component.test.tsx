@@ -26,6 +26,7 @@ function terminal(overrides: Partial<TerminalView> = {}): TerminalView {
     session_name: "cao-x",
     provider: "kiro_cli",
     agent_profile: "dev",
+    display_name: null,
     window: "w0",
     status: "idle",
     last_active: null,
@@ -81,6 +82,22 @@ describe("19.2 — active-agents cards with status badges", () => {
     const badge = screen.getByTestId("status-badge");
     // Unknown statuses keep their text but get the safe 'unknown' modifier class.
     expect(badge.className).toContain("cao-status-unknown");
+  });
+
+  it("renders the display name prominently while retaining the role badge", () => {
+    render(
+      <AgentStatus
+        terminal={terminal({ display_name: "Toast", agent_profile: "dev" })}
+      />,
+    );
+    const card = screen.getByTestId("agent-card");
+    expect(card.textContent).toContain("Toast");
+    expect(card.textContent).toContain("dev");
+  });
+
+  it("falls back to the profile when display_name is unset", () => {
+    render(<AgentStatus terminal={terminal({ agent_profile: "dev" })} />);
+    expect(screen.getByTestId("agent-card").textContent).toContain("dev");
   });
 });
 

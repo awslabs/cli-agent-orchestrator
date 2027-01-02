@@ -611,6 +611,17 @@ def test_run_step_description_forwarded(client, description):
     assert run.call_args.kwargs["description"] == description
 
 
+@pytest.mark.parametrize("display_name", [None, "", "  ", "Toast", "😀" * 65])
+def test_run_step_display_name_forwarded(client, display_name):
+    result = AgentStepResult(
+        terminal_id="abcd1234", last_message="Done", status=TerminalStatus.COMPLETED
+    )
+    with patch(_RUN_STEP, new=AsyncMock(return_value=result)) as run:
+        response = client.post(TERMINALS_RUN_STEP_ROUTE, json=_body(display_name=display_name))
+    assert response.status_code == 200
+    assert run.call_args.kwargs["display_name"] == display_name
+
+
 # ---------------------------------------------------------------------------
 # produces=[...]: the step completes only if its files are new or changed (#639)
 # ---------------------------------------------------------------------------
@@ -632,6 +643,17 @@ def _faked_terminal(agent=lambda: None):
         patch(f"{_AGENT_STEP}.status_monitor.get_status", return_value=TerminalStatus.COMPLETED),
     ):
         yield SimpleNamespace(create=create, delete=delete)
+
+
+def test_run_step_display_name_reaches_terminal_creation(client, tmp_path):
+    with _faked_terminal() as terminal:
+        response = client.post(
+            TERMINALS_RUN_STEP_ROUTE,
+            json=_body(working_directory=str(tmp_path), display_name="Toast"),
+        )
+
+    assert response.status_code == 200, response.text
+    assert terminal.create.call_args.kwargs["display_name"] == "Toast"
 
 
 def test_file_from_an_earlier_run_does_not_complete_the_step(client, tmp_path):

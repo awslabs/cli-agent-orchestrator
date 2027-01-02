@@ -320,8 +320,8 @@ class AmbientRun:
         # terminal_id that is neither open on the run nor known to CAO (a label
         # such as "operator" or "supervisor") never becomes a subagent.
         self._terminal_known = terminal_known
-        # The ``agent_profile`` and ``provider`` of a known terminal, to name one
-        # first met mid-replay, before the snapshot that has the names.
+        # The ``display_name``/``agent_profile``/``provider`` of a known terminal,
+        # to name one first met mid-replay, before the snapshot that has the names.
         self._terminal_label = terminal_label
         # The whole retained event log, oldest first. A reconnect's replay starts at
         # its cursor, so a call made before it is not in the replay; when the receiver's
@@ -450,11 +450,17 @@ class AmbientRun:
             if terminal_id is None or detail.get("event_type") == "post_create_session":
                 out.extend(self._open_session(session, envelope, ts, record))
             else:
+                label = self._label_of(terminal_id)
                 out.extend(
                     self._open_terminal(
                         terminal_id,
                         session,
-                        name=detail.get("agent_name") or detail.get("provider") or "terminal",
+                        name=(
+                            label.get("display_name")
+                            or detail.get("agent_name")
+                            or detail.get("provider")
+                            or "terminal"
+                        ),
                         provider=detail.get("provider"),
                         envelope=envelope,
                         ts=ts,
@@ -656,7 +662,12 @@ class AmbientRun:
                     self._open_terminal(
                         terminal_id,
                         session,
-                        name=label.get("agent_profile") or label.get("provider") or "terminal",
+                        name=(
+                            label.get("display_name")
+                            or label.get("agent_profile")
+                            or label.get("provider")
+                            or "terminal"
+                        ),
                         provider=label.get("provider"),
                         envelope={},
                         ts=None,
@@ -871,7 +882,12 @@ class AmbientRun:
                 self._open_terminal(
                     tid,
                     t.get("session_name") or "",
-                    name=t.get("agent_profile") or t.get("provider") or "terminal",
+                    name=(
+                        t.get("display_name")
+                        or t.get("agent_profile")
+                        or t.get("provider")
+                        or "terminal"
+                    ),
                     provider=t.get("provider"),
                     envelope={},
                     ts=None,

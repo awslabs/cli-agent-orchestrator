@@ -93,6 +93,9 @@ def build_dashboard_snapshot(
             "session_name": t.get("session_name", t.get("tmux_session", "")),
             "provider": t.get("provider", ""),
             "agent_profile": t.get("agent_profile"),
+            # Operator-facing instance label. Unlike description/prompt content,
+            # this is identity metadata intended for fleet graphs and dashboards.
+            "display_name": t.get("display_name"),
             "window": t.get("tmux_window", t.get("name")),
             "status": t.get("status"),
             "last_active": _isoformat(t.get("last_active")),
@@ -138,6 +141,7 @@ def build_agent_detail_snapshot(
         "session_name": terminal.get("session_name", terminal.get("tmux_session", "")),
         "provider": terminal.get("provider", ""),
         "agent_profile": terminal.get("agent_profile"),
+        "display_name": terminal.get("display_name"),
         "status": terminal.get("status"),
         "last_active": _isoformat(terminal.get("last_active")),
         "runner_id": terminal.get("runner_id"),

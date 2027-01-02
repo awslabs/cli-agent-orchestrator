@@ -11,11 +11,14 @@ Code citations in this entry were checked against commit
 ## What exists
 
 - **`handoff`** (`mcp_server/server.py:400, 532`; `utils/orchestration.py:2263`):
-  synchronous delegation over `POST /terminals/run-step`. Waits for the worker's
+  synchronous delegation over `POST /terminals/run-step`. Accepts optional
+  `display_name` for the worker instance it creates (display-only, never a routing
+  alias). Waits for the worker's
   output and cleans up the worker unless `terminal.keep_finished.enabled` is on (see [terminal-lifecycle.md](../terminal-lifecycle.md)).
   A waiting message normally postpones the closing of a kept worker ([exception](../inbox-delivery.md#while-a-person-types)).
 - **`assign`** (`mcp_server/server.py:766, 812`, and `981, 1028` with optional `task_id` when `TASKS_ENABLED`;
-  `utils/orchestration.py:2988`): asynchronous delegation. Returns immediately with
+  `utils/orchestration.py:2988`): asynchronous delegation. Accepts the same optional
+  worker `display_name`. Returns immediately with
   the worker `terminal_id`; `services/delegation_callback_service.py` tracks open
   waits and forwards replies or idle notices back to the caller.
 - **`send_message`** (`mcp_server/server.py:1234`): queues an inbox message via

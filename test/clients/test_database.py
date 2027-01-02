@@ -143,9 +143,12 @@ class TestTerminalOperations:
         with patch("cli_agent_orchestrator.clients.database.SessionLocal", test_db):
             create_terminal("live0001", "cao-live", "w-live", "kimi_cli", agent_profile="developer")
             assert db_mod.get_terminal_label("live0001") == {
+                "display_name": None,
                 "agent_profile": "developer",
                 "provider": "kimi_cli",
             }
+            assert db_mod.update_terminal_display_name("live0001", "Toast")
+            assert db_mod.get_terminal_label("live0001")["display_name"] == "Toast"
             assert db_mod.get_terminal_label("operator") is None
             assert db_mod.get_terminal_label("") is None
 
@@ -785,6 +788,21 @@ class TestGroupAndMetadata:
         added_terminal = mock_session.add.call_args[0][0]
         assert added_terminal.group == '["tenant_1", "project_5"]'
         assert added_terminal.metadata_json == '{"task": "reviewing PR"}'
+
+    @patch("cli_agent_orchestrator.clients.database.SessionLocal")
+    def test_create_terminal_persists_display_name(self, mock_session_class):
+        mock_session = MagicMock()
+        mock_session.__enter__ = MagicMock(return_value=mock_session)
+        mock_session.__exit__ = MagicMock(return_value=False)
+        mock_session_class.return_value = mock_session
+
+        result = create_terminal(
+            "test123", "cao-session", "window-0", "kiro_cli", "developer", display_name="Toast"
+        )
+
+        assert result["display_name"] == "Toast"
+        added_terminal = mock_session.add.call_args[0][0]
+        assert added_terminal.display_name == "Toast"
 
     @patch("cli_agent_orchestrator.clients.database.SessionLocal")
     def test_create_terminal_no_group_or_metadata_stores_null(self, mock_session_class):
@@ -2880,6 +2898,7 @@ class TestListTerminalsInSessions:
         # from BOTH projections would otherwise pass while breaking consumers.
         assert set(batched[0]) == {
             "description",
+            "display_name",
             "id",
             "tmux_session",
             "tmux_window",

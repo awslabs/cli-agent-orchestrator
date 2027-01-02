@@ -28,6 +28,7 @@ function snapshotWith(n: number): DashboardSnapshot {
       session_name: "cao-x",
       provider: "kiro_cli",
       agent_profile: `agent-${i}-with-a-very-long-name-that-must-wrap-not-truncate`,
+      display_name: null,
       window: "w",
       status: "idle",
       last_active: null,

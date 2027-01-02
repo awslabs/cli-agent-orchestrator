@@ -41,6 +41,35 @@ class TestListSessions:
         assert "idle" in result.output
 
     @patch("cli_agent_orchestrator.cli.commands.session.api_http.get")
+    def test_list_sessions_prefers_display_name(self, mock_get, runner):
+        sessions_resp = MagicMock(status_code=200)
+        sessions_resp.json.return_value = [{"name": "cao-test"}]
+        terminals_resp = MagicMock(status_code=200)
+        terminals_resp.json.return_value = [{"id": "abc12345"}]
+        terminal_resp = MagicMock(status_code=200)
+        terminal_resp.json.return_value = {
+            "id": "abc12345",
+            "agent_profile": "developer",
+            "display_name": "Toast",
+            "provider": "kiro_cli",
+            "status": "idle",
+        }
+        mock_get.side_effect = [
+            sessions_resp,
+            terminals_resp,
+            terminal_resp,
+            sessions_resp,
+            terminals_resp,
+            terminal_resp,
+        ]
+
+        text_result = runner.invoke(session, ["list"])
+        json_result = runner.invoke(session, ["list", "--json"])
+
+        assert "Toast" in text_result.output
+        assert json.loads(json_result.output)[0]["conductor"]["display_name"] == "Toast"
+
+    @patch("cli_agent_orchestrator.cli.commands.session.api_http.get")
     def test_list_sessions_empty(self, mock_get, runner):
         mock_get.return_value = MagicMock(status_code=200, json=lambda: [])
 
