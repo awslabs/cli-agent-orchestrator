@@ -62,6 +62,11 @@ WAITING_MAX = 999
 # comment above INPUT_TIMEOUT_S), and bad parameters are rejected before
 # input.rs types. A missing terminal has nothing to type into.
 _NOTHING_TYPED_KINDS = frozenset({"unavailable", "invalid_params", "not_found"})
+# The same for terminal.keys with one key: only a key name hc rejects (invalid_params) is known
+# to type nothing (docs/herdr-app.md, and the comment in send_keys). `unavailable` is described
+# above for terminal.send alone, and `not_found` is not known for keys, so a key that meets
+# either keeps its note as one that may have been typed.
+_KEYS_NOTHING_TYPED_KINDS = frozenset({"invalid_params"})
 # herdr-core types terminal.send and terminal.keys only once 3 s have passed
 # since a person's last key in that terminal (HC_QUIET_MS; no wait if nobody
 # typed), and terminal.send also waits for their unfinished draft (up to 60 s
@@ -735,8 +740,23 @@ class HerdrAppBackend(TerminalBackend):
     def send_special_key(self, session_name: str, window_name: str, key: str) -> None:
         lowered = (key or "enter").lower()
         name = self._KEY_NAMES.get(lowered, lowered)
-        address = self._address(session_name, window_name)
-        self._input_call(address, "terminal.keys", keys=[name])
+        # Failures that typed nothing are InputNotSentError, as in send_keys, so a caller
+        # can tell a key that never arrived from one that may have. A missing terminal
+        # stays TerminalNotFoundError.
+        try:
+            address = self._address(session_name, window_name)
+        except TerminalNotFoundError:
+            raise
+        except TerminalBackendError as exc:
+            raise InputNotSentError(f"could not find the terminal to type into: {exc}") from exc
+        try:
+            self._input_call(address, "terminal.keys", keys=[name])
+        except HcNotSentError as exc:
+            raise InputNotSentError(str(exc)) from exc
+        except HcRpcError as exc:
+            if exc.kind in _KEYS_NOTHING_TYPED_KINDS:
+                raise InputNotSentError(str(exc)) from exc
+            raise
 
     # --- Output ---
 

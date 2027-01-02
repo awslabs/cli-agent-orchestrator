@@ -802,6 +802,79 @@ def test_an_interrupt_that_failed_in_the_send_is_still_no_answer(
     assert needs_you_record._sends == {}
 
 
+def _herdr_app_backend_refusing_keys(
+    wired: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> None:
+    """The real ``HerdrAppBackend.send_special_key`` over a fake herdr-core that answers
+    ``terminal.keys`` with ``error``."""
+    from test.backends.fake_hc import FakeHc
+
+    from cli_agent_orchestrator.backends.herdr_app_backend import (
+        HerdrAppBackend,
+        cao_home_label,
+    )
+
+    hc = FakeHc()
+    hc.add_terminal(
+        {
+            "cao.managed": "1",
+            "cao.home": cao_home_label(),
+            "cao.session": "cao-demo",
+            "cao.window": f"w-{TID}",
+            "cao.terminal_id": TID,
+        },
+        name=f"cao-{TID}",
+        foreground={"name": "codex", "cwd": "/tmp", "argv": ["codex"]},
+    )
+    real_call = hc.call
+
+    def call(method: str, params: Any = None, timeout: float = 10.0) -> Any:
+        if method == "terminal.keys":
+            raise error
+        return real_call(method, params, timeout)
+
+    monkeypatch.setattr(hc, "call", call)
+    backend = HerdrAppBackend(herdr_app_session="cao", client=hc)
+    monkeypatch.setattr(terminal_service, "get_backend", lambda: backend)
+
+
+@pytest.mark.parametrize("how", ["bad key name", "request never written"])
+def test_a_key_the_herdr_core_did_not_type_leaves_no_note(
+    store: _Store, wired: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, how: str
+) -> None:
+    """Through the real backend: what it says typed nothing must leave no note (issue #1768)."""
+    from cli_agent_orchestrator.clients.hc_rpc import HcNotSentError, HcRpcError
+
+    error = (
+        HcRpcError("invalid_params", "terminal.keys: unknown key")
+        if how == "bad key name"
+        else HcNotSentError("herdr-core unreachable for terminal.keys")
+    )
+    _herdr_app_backend_refusing_keys(wired, monkeypatch, error)
+    _status(WAITING, 10)
+    with pytest.raises(InputNotSentError):
+        terminal_service.send_special_key(TID, "Enter")
+    assert needs_you_record._sends == {}
+    _status("processing", 20)  # the person answers in the pane
+    assert store.rows()[0][3:5] == ("answered", "terminal")
+
+
+@pytest.mark.parametrize("how", ["other kind", "timeout"])
+def test_a_key_the_herdr_core_may_have_typed_keeps_its_note(
+    store: _Store, wired: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, how: str
+) -> None:
+    from cli_agent_orchestrator.clients.hc_rpc import HcRpcError
+
+    error = HcRpcError("internal", "input.rs failed") if how == "other kind" else TimeoutError()
+    _herdr_app_backend_refusing_keys(wired, monkeypatch, error)
+    _status(WAITING, 10)
+    with pytest.raises(type(error)):
+        terminal_service.send_special_key(TID, "Enter")
+    assert len(needs_you_record._sends[TID]) == 1
+    _status("processing", 20)
+    assert store.rows()[0][3:5] == ("answered", "answer")
+
+
 def test_a_key_that_goes_through_is_the_answer(store: _Store, wired: SimpleNamespace) -> None:
     _status(WAITING, 10)
     assert terminal_service.send_special_key(TID, "Enter") is True

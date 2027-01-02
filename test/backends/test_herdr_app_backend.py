@@ -240,6 +240,19 @@ def _fail_send_with(hc, monkeypatch, error):
     monkeypatch.setattr(hc, "call", call)
 
 
+def _fail_keys_with(hc, monkeypatch, error):
+    """Make herdr-core answer terminal.keys with ``error``; other calls are unchanged."""
+    real = hc.call
+
+    def call(method, params=None, timeout=10.0):
+        if method == "terminal.keys":
+            hc.calls.append((method, dict(params or {})))
+            raise error
+        return real(method, params, timeout)
+
+    monkeypatch.setattr(hc, "call", call)
+
+
 class TestInputNotSent:
     """reply-delivery-failure D4: send_keys says when nothing can have been typed.
 
@@ -343,6 +356,72 @@ class TestInputNotSent:
             backend.send_keys("cao-a", "w1", "hello", enter_count=2)
         assert not isinstance(raised.value, self._not_sent())
         assert len(hc.calls_to("terminal.send")) == 1, "the paste itself went through"
+
+    # --- send_special_key: the same mapping, for the one-key terminal.keys call ---
+
+    def test_key_rejected_as_a_bad_key_name_is_not_sent(
+        self, backend, hc, two_windows, monkeypatch
+    ):
+        from cli_agent_orchestrator.clients.hc_rpc import HcRpcError
+
+        cause = HcRpcError("invalid_params", "terminal.keys: unknown key")
+        _fail_keys_with(hc, monkeypatch, cause)
+        with pytest.raises(self._not_sent()) as raised:
+            backend.send_special_key("cao-a", "w1", "Enter")
+        assert raised.value.__cause__ is cause
+        assert len(hc.calls_to("terminal.keys")) == 1
+
+    def test_key_request_never_written_is_not_sent(self, backend, hc, two_windows, monkeypatch):
+        from cli_agent_orchestrator.clients import hc_rpc
+
+        cause = hc_rpc.HcNotSentError("herdr-core unreachable for terminal.keys")
+        _fail_keys_with(hc, monkeypatch, cause)
+        with pytest.raises(self._not_sent()) as raised:
+            backend.send_special_key("cao-a", "w1", "Enter")
+        assert raised.value.__cause__ is cause
+
+    def test_key_terminal_lookup_failure_is_not_sent(self, backend, hc, two_windows):
+        hc.fail_methods.add("terminal.list")
+        with pytest.raises(self._not_sent()):
+            backend.send_special_key("cao-a", "w1", "Enter")
+        assert hc.calls_to("terminal.keys") == []
+
+    def test_key_for_an_unknown_window_keeps_terminal_not_found(self, backend, hc, two_windows):
+        with pytest.raises(TerminalNotFoundError) as raised:
+            backend.send_special_key("cao-a", "nope", "Enter")
+        assert not isinstance(raised.value, self._not_sent())
+        assert hc.calls_to("terminal.keys") == []
+
+    @pytest.mark.parametrize("kind", ["unavailable", "not_found", "internal"])
+    def test_key_error_of_another_kind_is_not_not_sent(
+        self, backend, hc, two_windows, monkeypatch, kind
+    ):
+        """Only a kind known to type nothing for a key maps; the rest may have been typed."""
+        from cli_agent_orchestrator.clients.hc_rpc import HcRpcError
+
+        cause = HcRpcError(kind, "terminal.keys failed")
+        _fail_keys_with(hc, monkeypatch, cause)
+        with pytest.raises(HcRpcError) as raised:
+            backend.send_special_key("cao-a", "w1", "Enter")
+        assert raised.value is cause
+        assert not isinstance(raised.value, self._not_sent())
+
+    def test_key_request_lost_after_write_is_not_not_sent(
+        self, backend, hc, two_windows, monkeypatch
+    ):
+        cause = TerminalBackendError("herdr-core lost terminal.keys: herdr-core sent nothing")
+        _fail_keys_with(hc, monkeypatch, cause)
+        with pytest.raises(TerminalBackendError) as raised:
+            backend.send_special_key("cao-a", "w1", "Enter")
+        assert raised.value is cause
+        assert not isinstance(raised.value, self._not_sent())
+
+    def test_key_that_times_out_is_not_not_sent(self, backend, hc, two_windows, monkeypatch):
+        cause = TimeoutError("terminal.keys timed out")
+        _fail_keys_with(hc, monkeypatch, cause)
+        with pytest.raises(TimeoutError) as raised:
+            backend.send_special_key("cao-a", "w1", "Enter")
+        assert raised.value is cause
 
 
 class TestOutput:

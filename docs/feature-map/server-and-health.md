@@ -311,7 +311,10 @@ port 9889 at the socket boundary;
   person types, a pane-check hold, a bare shell, another agent in a Kiro pane) types nothing and
   leaves no note. A send that
   failed after it may have typed keeps its note; only a failure that proves nothing was typed
-  (`InputNotSentError`, `TerminalNotFoundError`) drops it. A `C-c` or `C-d` (also `C-C`, `C-D`) that
+  (`InputNotSentError`, `TerminalNotFoundError`) drops it. One exception: a provider with
+  `assume_processing_on_dispatch` (Vibe) is marked `processing` before it types, which closes the row
+  as `answer`, and a failure that then proves nothing was typed does not reopen it.
+  A `C-c` or `C-d` (also `C-C`, `C-D`) that
   CAO sends through `/key` or the interrupt tool is never noted, so if it ends the wait the row
   reads `answered` and `terminal`, not `ended`.
 - **A `delete` close can be late.** A `worker_question` row that was still open when the server
