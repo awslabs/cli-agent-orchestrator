@@ -296,6 +296,39 @@ export interface Terminal {
   last_active: string | null
 }
 
+/** One node of `GET /terminals/{id}/lineage` (#1667). Keys that do not apply to a kind are null. */
+export interface LineageNode {
+  id: string
+  /** A node in the same response, or null. */
+  parent_id: string | null
+  /** 0 at the walk's root, 1 for its children, -1 for its parent. */
+  level: number
+  kind: 'launch' | 'run' | 'unresolved'
+  launch_id: number | null
+  terminal_id: string | null
+  run_id: string | null
+  primitive: string | null
+  parent_source: string | null
+  root_reason: string | null
+  session_name: string | null
+  target_name: string | null
+  provider: string | null
+  alive: boolean | null
+  has_edge: boolean | null
+  started_at: string | null
+  ended_at: string | null
+  end_reason: string | null
+  reason: string | null
+}
+
+export interface Lineage {
+  /** The `id` of the node for the terminal that was asked about. */
+  root: string
+  nodes: LineageNode[]
+  /** A depth or node limit left a node out. */
+  truncated: boolean
+}
+
 export interface SessionDetail {
   session: Session
   terminals: TerminalMeta[]
@@ -1256,6 +1289,9 @@ export const api = {
   /** One terminal's record, including its status (the phone agent screen). */
   getTerminal: (id: string) =>
     fetchJSON<Terminal>(`/terminals/${encodeURIComponent(id)}`),
+  /** Who started an agent and whom it started, `depth` levels each way (#1667). */
+  getLineage: (id: string, depth = 10) =>
+    fetchJSON<Lineage>(`/terminals/${encodeURIComponent(id)}/lineage?depth=${depth}`),
   getTerminalOutput: (id: string, mode: 'full' | 'last' = 'full') =>
     fetchJSON<{ output: string; mode: string }>(`/terminals/${id}/output?mode=${mode}`),
   // Both wait out the server, which can hold text or a key back for up to 90 s
