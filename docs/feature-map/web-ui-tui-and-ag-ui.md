@@ -38,8 +38,10 @@
   compare edits on xterm's hidden textarea against the plain-text tail confirmed
   to stand immediately before the cursor (`web/src/components/terminal/xtermSession.ts`).
   Replaced suffixes send `DEL` per replaced Unicode code point before the updated
-  text; if a control key, cursor move or blur leaves the pre-cursor text uncertain,
-  nothing is deleted. Desktop typing, Japanese and Chinese IME composition and
+  text. If a control key, cursor move or blur leaves the pre-cursor text uncertain,
+  word replacements send the updated text without deleting (while pure backward
+  deletions such as soft-keyboard Backspace still send `DEL`); xterm mouse, focus,
+  and status reports leave the tracked tail intact. Desktop typing, Japanese and Chinese IME composition and
   pastes follow xterm's standard paths.
 - The draft, the text on its way and the "may have arrived" mark belong to the
   agent, not to a bar (`web/src/components/mobile/outbox.ts`). A text leaves the draft

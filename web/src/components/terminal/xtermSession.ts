@@ -37,13 +37,20 @@ function isUncertainControl(codePoint: number): boolean {
   return codePoint < 0x20 || (codePoint >= 0x80 && codePoint <= 0x9f)
 }
 
+const XTERM_NON_CURSOR_REPORT = /^(?:\x1b\[<[\d;]+[Mm]|\x1b\[M[\s\S]{3}|\x1b\[[IO]|\x1b\[[\d;?]+[Rcn])$/
+
 function advanceKnownBeforeCursor(known: string[], data: string): void {
+  // Xterm-generated mouse, focus, and DSR/DA reports do not move the agent cursor.
+  if (XTERM_NON_CURSOR_REPORT.test(data)) return
   for (const ch of data) {
     const cp = ch.codePointAt(0)!
     if (cp === 0x7f) {
       known.pop()
     } else if (isUncertainControl(cp)) {
+      // Clear the entire tracked tail and stop so trailing CSI/SS3/Alt bytes (e.g. "[D" in ESC[D)
+      // are never recorded as printable text before the cursor.
       known.length = 0
+      return
     } else {
       known.push(ch)
     }
@@ -116,6 +123,7 @@ function computeTextareaDelta(
   afterCursor: number,
   explicitRange: { start: number; end: number } | null,
   insertedHint: string | null,
+  allowUnconfirmedDelete = false,
 ): string {
   if (beforeValue === afterValue) return ''
 
@@ -168,6 +176,12 @@ function computeTextareaDelta(
 
   if (confirmedSuffix >= minConfirmedUnits) {
     return '\x7f'.repeat(Array.from(oldRem).length) + newRem
+  }
+
+  // Pure backward deletion (e.g. soft-keyboard Backspace after blur or cursor keys)
+  // always maps to DEL per deleted code point, matching xterm and hardware Backspace.
+  if (allowUnconfirmedDelete && oldRem.length > 0 && newRem.length === 0) {
+    return '\x7f'.repeat(Array.from(oldRem).length)
   }
 
   // Not sure what stands immediately before the agent's cursor: delete nothing.
@@ -393,6 +407,7 @@ export function createXtermSession(terminalId: string, fontSize = DEFAULT_FONT_S
           textarea.selectionEnd ?? nextValue.length,
           null,
           null,
+          true,
         )
         lastTextareaValue = nextValue
         if (delta) {
@@ -533,6 +548,9 @@ export function createXtermSession(terminalId: string, fontSize = DEFAULT_FONT_S
     const explicitRange = snap && snap.start < snap.end ? { start: snap.start, end: snap.end } : null
     const insertedHint = readInsertedHint(event) ?? snap?.data ?? null
     const nextValue = textarea.value
+    const isPureBackwardDelete =
+      !explicitRange &&
+      (ie.inputType === 'deleteContentBackward' || ie.inputType === 'deleteWordBackward' || ie.inputType === 'deleteSoftLineBackward')
     const delta = computeTextareaDelta(
       knownBeforeCursor.join(''),
       beforeValue,
@@ -540,6 +558,7 @@ export function createXtermSession(terminalId: string, fontSize = DEFAULT_FONT_S
       textarea.selectionEnd ?? nextValue.length,
       explicitRange,
       insertedHint,
+      isPureBackwardDelete,
     )
     lastTextareaValue = nextValue
     event.stopPropagation()
