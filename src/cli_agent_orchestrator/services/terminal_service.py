@@ -229,6 +229,7 @@ from cli_agent_orchestrator.utils.enforcement import (
     native_providers,
 )
 from cli_agent_orchestrator.utils.ephemeral_capabilities import capability_for
+from cli_agent_orchestrator.utils.orchestration import is_structured_prompt_invocation
 from cli_agent_orchestrator.utils.path_validation import resolve_and_validate_path
 from cli_agent_orchestrator.utils.paths import (
     WorkingDirectoryError,
@@ -1280,6 +1281,30 @@ def last_create_was_replay() -> bool:
 # stay ordinary prompts rather than CLI commands.
 _SLASH_COMMAND_TOKEN_RE = re.compile(r"/[A-Za-z][A-Za-z0-9_.:-]*")
 
+# Common Unix top-level directories that often start ordinary prompts
+# (e.g. "/tmp is full", "/var is out of space") rather than CLI slash commands.
+_COMMON_TOP_LEVEL_DIRS = frozenset(
+    {
+        "/bin",
+        "/boot",
+        "/dev",
+        "/etc",
+        "/home",
+        "/lib",
+        "/mnt",
+        "/opt",
+        "/proc",
+        "/root",
+        "/run",
+        "/sbin",
+        "/srv",
+        "/sys",
+        "/tmp",
+        "/usr",
+        "/var",
+    }
+)
+
 
 def _is_cli_command_input(message: str) -> bool:
     """Return True when ``message`` is a CLI slash command or ``!`` shell line.
@@ -1289,6 +1314,10 @@ def _is_cli_command_input(message: str) -> bool:
     ``/my-skill`` or ``/plugin:cmd``) or a ``!`` shell-escape line
     (``!git status``, ``! ls``) when it sits at the start of the input.
     Prepending ``<cao-memory>`` turns those inputs into ordinary text.
+
+    Common top-level Unix directories (such as ``/tmp`` or ``/var``) and
+    leading tokens ending in ``:`` or ``.`` (such as ``/tmp: no space left``)
+    are treated as ordinary text rather than CLI commands.
     """
     stripped = message.strip()
     if not stripped or "\x00" in stripped:
@@ -1297,6 +1326,8 @@ def _is_cli_command_input(message: str) -> bool:
         return True
     if stripped.startswith("/"):
         first_token = stripped.split(None, 1)[0]
+        if first_token.endswith((":", ".")) or first_token.lower() in _COMMON_TOP_LEVEL_DIRS:
+            return False
         return _SLASH_COMMAND_TOKEN_RE.fullmatch(first_token) is not None
     return False
 
@@ -1308,7 +1339,8 @@ def inject_memory_context(
 
     Tracks which terminals have already been injected so that only the very
     first ordinary user message after init receives the memory block. CLI slash
-    commands (e.g. ``/clear``, ``/compact``, ``/exit``) and ``!`` shell lines
+    commands (e.g. ``/clear``, ``/compact``, ``/exit``), ``!`` shell lines, and
+    Kiro ``@`` stored prompt invocations (``is_structured_prompt_invocation``)
     are returned unchanged without marking the terminal as injected, holding
     memory injection (and any pending worker briefing) for the next plain
     message.
@@ -1328,6 +1360,17 @@ def inject_memory_context(
     """
     if _is_cli_command_input(first_message):
         return first_message
+
+    with _memory_injected_lock:
+        if terminal_id in _memory_injected_terminals:
+            return first_message
+
+    if first_message.lstrip().startswith("@"):
+        metadata = get_terminal_metadata(terminal_id)
+        if is_structured_prompt_invocation(
+            first_message, metadata.get("provider") if metadata else None
+        ):
+            return first_message
 
     with _memory_injected_lock:
         if terminal_id in _memory_injected_terminals:

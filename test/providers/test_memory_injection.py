@@ -9,13 +9,16 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
-from hypothesis import given
+from hypothesis import assume, given
 from hypothesis import strategies as st
 
+from cli_agent_orchestrator.clients import database
+from cli_agent_orchestrator.models.provider import ProviderType
 from cli_agent_orchestrator.models.terminal import TerminalStatus
 from cli_agent_orchestrator.services import memory_briefing, terminal_service
 from cli_agent_orchestrator.services.memory_service import MemoryService
 from cli_agent_orchestrator.services.terminal_service import (
+    _COMMON_TOP_LEVEL_DIRS,
     _is_cli_command_input,
     _memory_injected_terminals,
     _memory_start_prompt,
@@ -23,6 +26,7 @@ from cli_agent_orchestrator.services.terminal_service import (
     inject_memory_context,
     send_input,
 )
+from cli_agent_orchestrator.utils.orchestration import STRUCTURED_PROMPT_PROVIDERS
 
 pytestmark = pytest.mark.usefixtures("isolated_memory_db")
 
@@ -429,6 +433,12 @@ class TestCommandAndPromptSkipMemoryInjection:
             "/usr/bin/foo",
             "/usr/bin/python3 is failing with exit code 1",
             "/etc/hosts needs an entry",
+            "/tmp is full",
+            "/tmp: no space left",
+            "/var is almost out of disk space",
+            "/opt. Check permissions there",
+            "/foo: check this error",
+            "/clear. Please explain what went wrong",
             "/home/user/repo/app.py:42\nPlease debug this",
             "// double-slash comment about the code",
             "/* block comment */",
@@ -595,6 +605,135 @@ class TestCommandAndPromptSkipMemoryInjection:
             assert tid not in _memory_injected_terminals
             mock_svc.assert_not_called()
 
+    @pytest.mark.parametrize(
+        "stored_prompt",
+        [
+            '@agent-sop:code-analysis query="review the parser"',
+            "  @agent-sop:code-analysis query='review the parser'",
+            "@codebase-summary",
+        ],
+    )
+    @patch("cli_agent_orchestrator.services.terminal_service.MemoryService")
+    def test_kiro_stored_prompt_skipped_without_marking_injected(self, mock_svc_cls, stored_prompt):
+        """Kiro '@' stored prompts pass through unchanged and hold memory + briefing
+        for the next ordinary message."""
+        mock_svc_cls.return_value.get_curated_memory_context.return_value = SAMPLE_MEMORY_CONTEXT
+        tid = "term-kiro-sop"
+        database.create_terminal(tid, "cao-s", "w0", ProviderType.KIRO_CLI.value, "developer")
+        briefing = "<cao-memory-briefing>\n- [project] k: summary\n</cao-memory-briefing>"
+        memory_briefing._pending_blocks[tid] = briefing
+
+        assert inject_memory_context(stored_prompt, tid) == stored_prompt
+        assert tid not in _memory_injected_terminals
+        assert memory_briefing._pending_blocks[tid] == briefing
+        mock_svc_cls.assert_not_called()
+
+        next_result = inject_memory_context(ORIGINAL_MESSAGE, tid)
+        assert next_result == f"{SAMPLE_MEMORY_CONTEXT}\n\n{briefing}\n\n{ORIGINAL_MESSAGE}"
+        assert tid in _memory_injected_terminals
+        assert tid not in memory_briefing._pending_blocks
+
+    @pytest.mark.parametrize(
+        "provider",
+        sorted(p.value for p in ProviderType if p.value not in STRUCTURED_PROMPT_PROVIDERS),
+    )
+    @patch("cli_agent_orchestrator.services.terminal_service.MemoryService")
+    def test_at_mention_still_gets_memory_on_non_kiro_providers(self, mock_svc_cls, provider):
+        """Leading '@' mentions like '@README.md summarize this' in non-Kiro CLIs
+        still receive memory injection."""
+        mock_svc_cls.return_value.get_curated_memory_context.return_value = SAMPLE_MEMORY_CONTEXT
+        tid = f"term-at-{provider}"
+        database.create_terminal(tid, "cao-s", "w0", provider, "developer")
+        prompt = "@README.md summarize this"
+
+        result = inject_memory_context(prompt, tid)
+
+        assert result == f"{SAMPLE_MEMORY_CONTEXT}\n\n{prompt}"
+        assert tid in _memory_injected_terminals
+
+    @patch("cli_agent_orchestrator.services.terminal_service.MemoryService")
+    def test_at_mention_with_unknown_provider_still_gets_memory(self, mock_svc_cls):
+        """If a terminal has no metadata row, leading '@' is treated as ordinary text."""
+        mock_svc_cls.return_value.get_curated_memory_context.return_value = SAMPLE_MEMORY_CONTEXT
+        prompt = "@README.md summarize this"
+
+        result = inject_memory_context(prompt, "term-missing-row")
+
+        assert result == f"{SAMPLE_MEMORY_CONTEXT}\n\n{prompt}"
+        assert "term-missing-row" in _memory_injected_terminals
+
+    def test_send_input_kiro_stored_prompt_vs_non_kiro_at_mention(self, monkeypatch):
+        """End-to-end via send_input: Kiro stored prompt skips memory and holds it for the
+        next message, while a non-Kiro '@README.md' prompt gets memory immediately."""
+        sent_by_terminal: dict[str, list[str]] = {"term-kiro-e2e": [], "term-claude-e2e": []}
+        providers_by_terminal = {
+            "term-kiro-e2e": ProviderType.KIRO_CLI.value,
+            "term-claude-e2e": ProviderType.CLAUDE_CODE.value,
+        }
+
+        mock_backend = MagicMock()
+        mock_backend.send_keys.side_effect = lambda _s, w, msg, **_kw: sent_by_terminal[w].append(
+            msg
+        )
+
+        mock_provider = MagicMock()
+        mock_provider.paste_enter_count = 1
+        mock_provider.paste_submit_delay = 0.0
+        mock_provider.assume_processing_on_dispatch = False
+        mock_provider.shell_baseline = None
+
+        monkeypatch.setattr(
+            terminal_service,
+            "get_terminal_metadata",
+            lambda tid: {
+                "tmux_session": "cao-s",
+                "tmux_window": tid,
+                "provider": providers_by_terminal[tid],
+            },
+        )
+        monkeypatch.setattr(terminal_service, "terminal_input_refusal", lambda _tid, _m: None)
+        monkeypatch.setattr(terminal_service, "get_backend", lambda: mock_backend)
+        monkeypatch.setattr(
+            terminal_service.provider_manager, "get_provider", lambda _tid: mock_provider
+        )
+        monkeypatch.setattr(
+            terminal_service.status_monitor, "get_status", lambda _tid: TerminalStatus.IDLE
+        )
+        monkeypatch.setattr(terminal_service.status_monitor, "notify_input_sent", MagicMock())
+        monkeypatch.setattr(terminal_service.status_monitor, "clear_rolling_buffer", MagicMock())
+        monkeypatch.setattr(terminal_service.status_monitor, "output_generation", lambda _tid: 1)
+        monkeypatch.setattr(terminal_service, "update_last_active", MagicMock())
+
+        sop_prompt = '@agent-sop:code-analysis query="review the parser"'
+        at_prompt = "@README.md summarize this"
+
+        with patch("cli_agent_orchestrator.services.terminal_service.MemoryService") as mock_svc:
+            mock_svc.return_value.get_curated_memory_context.return_value = SAMPLE_MEMORY_CONTEXT
+
+            send_input("term-kiro-e2e", sop_prompt)
+            assert sent_by_terminal["term-kiro-e2e"] == [sop_prompt]
+            assert "term-kiro-e2e" not in _memory_injected_terminals
+
+            send_input("term-kiro-e2e", ORIGINAL_MESSAGE)
+            assert sent_by_terminal["term-kiro-e2e"] == [
+                sop_prompt,
+                f"{SAMPLE_MEMORY_CONTEXT}\n\n{ORIGINAL_MESSAGE}",
+            ]
+            assert "term-kiro-e2e" in _memory_injected_terminals
+
+            send_input("term-claude-e2e", at_prompt)
+            assert sent_by_terminal["term-claude-e2e"] == [
+                f"{SAMPLE_MEMORY_CONTEXT}\n\n{at_prompt}"
+            ]
+            assert "term-claude-e2e" in _memory_injected_terminals
+
+    @pytest.mark.parametrize("folder", sorted(_COMMON_TOP_LEVEL_DIRS))
+    def test_common_top_level_folders_are_ordinary_text(self, folder):
+        """Bare common top-level Unix directories are treated as ordinary text."""
+        assert _is_cli_command_input(f"{folder} is full") is False
+        assert _is_cli_command_input(f"{folder}: no space left") is False
+        assert _is_cli_command_input(f"{folder}.") is False
+
     @given(
         ws_before=st.text(alphabet=" \t\n", max_size=3),
         first_char=st.sampled_from("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"),
@@ -607,10 +746,14 @@ class TestCommandAndPromptSkipMemoryInjection:
     def test_property_slash_command_never_marks_terminal_injected(
         self, ws_before, first_char, rest, arg
     ):
-        """Invariant: any leading slash command token (with optional whitespace and args)
-        passes through inject_memory_context unchanged and leaves the terminal unmarked."""
+        """Invariant: any leading slash command token (with optional whitespace and args,
+        not a common top-level folder and not ending in ':' or '.') passes through
+        inject_memory_context unchanged and leaves the terminal unmarked."""
+        token = f"/{first_char}{rest}"
+        assume(not token.endswith((":", ".")))
+        assume(token.lower() not in _COMMON_TOP_LEVEL_DIRS)
         _memory_injected_terminals.clear()
-        msg = f"{ws_before}/{first_char}{rest}" + (f" {arg}" if arg else "")
+        msg = f"{ws_before}{token}" + (f" {arg}" if arg else "")
         assert _is_cli_command_input(msg) is True
         assert (
             inject_memory_context(msg, "term-prop", frozen_memory="<cao-memory>F</cao-memory>")
