@@ -972,6 +972,16 @@ def test_extract_raises_on_empty_response():
         make_provider().extract_last_message_from_script(script)
 
 
+def test_extract_skips_the_mode_hint_in_the_empty_input_box():
+    # agy can leave its mode hint in the empty box after a turn (issue #2203).
+    hint = "> Auto mode: edits & safe commands auto-approved (shift+tab to cycle)"
+    script = (
+        f"{_RULE}\n> Reply with exactly the word ok and nothing else.\n  ok\n"
+        f"{_RULE}\n{hint}\n{_RULE}\n? for shortcuts        auto · Gemini Helium · low\n"
+    )
+    assert make_provider().extract_last_message_from_script(script) == "ok"
+
+
 def test_extract_keeps_indentation_and_blank_lines():
     answer = "Use this:\n\ndef f(x):\n    if x:\n        return 1\n\n\ndef g():\n    return 2"
     shown = "\n".join(f"  {line}" if line else "" for line in answer.split("\n"))

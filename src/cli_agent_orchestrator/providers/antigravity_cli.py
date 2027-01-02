@@ -1053,10 +1053,19 @@ class AntigravityCliProvider(BaseProvider):
         clean = strip_terminal_escapes(script_output)
         lines = clean.split("\n")
 
+        def _is_mode_hint_box(i: int) -> bool:
+            """True if line i is agy's mode hint alone in the empty input box."""
+            return bool(
+                0 < i < len(lines) - 1
+                and self._COMPOSER_MODE_HINT_RE.match(lines[i].rstrip())
+                and re.search(SEPARATOR_PATTERN, lines[i - 1])
+                and re.search(SEPARATOR_PATTERN, lines[i + 1])
+            )
+
         # Index of the last echoed user query line.
         last_query_idx: Optional[int] = None
         for i, line in enumerate(lines):
-            if re.search(QUERY_PROMPT_PATTERN, line):
+            if re.search(QUERY_PROMPT_PATTERN, line) and not _is_mode_hint_box(i):
                 last_query_idx = i
         if last_query_idx is None:
             raise ValueError("No Antigravity CLI user query found - no '> <text>' line detected")
