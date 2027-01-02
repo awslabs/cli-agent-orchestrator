@@ -2300,6 +2300,9 @@ async def lifespan(app: FastAPI):
     inbox_reconcile_task = asyncio.create_task(inbox_reconciliation_daemon(registry))
     ephemeral_sweep_task = asyncio.create_task(ephemeral_sweep_daemon())
     telemetry_task = asyncio.create_task(telemetry_daemon())
+    from cli_agent_orchestrator.telemetry import history as telemetry_history
+
+    history_task = asyncio.create_task(telemetry_history.daemon())
     # #1225: report an ON or invalid keep setting once, then reap kept children.
     keep_service.log_startup_posture()
     kept_reaper_task = asyncio.create_task(kept_terminal_reaper_daemon(registry))
@@ -2433,7 +2436,8 @@ async def lifespan(app: FastAPI):
         pass
 
     telemetry_task.cancel()  # The receiver itself goes on.
-    await asyncio.gather(telemetry_task, return_exceptions=True)
+    history_task.cancel()
+    await asyncio.gather(telemetry_task, history_task, return_exceptions=True)
 
     # Same for the kept-terminal reaper (#1225).
     kept_reaper_task.cancel()

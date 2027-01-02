@@ -5,12 +5,14 @@
 `cao-telemetry-receiver`, in `src/cli_agent_orchestrator/telemetry/`: `receiver.py` (the process),
 `intake.py` (its files), `claude_filter.py` (what is kept), `coverage.py` (what is missing) and
 `launch.py` (cao-server's side: it starts the receiver and connects each Claude Code agent). See
-[telemetry](../telemetry.md).
+[telemetry](../telemetry.md). The background history reader in `history.py` writes
+CAO’s retained observations for every CLI to [history.jsonl](../telemetry.md#a-timeline-for-every-cli).
 
 ## How a user reaches it
 
 The setting `telemetry.enabled`. `cao session status` and the `telemetry` field of a terminal show what
-arrived. For a Claude Code started by hand: `cao-telemetry-receiver --connect-claude`.
+arrived. View the private `telemetry/history.jsonl` for CAO’s own timeline.
+For a Claude Code started by hand: `cao-telemetry-receiver --connect-claude`.
 
 ## How to drive it
 
@@ -38,6 +40,16 @@ fake claude ready
 "event.sequence","value":{"intValue":"2"}
 ```
 
+The history reader can be exercised with a scratch SQLite database.
+
+```bash
+CAO_API_PORT=1 CAO_TUI_AUTOBUILD=0 CAO_TEST_REAL_HOME=0 \
+  pytest -q test/telemetry/test_history.py::test_silent_cli_history_is_private_and_backfilled
+```
+
+The test checks the records saved to a private `history.jsonl` and verifies that a second
+pass leaves the file unchanged.
+
 ## What usually lies
 
 - **The saved port answers, but another program holds it.**
@@ -54,3 +66,7 @@ fake claude ready
   once the launch ends if that happens sooner
   (`judge` in `telemetry/coverage.py`). An unseen managed policy could prevent export (unverified with
   the real CLI). Check Claude Code's effective settings and `telemetry/receiver.log`.
+- **History records can appear out of time order.** Sort log records numerically by `timeUnixNano`.
+  A restored database resumes from matching checkpoint rows or produces a `database_replaced`
+  gap before rereading retained history. Archives rotate by size and count. See
+  [history coverage](../telemetry.md#a-timeline-for-every-cli).
