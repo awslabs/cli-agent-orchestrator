@@ -201,21 +201,14 @@ def test_an_unfinalized_earlier_launch_does_not_count_either(world, herdr, launc
     assert _items() == []
 
 
-def test_known_limit_a_row_written_before_the_new_launch_record_is_dropped(world, herdr, launches):
-    """Answers the open question on #1761: can a new launch's first status row predate its record?
-
-    Yes, on the synchronous path: ``terminal_service.create_terminal`` awaits
-    ``provider.initialize()`` before it writes the launch record, so a status written during
-    initialization is older than ``launch_records.created_at``. It matters only when the id was
-    used before AND the earlier launch was never finalized, because only then does the window open
-    at the new record's ``created_at``. This pins the limit; it is not a promise.
-    """
+def test_a_row_written_while_the_new_launch_starts_counts(world, herdr, launches):
+    """The launch record is written before the agent starts, so the window already covers it."""
     _terminal(world)
-    launches.start("aaaa0001", 0)
-    launches.start("aaaa0001", 100)  # earlier launch never finalized
-    herdr.event("aaaa0001", "blocked", 90)  # written during initialization, before the record
+    launches.start("aaaa0001", 0)  # an earlier launch, never finalized
+    launches.start("aaaa0001", 80)  # the record: the agent CLI is not up yet
+    herdr.event("aaaa0001", "blocked", 90)  # written during initialization
 
-    assert _items() == []
+    assert _by_id(_items())["aaaa0001"]["waiting_since"] == _iso(90)
 
 
 # ---------------------------------------------------------------------------

@@ -974,17 +974,16 @@ async def run_agent_step(
         prompt,
     )
     if frozen_memory is None:
-        # The call is left BYTE-IDENTICAL on the no-frozen-block path, rather than passing an extra
-        # `None`. Existing tests assert this exact two-argument shape, and keeping them passing
-        # unchanged is the strongest available evidence for C-1: a non-workflow step reaches
-        # ``send_input`` exactly as it did before this unit.
-        await asyncio.to_thread(terminal_service.send_input, terminal_id, prompt)
+        # No `frozen_memory` argument on this path (C-1): a non-workflow step reaches
+        # ``send_input`` without one.
+        await asyncio.to_thread(terminal_service.send_input, terminal_id, prompt, is_task=True)
     else:
         await asyncio.to_thread(
             terminal_service.send_input,
             terminal_id,
             prompt,
             frozen_memory=frozen_memory,
+            is_task=True,
         )
 
     # Wait for completion — IN-PROCESS poll of status_monitor (NOT the

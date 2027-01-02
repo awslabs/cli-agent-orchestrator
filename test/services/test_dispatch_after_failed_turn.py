@@ -24,12 +24,14 @@ from cli_agent_orchestrator.models.inbox import InboxMessage, MessageStatus, Orc
 from cli_agent_orchestrator.models.provider import ProviderType
 from cli_agent_orchestrator.models.terminal import (
     ProviderExitedInputBlockedError,
+    TerminalInputBlockedError,
     TerminalInputBlockedReason,
     TerminalStatus,
 )
 from cli_agent_orchestrator.plugins import PluginRegistry
 from cli_agent_orchestrator.providers import omp, vibe_cli
 from cli_agent_orchestrator.providers.base import BaseProvider
+from cli_agent_orchestrator.providers.kiro_identity import KiroAgentIdentityError
 from cli_agent_orchestrator.providers.manager import ProviderManager
 from cli_agent_orchestrator.providers.omp import OmpProvider
 from cli_agent_orchestrator.providers.vibe_cli import VibeCliProvider
@@ -417,6 +419,48 @@ def test_the_flag_has_no_effect_with_a_type(make_world, provider_cls, orchestrat
     """The service enforces the rule too, for a caller that does not come through the route."""
     world = make_world(provider_cls, APPS[provider_cls])
     assert_refused(world, orchestration_type=orchestration_type)
+
+
+@pytest.mark.parametrize("provider_cls", PROVIDERS)
+def test_the_flag_has_no_effect_for_a_task(make_world, provider_cls):
+    """A task without a type (a flow, a workflow step) is not a person's send either."""
+    assert_refused(make_world(provider_cls, APPS[provider_cls]), is_task=True)
+
+
+@pytest.mark.parametrize("provider_cls", PROVIDERS)
+@pytest.mark.parametrize(
+    ("kind", "reason"),
+    [
+        ("agent_changed", TerminalInputBlockedReason.AGENT_CHANGED),
+        ("header_not_found", TerminalInputBlockedReason.IDENTITY_PENDING),
+    ],
+)
+def test_the_agent_check_still_runs_and_its_refusal_is_no_retry(
+    make_world, monkeypatch, provider_cls, kind, reason
+):
+    """The flag does not skip the check of #1135, and a send it refuses starts no turn."""
+    world = make_world(provider_cls, APPS[provider_cls])
+    row = {"tmux_session": "cao-session", "tmux_window": "window-0", "identity_verified": True}
+    monkeypatch.setattr(terminal_service, "get_terminal_metadata", lambda _id: dict(row))
+    check = MagicMock(side_effect=KiroAgentIdentityError(kind, "developer", "not it"))
+    monkeypatch.setattr(world.provider, "check_running_agent", check)
+    marked = MagicMock(wraps=world.provider.mark_failed_turn_retry)
+    monkeypatch.setattr(world.provider, "mark_failed_turn_retry", marked)
+
+    with pytest.raises(TerminalInputBlockedError) as refused:
+        send()
+    assert refused.value.reason == reason
+    check.assert_called_once_with(wait=True, hidden_ok=False)
+    world.backend.send_keys.assert_not_called()
+    marked.assert_not_called()
+    assert world.monitor.get_status(TID) == ERROR
+    assert world.provider.error_is_failed_turn is True
+
+    check.side_effect = None
+    send()
+    world.backend.send_keys.assert_called_once()
+    marked.assert_called_once_with()
+    assert world.monitor.get_status(TID) == TerminalStatus.PROCESSING
 
 
 def test_dispatch_input_takes_the_flag_only_by_name():
