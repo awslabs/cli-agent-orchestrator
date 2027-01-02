@@ -84,6 +84,7 @@ from cli_agent_orchestrator.clients.database import (
     get_launch_record,
     get_terminal_metadata,
     init_db,
+    refuse_newer_database,
     unreadable_terminal_row,
     upsert_handoff_result,
 )
@@ -274,6 +275,7 @@ from cli_agent_orchestrator.utils.path_validation import (
     resolve_listable_path,
 )
 from cli_agent_orchestrator.utils.paths import WorkingDirectoryError, normalize_working_directory
+from cli_agent_orchestrator.utils.schema_version import NewerDatabaseError
 from cli_agent_orchestrator.utils.skills import (
     SkillNameError,
     load_skill_content,
@@ -14576,6 +14578,10 @@ def main():
         help="Point state override: <point>=off|shadow|on (repeatable)",
     )
     args = parser.parse_args()
+    try:
+        refuse_newer_database()
+    except NewerDatabaseError as error:
+        parser.exit(1, f"cao-server: {error}\n")
     if args.decision:
         from cli_agent_orchestrator.decisions.settings import apply_flags
 

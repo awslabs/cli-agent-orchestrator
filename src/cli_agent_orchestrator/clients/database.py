@@ -78,6 +78,7 @@ from cli_agent_orchestrator.models.delegation import (
 from cli_agent_orchestrator.models.flow import Flow
 from cli_agent_orchestrator.models.inbox import InboxMessage, MessageStatus
 from cli_agent_orchestrator.models.kiro_engine import canonical_kiro_engine
+from cli_agent_orchestrator.utils.schema_version import NewerDatabaseError, refuse_newer_schema
 from cli_agent_orchestrator.utils.sqlite_connection import (
     RollbackOnFailedCommitConnection,
     closing_transaction,
@@ -1909,8 +1910,30 @@ engine = create_engine(
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 
 
+def refuse_newer_database() -> None:
+    """Check the database file before the first write.
+
+    Only a missing file or a missing version table passes. A failed read raises: a lock can
+    end right after it, and the caller would then change a file that nobody checked.
+    """
+    import sqlite3
+    from contextlib import closing
+    from pathlib import Path
+
+    from cli_agent_orchestrator.constants import DATABASE_FILE
+
+    path = Path(DATABASE_FILE)
+    if not path.exists():
+        return
+    # "rw" never creates the file. "ro" can't open a file that a crash left with a journal,
+    # and leaves -wal and -shm files behind.
+    with closing(sqlite3.connect(f"{path.resolve().as_uri()}?mode=rw", uri=True)) as conn:
+        refuse_newer_schema(conn.execute)
+
+
 def init_db() -> None:
     """Initialize database tables and apply schema migrations."""
+    refuse_newer_database()
     _migrate_project_aliases_schema()
     Base.metadata.create_all(bind=engine)
     _restrict_db_file_permissions()
@@ -2461,9 +2484,13 @@ def _migrate_project_aliases_schema() -> None:
             # new schema only alias does.
             pk_cols = {c[1] for c in cols if c[5]}
             if pk_cols != {"alias"}:
+                conn.execute("BEGIN IMMEDIATE")
+                refuse_newer_schema(conn.execute)  # An upgrade can finish after the start check.
                 conn.execute("DROP TABLE project_aliases")
                 conn.commit()
                 logger.info("Migration: rebuilt project_aliases with alias-only primary key")
+    except NewerDatabaseError:
+        raise
     except Exception as e:
         logger.debug(f"project_aliases migration skipped: {e}")
 
@@ -2530,7 +2557,8 @@ def _migrate_memory_source_kind() -> None:
                     )
                 return
 
-            conn.execute("BEGIN")
+            conn.execute("BEGIN IMMEDIATE")
+            refuse_newer_schema(conn.execute)  # An upgrade can finish after the start check.
             conn.execute("""
                 CREATE TABLE memory_metadata_new (
                     id VARCHAR NOT NULL PRIMARY KEY,
