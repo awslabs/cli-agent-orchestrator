@@ -24,9 +24,13 @@ and backend the server is using before checking server-backed features.
   binary probes (`api/main.py:2350-2405`).
 - **Lineage** (Data Foundation P0, [design](../design/data-foundation-p0.md)): every
   launch writes one `spawn_edges` row (parent or explicit root, primitive, trace ids)
-  next to its `launch_records` row. The `terminal.created` event in `cao_events` carries
-  the same parent as an optional `parent` object. `GET /terminals/{terminal_id}/lineage`
-  walks these rows from one agent, up to who started it and down to whom it started.
+  next to its `launch_records` row, both in the transaction that writes the terminal row,
+  before the agent CLI starts. Each launch has a random `launch_uid` that never repeats; a
+  launch that fails to start keeps its record with `end_reason` `launch_failed`. One that a
+  server stop or a cancelled create cut off stays open with `start_confirmed_at` `null`. The
+  server does not start when it can't complete the columns for this
+  (`database.LaunchSchemaError`). The `terminal.created` event in `cao_events` carries the
+  same parent as an optional `parent` object. `GET /terminals/{terminal_id}/lineage` walks these rows from one agent, up to who started it and down to whom it started.
   Its nodes are launches, never terminal ids, because a later agent can reuse an id
   ([api.md](../api.md#terminal-lineage); issue #1667). `truncated` is `true` when `depth`
   or the 1000-node cap left a node out, so a caller that acts on a whole branch refuses
@@ -84,7 +88,12 @@ and backend the server is using before checking server-backed features.
   freshness and wanted PRs and issues at `GET /backlog/workplaces/{workplace}/github`.
   `GET /backlog/workplaces` lists the workplaces, and
   [`GET /backlog/workplaces/{workplace}/overview`](../api.md#backlog-overview) shows one at a
-  glance. Tests: `test/api/test_backlog_overview.py`.
+  glance. With wakes active, run `cao backlog needs-you --workplace SLUG` to see cancelled
+  prerequisites and workplaces with open work that lack a live conductor. In the server host's
+  operator shell, run `cao backlog answer --workplace SLUG` to review each user hold, confirm
+  its release and check the outcome.
+  Tests: `test/api/test_backlog_overview.py`, `test/api/test_backlog_waits_end.py`,
+  and `test/api/test_backlog_answer.py`.
 
 ## How a user reaches it
 
