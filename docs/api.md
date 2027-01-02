@@ -981,9 +981,13 @@ more than 16 paths, or `produces` with `use_worktree` or `reuse_terminal_id` ret
   in-band provider refusals (`provider_error` -> 502), declared files that
   fail their check (`produces_failed` -> 502), and timeouts (`timeout` ->
   504); callers branch on `kind`, not the numeric status alone. A reused Kiro
-  terminal (`reuse_terminal_id`) whose identity check is still running answers
-  `identity_pending` -> 409 with `retryable: true`: nothing was typed, so retry
-  the same call once it is ready.
+  terminal (`reuse_terminal_id`) whose identity check is still running, or whose
+  screen hides the row that names the agent, answers `identity_pending` -> 409
+  with `retryable: true`: nothing was typed, so retry the same call once it is
+  ready. One that now runs another agent, for example plan mode, answers
+  `agent_changed` -> 409 with `retryable: false`: nothing was typed, and a person
+  has to switch the agent back first. See
+  [Kiro CLI](kiro-cli.md#troubleshooting), item 7.
 - `GET /handoff-results/{job_id}` retrieves the persisted record for that
   `job_id`. `state` is one of `running` (step still in progress), `completed`
   (result in `last_message`), or `error` (failure in `error_message`). `404`

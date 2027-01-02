@@ -7937,28 +7937,28 @@ async def run_step(
         # orchestration_type, so the WAITING_USER_ANSWER guard can never fire
         # here. Three producers can: send_input's ERROR-state and bare-shell
         # guards (the provider process has exited), and the Kiro identity gate
-        # (#1074) for a reused terminal (reuse_terminal_id) whose identity check
-        # is still running (identity_pending) or whose init ended without it
-        # (init_failed). Nothing was typed in any of them.
+        # (#1074) for a reused terminal (reuse_terminal_id): identity_pending,
+        # agent_changed (#1135) or init_failed. Nothing was typed in any of them.
         #
-        # identity_pending is transient: the same call can succeed once the
-        # terminal is ready, so it gets its own retryable 409 rather than a
-        # timeout. Provisional (#1074): the kind is not yet a settled string.
+        # identity_pending is transient: the same call can succeed later, so it
+        # gets its own retryable 409 rather than a timeout. agent_changed is a 409
+        # that needs a person first: someone has to switch the agent back.
+        # Provisional (#1074): the kinds are not yet settled strings.
         # The others keep the pre-PR-#539 kind="timeout" / 504 for a call that
         # failed to complete, instead of the generic kind-less 500 below.
         _settle_step(None, str(e))
         await _record_job_state(job_id, "error", error_message=str(e))
-        if (
-            isinstance(e, TerminalInputBlockedError)
-            and e.reason == TerminalInputBlockedReason.IDENTITY_PENDING
+        if isinstance(e, TerminalInputBlockedError) and e.reason in (
+            TerminalInputBlockedReason.IDENTITY_PENDING,
+            TerminalInputBlockedReason.AGENT_CHANGED,
         ):
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
                 detail={
                     "message": str(e),
-                    "kind": "identity_pending",
+                    "kind": e.reason.value,
                     "terminal_id": None,
-                    "retryable": True,
+                    "retryable": e.reason == TerminalInputBlockedReason.IDENTITY_PENDING,
                 },
             )
         raise HTTPException(
