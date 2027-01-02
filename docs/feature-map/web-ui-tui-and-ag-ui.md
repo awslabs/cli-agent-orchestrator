@@ -53,8 +53,9 @@
   ID. IDs supplied by upstream events can overlap with generated IDs.
 
 - `GET /events/history` (MCP Apps, default off) returns events from before the last server start
-  as well as the ring's: session and terminal starts and ends and pasted messages come from the
-  durable journal, with `detail.source == "journal"`. UI cards and status changes are live only.
+  as well as the ring's: session and terminal starts and ends and messages sent through the inbox
+  come from the durable journal, with `detail.source == "journal"`. UI cards and status changes
+  are live only.
   Details: [mcp-apps.md](../mcp-apps.md#history-across-a-restart).
 
 ## How a user reaches it

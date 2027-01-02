@@ -2909,9 +2909,9 @@ async def events_history(
 
     Events are already normalized to the six-primitive vocabulary at append time.
     Events from before this server process started come from the durable journal, for the
-    kinds it records (session and terminal start and end, messages that were pasted): each has
-    ``detail.source == "journal"``. With the journal off, or nothing recorded, the answer is the
-    ring alone. If the journal cannot be read the answer is the ring plus
+    kinds it records (session and terminal start and end, messages sent through the inbox): each
+    has ``detail.source == "journal"``. With the journal off, or nothing recorded, the answer is
+    the ring alone. If the journal cannot be read the answer is the ring plus
     ``"incomplete": "journal_unreadable"``, never a bare shorter list.
     ``kinds`` is an optional comma-separated filter; ``since`` is an ISO-8601
     timestamp lower bound (exclusive).
