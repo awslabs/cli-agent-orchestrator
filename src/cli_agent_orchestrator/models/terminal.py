@@ -248,6 +248,14 @@ class Terminal(BaseModel):
             "Separate from consumer metadata so clients cannot overwrite lifecycle truth."
         ),
     )
+    telemetry: Optional[Dict[str, Any]] = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+        description=(
+            "What arrived of the CLI's own telemetry: {state, reason, records, gaps, gaps_unknown}, "
+            "see docs/telemetry.md. Absent when telemetry is off, or was at launch."
+        ),
+    )
     launch_notes: Optional[List[str]] = Field(
         default=None,
         description=(

@@ -12,7 +12,9 @@ import subprocess
 import sys
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from textwrap import dedent
 
 import pytest
 
@@ -23,7 +25,7 @@ from test.telemetry.fake_claude import export, send
 
 from cli_agent_orchestrator.services import settings_service
 from cli_agent_orchestrator.services.config_service import ConfigService
-from cli_agent_orchestrator.telemetry import intake, receiver
+from cli_agent_orchestrator.telemetry import coverage, intake, launch, receiver
 
 AGENT = "aaaa0001"
 KEY = "k" * 43
@@ -53,10 +55,11 @@ def home(tmp_path, monkeypatch):
     return tmp_path
 
 
-def register(agent=AGENT, key=KEY, until=2**40):
+def register(agent=AGENT, key=KEY, until=2**40, **more):
+    """A key for a Claude Code started by hand; with ``started``, for an agent of CAO."""
     digest = hashlib.sha256(key.encode()).hexdigest()
-    launch = {"provider": "claude_code", "key_sha256": digest, "until": until}
-    intake.write_json(intake.launches_dir() / f"{agent}.json", launch)
+    facts = {"provider": "claude_code", "key_sha256": digest, "until": until, **more}
+    intake.write_json(intake.launches_dir() / f"{agent}.json", facts)
 
 
 def url(agent=AGENT, key=KEY):
@@ -99,9 +102,11 @@ def process(home):
     """Starts the real process; every one is killed at the end."""
     started = []
 
-    def start(wait=True):
+    def start(wait=True, entrypoint=None):
         env = {**os.environ, "CAO_HOME_DIR": str(home)}
         command = [sys.executable, "-m", "cli_agent_orchestrator.telemetry.receiver"]
+        if entrypoint:
+            command = [sys.executable, "-c", dedent(entrypoint)]
         started.append(subprocess.Popen(command, env=env, cwd=home, stderr=subprocess.PIPE))
         if wait:
             wait_for(intake.receiver_port)
@@ -190,6 +195,8 @@ def test_no_answer_repeats_the_request(server, start):
 def test_a_full_disk_is_a_retry_and_leaves_whole_lines(server, home, monkeypatch, capsys):
     body, write = export([0]).SerializeToString(), os.write
     assert send(url(), body) == 200
+    for _ in range(100):
+        receiver.say("repeated request")
     monkeypatch.setattr(receiver.os, "write", lambda fd, data: write(fd, data[: len(data) // 2]))
     assert send(url(), body) == 503
     monkeypatch.setattr(receiver.os, "write", write)
@@ -220,6 +227,8 @@ def test_a_slow_disk_and_too_many_connections_get_a_quick_answer(server, monkeyp
 
 
 def test_archives_have_rising_numbers_and_the_oldest_goes(home, monkeypatch, capsys):
+    for _ in range(100):
+        receiver.say("repeated request")
     monkeypatch.setattr(receiver, "MAX_FILE", 250)
     monkeypatch.setattr(receiver, "MAX_FILES", 3)
     monkeypatch.setattr(receiver.time, "time_ns", lambda: 5)  # The clock doesn't matter.
@@ -240,6 +249,149 @@ def test_archives_have_rising_numbers_and_the_oldest_goes(home, monkeypatch, cap
     assert (folder / "records.jsonl").read_bytes() == b"next\n"
 
 
+def test_an_agent_of_cao_is_named_and_its_coverage_shown_and_written(server, home, monkeypatch):
+    old = time.time() - coverage.SILENT_AFTER_SECONDS - 1
+    register(until=None, started=time.time(), agent_profile="dev")
+    register("eeee0005", "e" * 43, until=None, started=old)
+    launch.note_unsupported("ffff0006", "codex", "dev")
+    server.tick()
+    monkeypatch.setattr(intake, "receiver_port", lambda: 1)
+    assert launch.coverage_of(AGENT) == {"state": "waiting"}
+    assert launch.coverage_of("eeee0005")["state"] == "silent"
+    assert launch.coverage_of("ffff0006")["state"] == "unsupported"
+    assert launch.coverage_of("00000000") is None
+    for part in ([0, 1], [5]):
+        assert send(url(), export(part).SerializeToString()) == 200
+    received = {"state": "received", "records": 3}
+    assert launch.coverage_of(AGENT) == received  # A late batch may still come.
+    monkeypatch.setattr(coverage, "DRAIN_SECONDS", 0)
+    assert launch.coverage_of(AGENT) == {**received, "gaps": [[2, 4]]}
+    server.tick()
+    server.tick()  # No change, no new line.
+    text = (home / "telemetry/records.jsonl").read_text()
+    states = [text.count(f'"stringValue":"{s}"') for s in ("waiting", "silent", "unsupported")]
+    assert states == [1, 1, 1] and text.count('"2-4"') == 1
+    for name, value in (("cao.terminal.id", AGENT), ("cao.agent.profile", "dev")):
+        assert f'{{"key":"{name}","value":{{"stringValue":"{value}"}}}}' in text.splitlines()[-1]
+    assert "CAO does not take telemetry from codex yet" in text and "gaps_unknown" not in text
+    other = export([3], {"session.id": "22222222-2222-4333-8444-555555555555"})
+    assert send(url(), other.SerializeToString()) == 200
+    server.tick()
+    last = (home / "telemetry/records.jsonl").read_text().splitlines()[-1]
+    assert '{"key":"cao.coverage.gaps_unknown","value":{"boolValue":true}}' in last
+    monkeypatch.setattr(intake, "receiver_port", lambda: None)
+    assert launch.coverage_of(AGENT)["reason"] == intake.NOT_RUNNING
+    register("abab0007", "f" * 43, until=None, started=time.time())
+    assert launch.coverage_of("abab0007")["state"] == "intake_unavailable"
+
+
+PROFILES = {
+    "d": True,
+    "a" * 64: True,
+    "a" * 65: False,
+    "dev-12345": True,
+    "dev-123456": False,
+    "123456789012": False,
+    "Dev_1.2-x": True,
+    ".dev": False,
+    "team/dev": False,
+    "d\u00e9v": False,
+    "dev\u0661": False,  # A digit, but not 0-9.
+    "dev\n": False,
+    "": False,
+}
+
+
+@pytest.mark.parametrize("profile", PROFILES)
+def test_only_a_plain_profile_name_gets_into_the_file(server, home, profile):
+    """A name can say who someone is. The record itself is stored in every case."""
+    register(until=None, started=time.time(), agent_profile=profile)
+    assert send(url(), export([0]).SerializeToString()) == 200
+    server.tick()  # The line about the coverage names the agent too.
+    logs = [line["resourceLogs"] for line in lines(home)]
+    found = [
+        {item["key"]: item["value"] for item in one["resource"]["attributes"]}
+        for one in (log for part in logs for log in part)
+    ]
+    assert len(found) == 2
+    for facts in found:
+        assert facts["cao.terminal.id"] == {"stringValue": AGENT}
+        expected = {"stringValue": profile} if PROFILES[profile] else None
+        assert facts.get("cao.agent.profile") == expected
+
+
+@pytest.mark.parametrize("layout", ["one scope", "two batches", "two scopes", "equal timestamps"])
+def test_clear_needs_one_export_to_prove_a_contiguous_transition(server, monkeypatch, layout):
+    register(until=None, started=time.time())
+    monkeypatch.setattr(intake, "receiver_port", lambda: 1)
+    monkeypatch.setattr(coverage, "DRAIN_SECONDS", 0)
+    before = export([0, 2])
+    after = export([3, 5], {"session.id": "22222222-2222-4333-8444-555555555555"})
+    first, second = (batch.resource_logs[0].scope_logs[0] for batch in (before, after))
+    if layout == "equal timestamps":
+        second.log_records[0].time_unix_nano = first.log_records[-1].time_unix_nano
+    if layout == "two scopes":
+        before.resource_logs[0].scope_logs.append(second)
+    elif layout != "two batches":
+        first.log_records.extend(second.log_records)
+    for request in (before, after) if layout == "two batches" else (before,):
+        assert send(url(), request.SerializeToString()) == 200
+    found = {"state": "received", "records": 4}
+    proof = {"gaps": [[1, 1], [4, 4]]} if layout == "one scope" else {"gaps_unknown": True}
+    assert launch.coverage_of(AGENT) == {**found, **proof}
+
+
+def test_the_record_of_an_ended_agent_waits_for_the_last_word(server, home):
+    register(until=time.time() - 1, started=1)
+    server.tick()
+    assert (home / f"telemetry/launches/{AGENT}.json").exists()
+    assert "silent" in (home / "telemetry/records.jsonl").read_text()
+    register(until=time.time() - intake.LAST_WORD_SECONDS - 1, started=1)
+    server.tick()
+    assert not list((home / "telemetry/launches").iterdir())
+
+
+def test_coverage_that_was_not_stored_is_stored_in_a_later_round(server, monkeypatch):
+    register(until=None, started=time.time())
+    with monkeypatch.context() as patch:
+        patch.setattr(intake, "write_json", lambda *_: (_ for _ in ()).throw(OSError(28, "full")))
+        assert send(url(), export([0, 1]).SerializeToString()) == 200  # The records are on disk.
+    monkeypatch.setattr(intake, "receiver_port", lambda: 1)
+    assert launch.coverage_of(AGENT) == {"state": "waiting"}
+    server.tick()
+    assert launch.coverage_of(AGENT) == {"state": "received", "records": 2}
+    monkeypatch.setattr(intake, "write_json", None)
+    server.tick()  # Nothing is left to store.
+
+
+@pytest.mark.parametrize("stop", ["clean", "hard", "full disk"])
+def test_after_a_stop_that_is_not_clean_older_coverage_is_unknown(process, home, stop):
+    first, silent, later, old = process(), "eeee0005", "ffff0006", time.time() - 1_000
+    coverage_file = home / f"telemetry/launches/{AGENT}.seen.json"
+    for agent in (AGENT, silent):
+        register(agent, until=None, started=old)
+    wait_for(lambda: coverage_file.exists() and launch.coverage_of(silent)["state"] == "silent")
+    if stop == "full disk":  # What stands in the way of the file, stands for it.
+        coverage_file.unlink()
+        coverage_file.mkdir()
+    assert send(url(), export([0]).SerializeToString()) == 200
+    first.send_signal(signal.SIGKILL if stop == "hard" else signal.SIGTERM)
+    first.wait()
+    clean = not (home / "telemetry/receiver.lock").read_text()
+    assert clean == (stop == "clean")
+    if stop == "full disk":
+        coverage_file.rmdir()
+    with socket.create_server((intake.HOST, intake.intake_port())):  # A start that fails.
+        assert process(wait=False).wait(15) == 1 and intake.receiver_port() is None
+    process()  # Ready means that this is on disk.
+    assert launch.coverage_of(silent)["state"] == ("silent" if clean else "unknown")
+    register(later, until=None, started=time.time())
+    assert send(url(), export([1]).SerializeToString()) == 200
+    assert launch.coverage_of(AGENT).get("gaps_unknown", False) == (not clean)
+    wait_for((home / f"telemetry/launches/{later}.seen.json").exists)
+    assert launch.coverage_of(later) == {"state": "waiting"}
+
+
 def test_the_log_is_bounded_in_an_hour_and_not_for_ever(home, monkeypatch, capsys):
     for _ in range(300):
         receiver.say("again")
@@ -251,6 +403,49 @@ def test_the_log_is_bounded_in_an_hour_and_not_for_ever(home, monkeypatch, capsy
 
 
 # ------------------------------------------------------------------ the process
+
+
+def test_sigterm_waits_for_a_record_to_finish_writing(process, home):
+    one = process(entrypoint="""
+        import signal
+        import time
+        from pathlib import Path
+        from cli_agent_orchestrator.telemetry import receiver
+
+        sync, install = receiver._sync, signal.signal
+
+        def pause(fd):
+            Path("writing").touch()
+            while not Path("release").exists():
+                time.sleep(0.01)
+            sync(fd)
+            Path("synced").touch()
+
+        def observe(signum, handler):
+            def stop(*args):
+                Path("stopping").touch()
+                handler(*args)
+            return install(signum, stop if signum == signal.SIGTERM else handler)
+
+        receiver._sync = pause
+        receiver.BUSY_SECONDS = 10
+        signal.signal = observe
+        raise SystemExit(receiver.main())
+        """)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        request = pool.submit(send, url(), export([0]).SerializeToString())
+        try:
+            wait_for((home / "writing").exists)
+            one.send_signal(signal.SIGTERM)
+            wait_for((home / "stopping").exists)
+            with pytest.raises(subprocess.TimeoutExpired):
+                one.wait(0.1)
+        finally:
+            (home / "release").touch()
+        request.result(timeout=10)
+    assert one.wait(10) == 0
+    assert (home / "synced").exists() and numbers(home) == [0]
+    assert (home / "telemetry/receiver.lock").read_bytes() == b""
 
 
 def test_a_kill_at_any_moment_keeps_every_answered_record_and_the_address(process, home):
@@ -311,8 +506,10 @@ def test_a_start_needs_private_files(home, tmp_path, monkeypatch, name, fault, c
         os.mkfifo(path, 0o600)
     else:
         other.hardlink_to(path)
-    assert receiver.main([]) == receiver.main(["--connect-claude"]) == 1
-    assert f"{path} must be" in capsys.readouterr().err
+    monkeypatch.setattr(intake, "receiver_port", lambda: 1)
+    for arguments in ([], ["--connect-claude"]):
+        assert receiver.main(arguments) == 1
+        assert f"{path} must be" in capsys.readouterr().err
     if path.name == "records.jsonl":
         with pytest.raises(OSError):  # The opened file is checked, too.
             receiver.Output(home / "telemetry")
@@ -345,19 +542,48 @@ def test_another_program_on_the_port_never_gets_a_key(process, home, capsys):
         assert f"port {intake.intake_port()} (EADDRINUSE)".encode() in one.stderr.read()
         assert intake.receiver_port() is None
         assert receiver.main(["--connect-claude"]) == 1
-    assert "no receiver runs" in capsys.readouterr().err
+    assert f"{intake.NOT_RUNNING}. Start one first" in capsys.readouterr().err
     assert not list((home / "telemetry/launches").glob("*.settings.json"))
 
 
-def test_only_a_live_process_that_holds_the_lock_is_the_receiver(home):
+def test_only_a_live_process_that_holds_the_lock_is_the_receiver(home, monkeypatch):
     path, me, dead = home / "telemetry/receiver.lock", os.getpid(), 2**22 + 1
     path.touch(0o600)
     for pid, held, port in ((me, True, 4318), (me, False, None), (dead, True, None)):
-        path.write_text(f"{pid} 4318")
+        path.write_text(f"{pid} 4318 {intake.PROTOCOL}")
         with path.open() as file:
             if held:
                 fcntl.flock(file, fcntl.LOCK_EX)
             assert intake.receiver_port() == port
+    # A start after a hard stop, whose number another process has now, and it fails.
+    path.write_text(f"{me} 4318 {intake.PROTOCOL}")
+    ports = []
+    failing = lambda _: ports.append(intake.receiver_port()) or path.open("x")
+    monkeypatch.setattr(receiver, "Receiver", failing)
+    assert receiver.main([]) == 1 and ports == [None] and path.read_text()
+
+
+@pytest.mark.parametrize("protocol", ["", " 1", f" {intake.PROTOCOL + 1}", " 2 2"])
+def test_a_receiver_of_another_version_is_not_ready_and_said(home, monkeypatch, capsys, protocol):
+    path, why = home / "telemetry/receiver.lock", intake.OTHER_VERSION
+    path.touch(0o600)
+    path.write_text(f"{os.getpid()} 4318{protocol}")
+    monkeypatch.setattr(launch, "_noted", set())
+    monkeypatch.setattr(launch, "_problem", None)
+    monkeypatch.setattr(subprocess, "Popen", None)  # None is started beside it, and none killed.
+    with path.open() as file:
+        fcntl.flock(file, fcntl.LOCK_EX)
+        assert intake.receiver_port() is None
+        assert intake.not_ready() == launch.start_receiver() == why
+        # The old one deletes a record that it can't read. An agent without one never had telemetry.
+        launch._register(AGENT, "claude_code", until=None)
+        (intake.launches_dir() / f"{AGENT}.json").unlink()
+        assert launch.coverage_of(AGENT) == {"state": "intake_unavailable", "reason": why}
+        assert launch.coverage_of("00000000") is None
+        launch.look_after(set)  # The terminal is gone.
+        assert launch.coverage_of(AGENT) is None
+        assert receiver.main(["--connect-claude"]) == 1
+    assert why in capsys.readouterr().err
 
 
 def test_a_claude_started_by_hand(process, home, capsys, monkeypatch):
@@ -398,6 +624,9 @@ def test_a_proxy_stops_before_a_key_exists(home, monkeypatch, capsys):
             assert receiver.main(["--connect-claude"]) == stops, (name, more)
         said = capsys.readouterr().err
         assert (f"({name})" in said) == bool(stops) and "PLANT" not in said
+        if stops:
+            assert "Set no_proxy or NO_PROXY" in said
+            assert "Each list that is set must include 127.0.0.1 or be exactly *" in said
         assert len(list((home / "telemetry/launches").glob("*.settings.json"))) == max(
             0, number - 4
         )
@@ -442,3 +671,18 @@ def test_a_missing_extra_is_said(home, monkeypatch, capsys):
     monkeypatch.setitem(sys.modules, "opentelemetry.proto.collector.logs.v1", None)
     assert receiver.main([]) == 2
     assert "pip install 'cli-agent-orchestrator[otel]'" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("arguments", [[], ["--connect-claude"]])
+@pytest.mark.parametrize("malformed", [True, False])
+def test_unreadable_settings_are_reported(home, capsys, arguments, malformed):
+    path = home / "settings.json"
+    if malformed:
+        path.write_text("{")
+    else:
+        path.unlink()
+        path.mkdir()
+    assert receiver.main(arguments) == 1
+    stderr = capsys.readouterr().err
+    assert "CAO settings.json could not be read" in stderr
+    assert "telemetry is off" not in stderr

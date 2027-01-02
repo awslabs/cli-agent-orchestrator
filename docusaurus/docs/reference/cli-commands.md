@@ -22,6 +22,7 @@ cao --version           # Show version
 | `cao-mcp-server` | MCP server |
 | `cao-ops-mcp-server` | Ops MCP server |
 | `cao-stop-hook` | Claude Code Stop hook for [backlog wakes](https://github.com/awslabs/cli-agent-orchestrator/blob/main/docs/backlog.md#handing-work-to-the-conductor) |
+| `cao-telemetry-receiver` | Local receiver for [Claude Code log metadata](https://github.com/awslabs/cli-agent-orchestrator/blob/main/docs/telemetry.md) |
 
 ## Command Overview
 

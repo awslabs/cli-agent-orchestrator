@@ -1084,6 +1084,40 @@ class TestHerdrBackendCommands:
         result = backend.get_pane_working_directory("cao-test", "window-0")
         assert result == "/home/user/project"
 
+    @pytest.mark.parametrize("field", ["process_info", "pane", None])
+    @pytest.mark.parametrize("names", [["bash"], []])
+    def test_the_shell_of_a_new_pane_is_read_in_each_shape(self, backend, field, names):
+        """herdr 0.9.3 answers with the first one."""
+        info = {"foreground_processes": [{"name": name} for name in names]}
+        answer = {"result": {field: info} if field else info}
+        with (
+            patch.object(backend, "_resolve_pane_id_from_window", return_value="w1:p1"),
+            patch.object(backend, "_run_herdr", return_value=_completed(stdout=json.dumps(answer))),
+        ):
+            assert backend.get_pane_shell("s", "w") == (names[0] if names else None)
+
+    def test_the_launch_shell_is_found_by_pid_in_a_foreground_group(self, backend):
+        info = {
+            "shell_pid": 20,
+            "foreground_processes": [{"pid": 10, "name": "awk"}, {"pid": 20, "name": "zsh"}],
+        }
+        answer = {"result": {"type": "pane_process_info", "process_info": info}}
+        with (
+            patch.object(backend, "_resolve_pane_id_from_window", return_value="w1:p1"),
+            patch.object(backend, "_run_herdr", return_value=_completed(stdout=json.dumps(answer))),
+        ):
+            assert backend.get_pane_shell("s", "w") == "zsh"
+
+    @pytest.mark.parametrize("case", ["nested-shell", "agent-gone-helper-left"])
+    def test_launch_shell_is_unknown_when_its_pid_is_absent(self, backend, case):
+        answer = HERDR_ANSWERS[case]
+        pane_id = answer["result"]["process_info"]["pane_id"]
+        with (
+            patch.object(backend, "_resolve_pane_id_from_window", return_value=pane_id),
+            patch.object(backend, "_run_herdr", return_value=_completed(stdout=json.dumps(answer))),
+        ):
+            assert backend.get_pane_shell("s", "w") is None
+
     @patch("subprocess.run")
     def test_pipe_pane_is_noop(self, mock_run, backend):
         """pipe_pane should be a no-op (no subprocess calls)."""
