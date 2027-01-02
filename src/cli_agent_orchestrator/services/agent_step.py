@@ -988,13 +988,23 @@ async def run_agent_step(
         terminal_id,
         prompt,
     )
-    send_options: dict[str, Any] = {"is_task": True}
-    if frozen_memory is not None:
-        send_options["frozen_memory"] = frozen_memory
+    send_options: dict[str, Any] = {}
     if orchestration_type is not None:
         send_options["orchestration_type"] = orchestration_type
     try:
-        await asyncio.to_thread(terminal_service.send_input, terminal_id, prompt, **send_options)
+        if frozen_memory is None:
+            await asyncio.to_thread(
+                terminal_service.send_input, terminal_id, prompt, is_task=True, **send_options
+            )
+        else:
+            await asyncio.to_thread(
+                terminal_service.send_input,
+                terminal_id,
+                prompt,
+                frozen_memory=frozen_memory,
+                is_task=True,
+                **send_options,
+            )
     except Exception as exc:
         if isinstance(exc, TerminalInputBlockedError):
             exc.terminal_id = terminal_id
