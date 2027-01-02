@@ -283,8 +283,34 @@ export interface Session {
   status: string
 }
 
+export type LaunchFact = 'owner' | 'parent' | 'parent_launch_uid' | 'parent_launch_name' | 'host' |
+  'backend' | 'configured_tools' | 'delegation_ceiling' | 'provider_rule' | 'last_confirmed_state' |
+  'last_confirmed_at'
+
+/** No field is ever null. A fact that CAO has no record of says 'unknown' and is listed
+ *  in not_recorded. Decide by that list: a profile or host can really be called "unknown".
+ *  The parent_launch fields are 'none' when `parent` is not an agent launch. */
+export interface LaunchIdentity {
+  not_recorded: LaunchFact[]
+  owner: { name: string } | 'unknown'
+  parent: 'launch' | 'none' | 'workflow_run' | 'flow' | 'unknown'
+  parent_launch_uid: string
+  parent_launch_name: string
+  host: string
+  backend: string
+  configured_tools: string[] | 'unknown'
+  delegation_ceiling: string[] | 'unknown'
+  provider_rule: 'native' | 'installed' | 'advisory' | 'provider_profile' | 'off' | 'unlimited' | 'unknown'
+  execution_state: 'unknown'
+  last_confirmed_state: 'started' | 'launch_failed' | 'unknown'
+  last_confirmed_at: string
+  cao_enforcement: 'off'
+}
+
 export interface Terminal {
   ephemeral?: boolean
+  launch_uid?: string | null
+  identity?: LaunchIdentity
   description: string | null
   id: string
   name: string

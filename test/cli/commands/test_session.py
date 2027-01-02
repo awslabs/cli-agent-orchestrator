@@ -15,6 +15,143 @@ def runner():
     return CliRunner()
 
 
+@pytest.mark.parametrize("as_json", [False, True])
+def test_status_shows_launch_facts(runner, monkeypatch, as_json):
+    from cli_agent_orchestrator.cli.commands import session as commands
+
+    identity = {
+        "owner": {"name": "example-owner"},
+        "parent": "launch",
+        "parent_launch_name": "review-supervisor",
+        "parent_launch_uid": "parent-uuid",
+        "provider_rule": "installed",
+        "delegation_ceiling": [],
+        "configured_tools": [],
+        "cao_enforcement": "off",
+        "last_confirmed_state": "started",
+        "last_confirmed_at": "2026-12-31T05:15:42.351351-05:00",
+    }
+    monkeypatch.setattr(
+        commands,
+        "_get_terminal",
+        lambda tid: {
+            "id": tid,
+            "status": "idle",
+            "identity": identity,
+        },
+    )
+    monkeypatch.setattr(commands, "_get_terminal_output", lambda _: {})
+    args = ["status", "cao-test", "--terminal", "aaaa0001"]
+    result = runner.invoke(session, args + (["--json"] if as_json else []))
+    assert result.exit_code == 0
+    if as_json:
+        assert json.loads(result.output)["terminal"]["identity"] == identity
+    else:
+        assert "Status:   idle" in result.output
+        assert "Owner: example-owner (local account)" in result.output
+        assert "Started by: review-supervisor\n  Parent launch: parent-uuid" in result.output
+        assert "Tools requested at launch: none (the installed agent decides)" in result.output
+        assert "Tools it may pass on to other agents: none" in result.output
+        assert "Set when the agent was installed" in result.output
+        assert "CAO doesn't check each tool call" in result.output
+        assert "Agent process: not checked" in result.output
+        assert "Last confirmed: started at 2026-12-31 10:15:42 UTC" in result.output
+
+
+@pytest.mark.parametrize(
+    ("parent", "parent_launch_uid", "label"),
+    [
+        ("flow", "none", "a flow"),
+        ("workflow_run", "none", "a workflow"),
+        ("none", "none", "no agent recorded"),
+        ("unknown", "unknown", "unknown"),
+        ("launch", "parent-uuid", "parent-uuid"),
+    ],
+)
+def test_status_shows_source_and_wildcard_in_words(
+    runner, monkeypatch, parent, parent_launch_uid, label
+):
+    from cli_agent_orchestrator.cli.commands import session as commands
+
+    identity = {
+        "parent": parent,
+        "parent_launch_uid": parent_launch_uid,
+        "parent_launch_name": "none" if parent_launch_uid == "none" else "unknown",
+        "not_recorded": [] if parent_launch_uid == "none" else ["parent_launch_name"],
+        "configured_tools": ["*"],
+        "delegation_ceiling": ["*"],
+        "provider_rule": "unlimited",
+    }
+    monkeypatch.setattr(commands, "_get_terminal", lambda tid: {"id": tid, "identity": identity})
+    monkeypatch.setattr(commands, "_get_terminal_output", lambda _: {})
+    result = runner.invoke(session, ["status", "cao-test", "--terminal", "aaaa0001"])
+    assert result.exit_code == 0
+    assert f"Started by: {label}\n" in result.output
+    assert "Tools requested at launch: all tools" in result.output
+    assert "Tools it may pass on to other agents: all tools" in result.output
+    assert "No tool limits requested" in result.output
+    assert "Parent launch:" not in result.output
+
+
+def test_status_says_unknown_for_every_fact_without_a_record(runner, monkeypatch):
+    from cli_agent_orchestrator.cli.commands import session as commands
+
+    facts = (
+        "owner parent parent_launch_uid parent_launch_name host backend configured_tools "
+        "delegation_ceiling provider_rule execution_state last_confirmed_state last_confirmed_at"
+    )
+    identity = {
+        **dict.fromkeys(facts.split(), "unknown"),
+        "cao_enforcement": "off",
+        "not_recorded": [fact for fact in facts.split() if fact != "execution_state"],
+    }
+    monkeypatch.setattr(commands, "_get_terminal", lambda tid: {"id": tid, "identity": identity})
+    monkeypatch.setattr(commands, "_get_terminal_output", lambda _: {})
+    result = runner.invoke(session, ["status", "cao-test", "--terminal", "aaaa0001"])
+    assert result.exit_code == 0
+    for line in (
+        "Owner: unknown",
+        "Started by: unknown",
+        "Placement: unknown / unknown",
+        "Tools requested at launch: unknown",
+        "Tools it may pass on to other agents: unknown",
+        "Provider tool rules: unknown",
+        "Last confirmed: unknown",
+    ):
+        assert line in result.output.splitlines()
+
+
+def test_status_names_a_parent_profile_called_unknown(runner, monkeypatch):
+    from cli_agent_orchestrator.cli.commands import session as commands
+
+    identity = {
+        "parent": "launch",
+        "parent_launch_uid": "parent-uuid",
+        "parent_launch_name": "unknown",
+        "not_recorded": [],
+    }
+    monkeypatch.setattr(commands, "_get_terminal", lambda tid: {"id": tid, "identity": identity})
+    monkeypatch.setattr(commands, "_get_terminal_output", lambda _: {})
+    result = runner.invoke(session, ["status", "cao-test", "--terminal", "aaaa0001"])
+    assert result.exit_code == 0
+    assert "Started by: unknown\n  Parent launch: parent-uuid\n" in result.output
+
+
+def test_status_says_that_the_time_of_a_start_failure_is_unknown(runner, monkeypatch):
+    from cli_agent_orchestrator.cli.commands import session as commands
+
+    identity = {
+        "last_confirmed_state": "launch_failed",
+        "last_confirmed_at": "unknown",
+        "not_recorded": ["last_confirmed_at"],
+    }
+    monkeypatch.setattr(commands, "_get_terminal", lambda tid: {"id": tid, "identity": identity})
+    monkeypatch.setattr(commands, "_get_terminal_output", lambda _: {})
+    result = runner.invoke(session, ["status", "cao-test", "--terminal", "aaaa0001"])
+    assert result.exit_code == 0
+    assert "Last confirmed: startup failed, time unknown" in result.output.splitlines()
+
+
 class TestListSessions:
     @patch("cli_agent_orchestrator.cli.commands.session.api_http.get")
     def test_list_sessions_success(self, mock_get, runner):

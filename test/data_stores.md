@@ -48,7 +48,7 @@ what is open. If you remove or rename a table, do the same with its line.
 | `idempotency_keys` | yes | own | yes | Retry keys. Two owners who send the same request with the same key would share one terminal |
 | `inbox` | yes | own | no | Messages. Sender and receiver can have different owners |
 | `kept_terminals` | yes | from `terminals` | no | Finished agents kept for a while; deleted together with the terminal |
-| `launch_records` | yes | own | no | One row per launch; it outlives the terminal, so it can't borrow the owner from there |
+| `launch_records` | yes | own | no | One row per launch, including its nullable identity snapshot; it outlives the terminal |
 | `launch_status_events` | yes | not decided | no | Status history. Open: where does the owner come from? A row holds only a terminal id, it outlives the terminal, and a launch record can be missing |
 | `memory_briefing_records` | yes | not decided | no | What memory a worker got. Open: where does the owner come from? The row holds only a terminal id and outlives the terminal |
 | `memory_mentions` | yes | from `memory_metadata` | yes | Names found in a note's text. Belongs to the native note with the same scope, scope id and key, which are in the key; notes in a vault have none |

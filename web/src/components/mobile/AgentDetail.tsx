@@ -1,8 +1,9 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react'
 import { ArrowLeft, Monitor } from 'lucide-react'
-import { api, type ApiError, type Terminal } from '../../api'
+import { api, type ApiError, type LaunchFact, type LaunchIdentity, type Terminal } from '../../api'
 import { usePoller } from '../../hooks/usePoller'
 import { useVisualViewport } from '../../hooks/useVisualViewport'
+import { parseServerTime } from '../../time'
 import { StatusBadge } from '../StatusBadge'
 import { TeamGraph, teamSize, useLineage } from '../team/TeamGraph'
 import { TerminalView } from '../TerminalView'
@@ -26,6 +27,80 @@ interface AgentDetailProps {
   onOpenAgent?: (terminalId: string) => void
   /** The tab to open on. Following the graph from agent to agent stays on Team. */
   initialView?: AgentView
+}
+
+const providerRules = {
+  native: 'Enforced by the provider',
+  installed: 'Set when the agent was installed',
+  advisory: 'Told to follow the list, not forced',
+  provider_profile: 'Set by the provider profile',
+  off: 'Provider does not apply this setting',
+  unlimited: 'No tool limits requested',
+  unknown: 'Unknown',
+}
+
+const launchParents = {
+  none: 'no agent recorded',
+  workflow_run: 'a workflow',
+  flow: 'a flow',
+  unknown: 'Unknown',
+}
+
+function toolSetting(values: string[] | undefined) {
+  if (!values) return 'Unknown'
+  return values.includes('*') ? 'all tools' : values.join(', ') || 'none'
+}
+
+function LaunchFacts({ terminal }: { terminal: Terminal }) {
+  const facts = terminal.identity
+  // undefined: CAO has no record. Not the text 'unknown', which can be a real name.
+  function fact<K extends LaunchFact>(name: K) {
+    if (!facts || facts.not_recorded.includes(name)) return undefined
+    return facts[name] as Exclude<LaunchIdentity[K], 'unknown'>
+  }
+  const ownerName = fact('owner')?.name
+  const owner = ownerName ? `${ownerName} (local account)` : 'Unknown'
+  const parentLaunch = fact('parent_launch_uid') ?? 'Unknown'
+  const parentName = facts?.parent === 'launch' ? fact('parent_launch_name') : undefined
+  const parent = parentName ??
+    (facts?.parent === 'launch' ? parentLaunch : launchParents[facts?.parent ?? 'unknown'])
+  const state = fact('last_confirmed_state')
+  const confirmed = state === 'started' ? 'Started' : state === 'launch_failed' ? 'Startup failed' : 'Unknown'
+  const when = fact('last_confirmed_at')
+  const toolNote = facts?.provider_rule === 'installed' ? ' (the installed agent decides)' : ''
+  const fields = [
+    ['Launch', terminal.launch_uid || 'Unknown'],
+    ['Owner', owner],
+    ['Started by', parent],
+    ...(parentName !== undefined ? [['Parent launch', parentLaunch]] : []),
+    ['Placement', `${fact('host') ?? 'Unknown'} / ${fact('backend') ?? 'Unknown'}`],
+    ['Tools requested at launch', toolSetting(fact('configured_tools')) + toolNote],
+    ['Tools it may pass on to other agents', toolSetting(fact('delegation_ceiling'))],
+    ['Provider tool rules', providerRules[facts?.provider_rule ?? 'unknown']],
+    ['Tool checks', facts?.cao_enforcement === 'off' ? "CAO doesn't check each tool call" : 'Unknown'],
+    ['Agent process', 'not checked'],
+  ]
+  return (
+    <details className="shrink-0 border-b border-gray-700 bg-gray-900 px-4 py-2 text-gray-100">
+      <summary className="mx-auto max-w-5xl cursor-pointer font-semibold">
+        <span className="inline-block max-w-[94%] truncate align-middle" title={owner}>
+          Identity <span className="font-normal text-gray-400">· Owner: {owner}</span>
+        </span>
+      </summary>
+      <dl className="mx-auto mt-2 grid max-h-[40dvh] max-w-5xl grid-cols-2 gap-x-4 gap-y-2 overflow-y-auto pb-1 text-sm md:grid-cols-4">
+        {fields.map(([label, value]) => (
+          <div key={label} className="min-w-0">
+            <dt className="text-xs text-gray-400">{label}</dt>
+            <dd className="wrap-anywhere">{value}</dd>
+          </div>
+        ))}
+        <div className="col-span-2">
+          <dt className="text-xs text-gray-400">Last confirmed</dt>
+          <dd>{confirmed}{when && <> · <time dateTime={when}>{parseServerTime(when).toLocaleString([], { dateStyle: 'medium', timeStyle: 'medium' })}</time></>}{state && !when && ' · time unknown'}</dd>
+        </div>
+      </dl>
+    </details>
+  )
 }
 
 export function AgentDetail({ terminalId, onBack, onOpenAgent, initialView = 'output' }: AgentDetailProps) {
@@ -58,6 +133,7 @@ export function AgentDetail({ terminalId, onBack, onOpenAgent, initialView = 'ou
       setTerminal(await api.getTerminal(terminalId))
       setGone(false)
     } catch (e) {
+      if ([401, 403].includes((e as ApiError).status ?? 0)) setTerminal(null)
       if ([404, 422].includes((e as ApiError).status ?? 0)) { setGone(true); return }
       throw e
     }
@@ -122,6 +198,7 @@ export function AgentDetail({ terminalId, onBack, onOpenAgent, initialView = 'ou
         </div>
       ) : (
         <>
+          {terminal && !compact && <LaunchFacts terminal={terminal} />}
           {!compact && (
             <div role="tablist" aria-label="Agent view" className="flex shrink-0 gap-1 border-b border-gray-800 px-2 py-2">
               {VIEWS.map(key => (

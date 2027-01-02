@@ -1,6 +1,6 @@
 from datetime import datetime, timezone
 from enum import Enum
-from typing import Annotated, Any, Dict, List, Optional
+from typing import Annotated, Any, Dict, List, Literal, Optional, get_args
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
 
@@ -356,6 +356,86 @@ class Terminal(BaseModel):
         if v is not None and v.tzinfo is None:
             return v.replace(tzinfo=timezone.utc)
         return v
+
+
+class LaunchOwnerName(BaseModel):
+    name: str
+
+
+class LaunchOwner(LaunchOwnerName):
+    uid: int
+
+
+ProviderToolRule = Literal[
+    "native", "installed", "advisory", "provider_profile", "off", "unlimited", "unknown"
+]
+
+
+LaunchParent = Literal["launch", "none", "workflow_run", "flow", "unknown"]
+
+
+class LaunchSnapshot(BaseModel):
+    """Facts recorded with the launch, before provider initialization.
+
+    Here ``None`` means that the fact was not recorded. ``LaunchIdentity`` says it in words.
+    """
+
+    owner: LaunchOwner | None = None
+    parent: LaunchParent = "unknown"
+    parent_launch_uid: str | None = None
+    parent_launch_name: str | None = None
+    host: str | None = None
+    backend: str | None = None
+    configured_tools: list[str] | None = None
+    delegation_ceiling: list[str] | None = None
+    provider_rule: ProviderToolRule = "unknown"
+
+
+LaunchFact = Literal[
+    "owner",
+    "parent",
+    "parent_launch_uid",
+    "parent_launch_name",
+    "host",
+    "backend",
+    "configured_tools",
+    "delegation_ceiling",
+    "provider_rule",
+    "last_confirmed_state",
+    "last_confirmed_at",
+]
+LAUNCH_FACTS: tuple[LaunchFact, ...] = get_args(LaunchFact)
+
+
+class LaunchIdentity(BaseModel):
+    """What the terminal detail route says about a launch. No field is ever null.
+
+    A fact that CAO has no record of says ``"unknown"`` and is listed in ``not_recorded``.
+    Decide by that list: a profile or a host can really be called "unknown". The two
+    ``parent_launch_*`` fields are ``"none"`` when ``parent`` is not an agent launch.
+    An empty tool list means that no tool was configured.
+    """
+
+    not_recorded: list[LaunchFact] = Field(default_factory=lambda: list(LAUNCH_FACTS))
+    owner: LaunchOwnerName | Literal["unknown"] = "unknown"
+    parent: LaunchParent = "unknown"
+    parent_launch_uid: str = "unknown"
+    parent_launch_name: str = "unknown"
+    host: str = "unknown"
+    backend: str = "unknown"
+    configured_tools: list[str] | Literal["unknown"] = "unknown"
+    delegation_ceiling: list[str] | Literal["unknown"] = "unknown"
+    provider_rule: ProviderToolRule = "unknown"
+    execution_state: Literal["unknown"] = "unknown"
+    last_confirmed_state: Literal["started", "launch_failed", "unknown"] = "unknown"
+    last_confirmed_at: datetime | Literal["unknown"] = "unknown"
+    cao_enforcement: Literal["off"] = "off"
+
+
+class TerminalDetails(Terminal):
+    """The response of the terminal detail route only."""
+
+    identity: LaunchIdentity = Field(default_factory=LaunchIdentity)
 
 
 class AgentStepResult(BaseModel):

@@ -108,11 +108,10 @@ CAO records each launch after it made the window and before it starts the agent.
 that fails after that stays in the launch history with the reason `launch_failed`.
 
 **Known limit:** if the CAO server stops while an agent is starting, or the create request
-is cancelled then, CAO does not know afterwards whether the agent came up. It does not
-guess: the window and the terminal stay, the launch stays open until its terminal is
-deleted, and its `start_confirmed_at` in the
-[lineage response](api.md#terminal-lineage) stays `null`. This is the same on tmux, herdr
-TUI and Herdr App.
+is cancelled then, CAO may be unable to tell whether the agent came up. The window
+usually stays open. The launch stays open until its terminal is deleted, with
+`start_confirmed_at` set to `null` in the [lineage response](api.md#terminal-lineage).
+If restart recovery closes the window, the launch ends with `launch_failed`.
 
 Each launch record ends with a reason. A terminal removed because another terminal's
 failed create took its session down ends with `creator_rollback`, not `pane_closed`.

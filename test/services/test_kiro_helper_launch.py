@@ -251,6 +251,8 @@ def prior_session_home():
 async def test_a_prior_session_home_does_not_change_helper_launch(kiro, prior_session_home):
     assert session_env.get_session_env("cao-helper-session") == {"KIRO_HOME": "stale-home"}
     terminal = await launch(kiro)
+    snapshot, _, _ = database.read_launch_identity(terminal.id, terminal.launch_uid)
+    assert snapshot.provider_rule == "native"
     assert terminal.id == CHILD
     assert kiro.seen["window_env"]["KIRO_HOME"] == str(home())
     assert session_env.get_session_env("cao-helper-session") == {"KIRO_HOME": "stale-home"}

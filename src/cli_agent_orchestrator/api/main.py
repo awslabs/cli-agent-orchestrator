@@ -155,6 +155,7 @@ from cli_agent_orchestrator.models.memory import (
 from cli_agent_orchestrator.models.provider import ProviderType
 from cli_agent_orchestrator.models.terminal import (
     Terminal,
+    TerminalDetails,
     TerminalId,
     TerminalInputBlockedReason,
     TerminalLimitError,
@@ -229,6 +230,7 @@ from cli_agent_orchestrator.services.install_service import (
     KiroAgentPathError,
     install_agent,
 )
+from cli_agent_orchestrator.services.launch_identity import terminal_launch_identity
 from cli_agent_orchestrator.services.log_writer import log_writer
 from cli_agent_orchestrator.services.profile_search import (
     DEFAULT_LIMIT as PROFILE_SEARCH_DEFAULT_LIMIT,
@@ -6414,11 +6416,11 @@ async def list_terminals_in_session(
         )
 
 
-@app.get("/terminals/{terminal_id}", response_model=Terminal)
+@app.get("/terminals/{terminal_id}", response_model=TerminalDetails)
 async def get_terminal(
     terminal_id: TerminalId,
     _scopes: List[str] = Depends(require_any_scope(SCOPE_READ, SCOPE_WRITE, SCOPE_ADMIN)),
-) -> Terminal:
+) -> TerminalDetails:
     try:
         # get_terminal reads status_monitor.get_status(), which for a
         # PROCESSING terminal does a fresh detection that can shell out to
@@ -6427,7 +6429,7 @@ async def get_terminal(
         # server responsive under concurrent orchestration.
         terminal = await asyncio.to_thread(terminal_service.get_terminal, terminal_id)
         try:
-            return Terminal(**terminal)
+            validated = TerminalDetails(**terminal)
         except ValidationError as e:
             # A ValueError too, but the row exists: a 404 here would report a live
             # worker as deleted, and ``cao launch`` stops polling on a 4xx.
@@ -6439,6 +6441,8 @@ async def get_terminal(
                 for error in e.errors()
             )
             raise unreadable_terminal_row(terminal_id, fields) from e
+        validated.identity = await asyncio.to_thread(terminal_launch_identity, terminal)
+        return validated
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
     except TerminalNotFoundError as e:
@@ -6628,10 +6632,12 @@ async def get_terminal_lineage(
     child's edge names without a launch. ``truncated`` is true when ``depth`` or
     the node cap left a node out.
 
-    The root is the terminal id's newest open launch, or its newest launch when
-    none is open, so an agent that has ended still shows its team. 404 only when
-    the terminal id has no launch record. Content-free: ids, labels and times. Read
-    scope, like ``GET /journal``.
+    The root is the open launch named by the terminal row. If the named launch
+    has ended, use the newest recorded launch for that terminal id, regardless
+    of any older open launches. With no row or no launch UID, use the newest
+    open launch. If the lookup yields no launch, use the newest recorded launch. A terminal id with no launch
+    record returns 404. The response contains ids, labels and times. Read scope,
+    like ``GET /journal``.
     """
     try:
         return await asyncio.to_thread(

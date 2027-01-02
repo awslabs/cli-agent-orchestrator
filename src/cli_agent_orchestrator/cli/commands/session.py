@@ -3,6 +3,7 @@
 import json
 import sys
 import time
+from datetime import datetime, timezone
 from urllib.parse import quote
 
 import click
@@ -62,6 +63,71 @@ def _format_launch_model(terminal):
     if honored is None:
         return "unknown", "unknown"
     return terminal.get("model") or "provider default", "yes" if honored else "no"
+
+
+def _show_launch_identity(identity: dict) -> None:
+    not_recorded = identity.get("not_recorded", ())
+
+    # None: CAO has no record. Not the text "unknown", which can be a real name.
+    def fact(field):
+        return None if field in not_recorded else identity.get(field)
+
+    def tools(field):
+        values = fact(field)
+        if values is None:
+            return "unknown"
+        return "all tools" if "*" in values else ", ".join(values) or "none"
+
+    owner = fact("owner")
+    owner_label = "unknown" if owner is None else f"{owner['name']} (local account)"
+    parent_launch = fact("parent_launch_uid")
+    parent_is_named = fact("parent") == "launch" and fact("parent_launch_name") is not None
+    if parent_is_named:
+        parent = fact("parent_launch_name")
+    elif fact("parent") == "launch":
+        parent = parent_launch
+    else:
+        parent = {
+            "none": "no agent recorded",
+            "workflow_run": "a workflow",
+            "flow": "a flow",
+        }.get(fact("parent") or "", "unknown")
+    rule = identity.get("provider_rule")
+    rule_label = {
+        "native": "Enforced by the provider",
+        "installed": "Set when the agent was installed",
+        "advisory": "Told to follow the list, not forced",
+        "provider_profile": "Set by the provider profile",
+        "off": "Provider does not apply this setting",
+        "unlimited": "No tool limits requested",
+    }.get(rule or "", "unknown")
+    confirmed = {"started": "started", "launch_failed": "startup failed"}.get(
+        fact("last_confirmed_state") or "", "unknown"
+    )
+    when = fact("last_confirmed_at")
+    if when is not None:
+        try:
+            time_value = datetime.fromisoformat(when)
+            if time_value.tzinfo is None:
+                time_value = time_value.replace(tzinfo=timezone.utc)
+            when = time_value.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+        except ValueError:
+            when = None
+    click.echo(f"Owner: {owner_label}")
+    click.echo(f"Started by: {parent}")
+    if parent_is_named:
+        click.echo(f"  Parent launch: {parent_launch}")
+    click.echo(f"Placement: {fact('host') or 'unknown'} / {fact('backend') or 'unknown'}")
+    tool_note = " (the installed agent decides)" if rule == "installed" else ""
+    click.echo(f"Tools requested at launch: {tools('configured_tools')}{tool_note}")
+    click.echo(f"Tools it may pass on to other agents: {tools('delegation_ceiling')}")
+    click.echo(f"Provider tool rules: {rule_label}")
+    if identity.get("cao_enforcement") == "off":
+        click.echo("CAO doesn't check each tool call")
+    click.echo("Agent process: not checked")
+    if fact("last_confirmed_state") is not None:
+        confirmed += f" at {when}" if when else ", time unknown"
+    click.echo(f"Last confirmed: {confirmed}")
 
 
 def _format_kept_until(value) -> str:
@@ -212,6 +278,7 @@ def status(session_name, terminal_id, workers, as_json):
                 "status": target.get("status"),
                 "ephemeral": target.get("ephemeral") is True,
                 "launch_uid": target.get("launch_uid"),
+                **({"identity": target["identity"]} if "identity" in target else {}),
                 "last_output": last_output,
                 **({"telemetry": target["telemetry"]} if target.get("telemetry") else {}),
             },
@@ -227,6 +294,7 @@ def status(session_name, terminal_id, workers, as_json):
                     "status": t.get("status"),
                     "ephemeral": t.get("ephemeral") is True,
                     "launch_uid": t.get("launch_uid"),
+                    **({"identity": t["identity"]} if "identity" in t else {}),
                     # #1225: only for a kept worker, so the output is unchanged otherwise.
                     **({"kept_until": t.get("kept_until")} if t.get("kept_until") else {}),
                 }
@@ -244,6 +312,8 @@ def status(session_name, terminal_id, workers, as_json):
     click.echo(f"Model:    {target_model}")
     click.echo(f"Honored:  {target_honored}")
     click.echo(f"Status:   {target.get('status', 'N/A')}")
+    if target.get("identity") is not None:
+        _show_launch_identity(target["identity"])
     if target.get("telemetry"):
         from cli_agent_orchestrator.telemetry.coverage import describe
 

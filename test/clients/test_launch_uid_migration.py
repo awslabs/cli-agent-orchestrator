@@ -18,7 +18,10 @@ from sqlalchemy.orm import sessionmaker
 from cli_agent_orchestrator.clients import database as db_mod
 from cli_agent_orchestrator.utils.sqlite_connection import closing_transaction
 
-NEW_COLUMNS = {"launch_records": ("launch_uid", "start_confirmed_at"), "terminals": ("launch_uid",)}
+NEW_COLUMNS = {
+    "launch_records": ("launch_uid", "start_confirmed_at", "identity_at_launch"),
+    "terminals": ("launch_uid",),
+}
 OLD_LAUNCH = (
     "INSERT INTO launch_records (terminal_id, session_name, provider, created_at) "
     "VALUES (?, 'cao-s', 'codex', '2026-10-01 12:00:00.000000')"
@@ -94,6 +97,30 @@ def test_an_older_version_can_still_write_and_its_launch_reads_as_unknown(old_db
     db_mod.init_db()
 
     assert _uids("old00003") == _uids("old00004") == (None, None)
+
+
+def test_snapshot_upgrade_of_a_launch_id_database(tmp_path, monkeypatch):
+    path = tmp_path / "ids.db"
+    engine = create_engine(f"sqlite:///{path}")
+    db_mod.Base.metadata.create_all(engine)
+    monkeypatch.setattr(db_mod, "engine", engine)
+    monkeypatch.setattr(db_mod, "SessionLocal", sessionmaker(bind=engine))
+    with engine.begin() as conn:
+        conn.exec_driver_sql("ALTER TABLE launch_records DROP COLUMN identity_at_launch")
+        conn.exec_driver_sql(
+            "INSERT INTO launch_records (terminal_id, session_name, provider, created_at, launch_uid)"
+            " VALUES ('old00001', 'cao-s', 'codex', '2026-10-01', 'uid-old')"
+        )
+
+    db_mod._migrate_launch_uid()
+    with engine.begin() as conn:  # The previous writer uses an explicit column list.
+        conn.exec_driver_sql(OLD_LAUNCH, ("old00002",))
+    db_mod._migrate_launch_uid()
+    with engine.connect() as conn:
+        assert conn.exec_driver_sql(
+            "SELECT launch_uid, identity_at_launch FROM launch_records ORDER BY id"
+        ).all() == [("uid-old", None), (None, None)]
+    engine.dispose()
 
 
 def test_a_failed_record_leaves_no_terminal_row_behind(old_db, monkeypatch):
@@ -192,7 +219,8 @@ def test_two_starters_at_once_both_end_with_the_whole_schema(tmp_path):
         for table, columns in NEW_COLUMNS.items():
             assert set(columns) <= set(schema[table]), result.stderr
         assert "ux_launch_records_launch_uid" in schema["unique"], result.stderr
-    assert sorted(plans) == [[4, 0], [4, 4]]
+    statements = sum(map(len, NEW_COLUMNS.values())) + 1  # columns and unique index
+    assert sorted(plans) == [[statements, 0], [statements, statements]]
 
 
 def test_an_index_that_cannot_be_made_stops_the_start_and_changes_nothing(old_db):
