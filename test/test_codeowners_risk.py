@@ -24,6 +24,7 @@ OLD_ENTRIES = [
     "/docusaurus/braces-compat/",
     "/web/braces-compat/",
     "/cao_mcp_apps/braces-compat/",
+    "/docusaurus/html-minifier-compat/",
 ]
 EXPECTED_PATHS = {
     "/.github/zizmor.yml",

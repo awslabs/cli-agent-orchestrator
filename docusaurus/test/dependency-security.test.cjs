@@ -413,3 +413,11 @@ test('the html-minifier adapter maps renamed options and minifies', async () => 
   );
   assert.equal(html, '<!doctype html><p id="a">hi</p><script>var a=1</script>');
 });
+
+test('the docs engines floor meets the html-minifier engines floor', () => {
+  const docs = readPackage(docsRoot);
+  const minifier = readPackage(packageDir('html-minifier', docsRoot));
+  assert.equal(minifier.engines.node, '>=22.13');
+  assert.equal(docs.engines.node, '>=22.13.0');
+  assert.equal(lockPackages[''].engines.node, docs.engines.node);
+});

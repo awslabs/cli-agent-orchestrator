@@ -743,7 +743,7 @@ jobs:
         timeout-minutes: 10
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: "20"
+          node-version: "22"
 
       - name: Install MCP-apps deps
         timeout-minutes: 10

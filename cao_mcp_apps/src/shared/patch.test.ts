@@ -31,8 +31,9 @@ const jsonValueArb = fc.letrec((tie) => ({
 const objectArb = fc.dictionary(keyArb, jsonValueArb, { maxKeys: 6 });
 
 describe("patch round-trip", () => {
-  it("applyPatch(prev, clientDiff(prev, curr)) deep-equals curr", () => {
-    fc.assert(
+  it("applyPatch(prev, clientDiff(prev, curr)) deep-equals curr", async () => {
+    // fast-check 5: fc.assert returns a Promise, so await it to see a counterexample.
+    await fc.assert(
       fc.property(objectArb, objectArb, (prev, curr) => {
         const ops = clientDiff(prev, curr);
         const result = applyPatch(prev, ops);
@@ -42,8 +43,8 @@ describe("patch round-trip", () => {
     );
   });
 
-  it("does not mutate the previous snapshot", () => {
-    fc.assert(
+  it("does not mutate the previous snapshot", async () => {
+    await fc.assert(
       fc.property(objectArb, objectArb, (prev, curr) => {
         const snapshot = JSON.stringify(prev);
         applyPatch(prev, clientDiff(prev, curr));
@@ -88,5 +89,15 @@ describe("snapshot-shaped diffs", () => {
     expect(paths).toContain("/terminals"); // whole-key replace
     expect(paths).toContain("/counts/terminals"); // per-key scalar replace
     expect(deepEqual(applyPatch(prev, ops), curr)).toBe(true);
+  });
+
+  it("fails when a property has a counterexample", async () => {
+    // Guards the await above: an un-awaited fc.assert would let this pass.
+    await expect(
+      fc.assert(
+        fc.property(fc.integer(), (n) => n !== n),
+        { numRuns: 5 },
+      ),
+    ).rejects.toThrow(/Property failed/);
   });
 });

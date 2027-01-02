@@ -435,8 +435,9 @@ def _check_secret_gate(body: str, rendered_cao: str, binding: VaultBinding) -> N
         from cli_agent_orchestrator.services.vault.binding import record_secret_gate_write_refusal
 
         record_secret_gate_write_refusal(binding.vault_id)
-        # Log the vault, not the pattern: the pattern name comes from the scanned
-        # text, and log lines must never carry anything derived from a secret.
+        # Log the vault, not the pattern (CodeQL py/clear-text-logging-sensitive-data).
+        # The pattern name is a fixed rule label from _SECRET_PATTERNS, not secret
+        # bytes, but CodeQL treats any value from scan_for_secrets as sensitive.
         # The caller still gets the pattern name in the error.
         logger.warning("vault_write_secret_rejected vault=%s", binding.vault_id)
         raise VaultSecretWriteError(
