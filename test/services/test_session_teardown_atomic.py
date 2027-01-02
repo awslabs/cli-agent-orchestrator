@@ -2314,7 +2314,7 @@ def test_row_write_failure_kills_the_session_it_just_created(real_db, runtime, m
     set_backend(backend)
     monkeypatch.setattr(terminal_service, "db_create_terminal", _db_locked)
 
-    with pytest.raises(OperationalError, match="database is locked"):
+    with pytest.raises(terminal_service.LaunchNotSavedError, match="database is locked"):
         _create_in_thread_kw(
             session_name="cao-rollback",
             new_session=True,
@@ -2350,7 +2350,7 @@ def test_row_write_failure_kills_only_the_window_it_added(real_db, runtime, monk
     _seed(backend, "cao-existing", [("t-peer", "w-peer")], runtime)
     monkeypatch.setattr(terminal_service, "db_create_terminal", _db_locked)
 
-    with pytest.raises(OperationalError, match="database is locked"):
+    with pytest.raises(terminal_service.LaunchNotSavedError, match="database is locked"):
         _create_in_thread_kw(session_name="cao-existing", new_session=False)
 
     # The added window is gone...
@@ -2495,8 +2495,8 @@ def _signalling_row_delete(monkeypatch, rolled_back):
     """Patch terminal_service.db_delete_terminal to signal after deleting."""
     real_delete = terminal_service.db_delete_terminal
 
-    def signalling(terminal_id, *, end_reason):
-        result = real_delete(terminal_id, end_reason=end_reason)
+    def signalling(terminal_id, **kwargs):
+        result = real_delete(terminal_id, **kwargs)
         rolled_back.set()
         return result
 
@@ -3044,7 +3044,7 @@ def test_cancelled_create_compensation_leaves_a_replacement_alone(real_db, runti
 
     real_compensate = terminal_service._roll_back_cancelled_create
 
-    def replaced_then_compensate(session_name, terminal_id, window_name, *, created_session):
+    def replaced_then_compensate(session_name, terminal_id, window_name, **kwargs):
         # On the compensator's worker thread, BEFORE it acquires the lock:
         # models a delete_session plus a successful new create reusing the name.
         database.delete_terminals_by_session(session_name, end_reason="session_teardown")
@@ -3059,7 +3059,7 @@ def test_cancelled_create_compensation_leaves_a_replacement_alone(real_db, runti
         )
         session_env.set_session_env(session_name, {"KEEP": "me"})
         try:
-            real_compensate(session_name, terminal_id, window_name, created_session=created_session)
+            real_compensate(session_name, terminal_id, window_name, **kwargs)
         finally:
             compensated.set()
 

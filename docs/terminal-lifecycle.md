@@ -104,6 +104,16 @@ state within `provider_init_timeout`), CAO undoes what the failed create built:
 - **The failed terminal is alone in the session it created**: the whole session is
   removed and its forwarded environment is cleared.
 
+CAO records each launch after it made the window and before it starts the agent. A start
+that fails after that stays in the launch history with the reason `launch_failed`.
+
+**Known limit:** if the CAO server stops while an agent is starting, or the create request
+is cancelled then, CAO does not know afterwards whether the agent came up. It does not
+guess: the window and the terminal stay, the launch stays open until its terminal is
+deleted, and its `start_confirmed_at` in the
+[lineage response](api.md#terminal-lineage) stays `null`. This is the same on tmux, herdr
+TUI and Herdr App.
+
 Each launch record ends with a reason. A terminal removed because another terminal's
 failed create took its session down ends with `creator_rollback`, not `pane_closed`.
 That can only happen when a terminal joins the session between CAO's check for other
