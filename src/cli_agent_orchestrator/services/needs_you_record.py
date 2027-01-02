@@ -489,13 +489,20 @@ def _open_question(
 
     The terminal must exist because tmux status changes are written from a queue: one can land
     after the terminal was deleted, and nothing would ever close its row.
+
+    ``launch_id`` is the terminal's current launch, by the rule of
+    ``database.get_newest_open_launch_ids``: the launch the terminal row names by ``launch_uid``
+    (none if that has ended), or for a row without one the newest open launch of the id.
     """
     kind = validate_kind(KIND_WORKER_QUESTION)
     cursor = conn.execute(
         "INSERT INTO needs_you_record (kind, subject_id, launch_id, raised_at) "
         "SELECT ?, t.id, ("
-        "SELECT MAX(l.id) FROM launch_records AS l "
-        "WHERE l.terminal_id = t.id AND l.ended_at IS NULL"
+        "CASE WHEN t.launch_uid IS NOT NULL "
+        "THEN (SELECT l.id FROM launch_records AS l "
+        "WHERE l.launch_uid = t.launch_uid AND l.ended_at IS NULL) "
+        "ELSE (SELECT MAX(l.id) FROM launch_records AS l "
+        "WHERE l.terminal_id = t.id AND l.ended_at IS NULL) END"
         "), ? FROM terminals AS t WHERE t.id = ? "
         "ON CONFLICT (kind, subject_id) WHERE closed_at IS NULL DO NOTHING",
         (kind, raised_at, terminal_id),

@@ -308,7 +308,8 @@ port 9889 at the socket boundary;
   that a provider answers by itself in `initialize` (Claude Code, Codex, Copilot, Kimi, Kiro,
   Qwen, Antigravity): it types through the backend directly, so it is not noted, and that row says
   `terminal` although CAO answered. Input that CAO holds or refuses (the inbox waiting while a
-  person types, a pane-check hold, a bare shell) types nothing and leaves no note. A send that
+  person types, a pane-check hold, a bare shell, another agent in a Kiro pane) types nothing and
+  leaves no note. A send that
   failed after it may have typed keeps its note; only a failure that proves nothing was typed
   (`InputNotSentError`, `TerminalNotFoundError`) drops it. A `C-c` or `C-d` (also `C-C`, `C-D`) that
   CAO sends through `/key` or the interrupt tool is never noted, so if it ends the wait the row
@@ -317,6 +318,11 @@ port 9889 at the socket boundary;
   stopped, or whose close failed, is closed at the next database start-up step, and its `closed_at`
   is that step's time. A wait time computed from it can be too long
   (`clients/database.py` `_migrate_needs_you_record`).
+- **A prompt answered in the pane closes its row when work resumes, for some providers.** A
+  provider with `waiting_release_on_processing` (Kiro) leaves `waiting_user_answer` at the first
+  settled `processing` after the dialog, so the row closes then as `answered` and `terminal`. For
+  the others the status holds until the turn ends, and so does the row
+  (`services/status_monitor.py` `_apply_detection_locked`).
 - **A dialog that status doesn't report has no `worker_question` row.** Only a status of
   `waiting_user_answer` opens a row. A dialog that the native-status pane check finds while the
   status reads something else (`services/terminal_service.py` `_check_pane_for_unreported_dialog`)

@@ -573,6 +573,17 @@ def _status_read_as(status: TerminalStatus) -> Any:
     return arrange
 
 
+def _agent_changed(wired: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The check before each send (#2274) finds another agent in the pane."""
+
+    def refuse(*args: Any, **kwargs: Any) -> None:
+        raise TerminalInputBlockedError(
+            "another agent", reason=TerminalInputBlockedReason.AGENT_CHANGED
+        )
+
+    monkeypatch.setattr(terminal_service, "_refuse_if_agent_changed", refuse)
+
+
 def _pane_check_holds(wired: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         terminal_service, "_check_pane_for_unreported_dialog", lambda *a, **k: _HELD
@@ -613,6 +624,7 @@ _REFUSED_PASTES = [
         id="refuse-if-waiting",
     ),
     pytest.param(_pane_check_holds, {}, TerminalInputBlockedError, id="pane-check-hold"),
+    pytest.param(_agent_changed, {}, TerminalInputBlockedError, id="agent-changed"),
     pytest.param(
         _pane_is_the_shell_again, {}, ProviderExitedInputBlockedError, id="pane-back-at-shell"
     ),
@@ -795,6 +807,155 @@ def test_a_key_that_goes_through_is_the_answer(store: _Store, wired: SimpleNames
     assert terminal_service.send_special_key(TID, "Enter") is True
     _status("processing", 20)
     assert store.rows()[0][3:5] == ("answered", "answer")
+
+
+# --- which launch the row names, as main's own helper says ------------------
+#
+# ``database.get_newest_open_launch_ids`` is how CAO maps a terminal id to its current launch: the
+# launch the terminal row names by ``launch_uid`` if that is still open, none if it has ended, and
+# for a row without a ``launch_uid`` the newest open launch of the id. A question is asked of the
+# same launch, so each test also checks that the row agrees with that helper.
+
+
+def _launch_id_of_row(store: _Store, terminal_id: str) -> Any:
+    ((launch_id,),) = store.sql(
+        "SELECT launch_id FROM needs_you_record WHERE subject_id = ?", terminal_id
+    )
+    return launch_id
+
+
+def _launch_id_by_uid(store: _Store, launch_uid: str) -> Any:
+    ((launch_id,),) = store.sql("SELECT id FROM launch_records WHERE launch_uid = ?", launch_uid)
+    return launch_id
+
+
+def _named_terminal(terminal_id: str, launch_uid: str) -> None:
+    database.create_terminal(
+        terminal_id,
+        "cao-demo",
+        f"w-{terminal_id}",
+        "kiro_cli",
+        launch=database.LaunchInput(launch_uid=launch_uid),
+    )
+
+
+def test_the_row_names_the_launch_the_terminal_row_names(store: _Store) -> None:
+    _named_terminal("cccc3333", "uid-c")
+    _status(WAITING, 10, "cccc3333")
+    named = _launch_id_by_uid(store, "uid-c")
+    assert _launch_id_of_row(store, "cccc3333") == named
+    assert database.get_newest_open_launch_ids(["cccc3333"]) == {"cccc3333": named}
+
+
+def test_a_newer_open_launch_of_the_same_id_does_not_replace_the_named_one(
+    store: _Store,
+) -> None:
+    """A reused terminal id: the terminal row names its own launch, not the newest record."""
+    _named_terminal("cccc3333", "uid-c")
+    database.create_launch_record("cccc3333", "cao-demo", "kiro_cli", None, None, None, None)
+    _status(WAITING, 10, "cccc3333")
+    named = _launch_id_by_uid(store, "uid-c")
+    assert _launch_id_of_row(store, "cccc3333") == named
+    assert database.get_newest_open_launch_ids(["cccc3333"]) == {"cccc3333": named}
+
+
+def test_a_named_launch_that_has_ended_leaves_the_row_with_no_launch(store: _Store) -> None:
+    """Not an older open launch of the same id: that is what main's helper says too."""
+    database.create_launch_record("cccc3333", "cao-demo", "kiro_cli", None, None, None, None)
+    _named_terminal("cccc3333", "uid-c")
+    database.finalize_launch_records(["cccc3333"], "launch_failed", {"cccc3333": "uid-c"})
+    assert database.get_newest_open_launch_ids(["cccc3333"]) == {}
+    _status(WAITING, 10, "cccc3333")
+    assert _launch_id_of_row(store, "cccc3333") is None
+
+
+def test_a_terminal_row_without_a_launch_uid_keeps_the_newest_open_launch(store: _Store) -> None:
+    """A row from before ``launch_uid`` existed: the old rule, as main's helper keeps it."""
+    database.create_launch_record(TID, "cao-demo", "kiro_cli", None, None, None, None)
+    newest = database.create_launch_record(TID, "cao-demo", "kiro_cli", None, None, None, None)
+    _status(WAITING, 10)
+    assert _launch_id_of_row(store, TID) == newest
+    assert database.get_newest_open_launch_ids([TID]) == {TID: newest}
+
+
+# --- what main changed about status and sends since the first version --------
+
+
+def test_a_retry_after_a_failed_turn_cannot_reopen_the_row_that_the_error_ended(
+    store: _Store, wired: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#2171: a person may retry while the CLI still runs. The error already ended the question."""
+    monkeypatch.setattr(terminal_service, "_runs_after_failed_turn", lambda *a, **k: True)
+    _status(WAITING, 10)
+    _status("error", 12)
+    wired.monitor.get_status.return_value = TerminalStatus.ERROR
+    terminal_service.dispatch_input(TID, "try again", allow_failed_turn=True)
+    assert len(needs_you_record._sends[TID]) == 1  # the retry is a send, and only noted
+    _status("processing", 20)
+    assert [row[2:5] for row in store.rows()] == [(_iso(12), "ended", "error")]
+
+
+def test_a_retry_that_is_refused_after_a_failed_turn_leaves_no_note(
+    store: _Store, wired: SimpleNamespace
+) -> None:
+    _status("error", 12)
+    wired.monitor.get_status.return_value = TerminalStatus.ERROR
+    with pytest.raises(ProviderExitedInputBlockedError):
+        terminal_service.dispatch_input(TID, "try again", allow_failed_turn=False)
+    assert needs_you_record._sends == {}
+
+
+def _kiro_like_monitor(monkeypatch: pytest.MonkeyPatch, releases: bool) -> Any:
+    monitor = status_monitor.StatusMonitor()
+    provider = SimpleNamespace(waiting_release_on_processing=releases)
+    monkeypatch.setattr(
+        status_monitor, "provider_manager", SimpleNamespace(get_provider=lambda _id: provider)
+    )
+    return monitor
+
+
+def test_a_prompt_answered_in_the_pane_is_released_and_recorded_when_work_resumes(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#1437: an opted-in provider leaves waiting_user_answer as soon as work resumes.
+
+    Before, the latch held the status for the whole turn, so the row closed only when the turn
+    ended. Now the row closes at the resume, with the same outcome: CAO sent nothing.
+    """
+    monitor = _kiro_like_monitor(monkeypatch, releases=True)
+    monitor._apply_detection(TID, TerminalStatus.WAITING_USER_ANSWER)
+    _drain()
+    assert [row[2:4] for row in store.rows()] == [(None, None)]
+    monitor._apply_detection(TID, TerminalStatus.PROCESSING, settled=True)  # nothing armed it
+    _drain()
+    assert [row[3:5] for row in store.rows()] == [("answered", "terminal")]
+
+
+def test_a_provider_that_does_not_release_keeps_the_row_open_until_the_turn_ends(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monitor = _kiro_like_monitor(monkeypatch, releases=False)
+    monitor._apply_detection(TID, TerminalStatus.WAITING_USER_ANSWER)
+    monitor._apply_detection(TID, TerminalStatus.PROCESSING, settled=True)
+    _drain()
+    assert [row[2:4] for row in store.rows()] == [(None, None)]  # still waiting as far as CAO says
+
+
+def test_a_rollback_that_names_another_launch_leaves_the_question_of_the_live_terminal(
+    store: _Store,
+) -> None:
+    """#2238: the rollback of a failed create deletes only a row of its own launch."""
+    _named_terminal("cccc3333", "uid-new")
+    _status(WAITING, 10, "cccc3333")
+    assert (
+        database.delete_terminal("cccc3333", end_reason="launch_failed", launch_uid="uid-old")
+        is False
+    )
+    assert store.sql("SELECT closed_at FROM needs_you_record WHERE subject_id = 'cccc3333'") == [
+        (None,)
+    ]
+    assert database.delete_terminal("cccc3333", end_reason="launch_failed", launch_uid="uid-new")
+    assert store.sql("SELECT outcome, closed_via FROM needs_you_record") == [("ended", "delete")]
 
 
 # --- the writers on their own -----------------------------------------------
