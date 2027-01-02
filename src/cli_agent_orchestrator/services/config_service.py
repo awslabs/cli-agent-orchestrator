@@ -195,10 +195,19 @@ class DataFoundationSpawnEdgesConfig(BaseModel):
     retention_days: int = 90
 
 
+class DataFoundationUsageConfig(BaseModel):
+    """``data_foundation.usage``: token counts read from provider transcripts."""
+
+    retention_days: int = 90
+    # 0 turns reading off.
+    poll_seconds: int = 30
+
+
 class DataFoundationConfig(BaseModel):
     spawn_edges: DataFoundationSpawnEdgesConfig = Field(
         default_factory=DataFoundationSpawnEdgesConfig
     )
+    usage: DataFoundationUsageConfig = Field(default_factory=DataFoundationUsageConfig)
 
 
 class NetworkConfig(BaseModel):
@@ -296,6 +305,8 @@ _OWNED_DEFAULTS: Dict[str, Any] = {
     "act.enabled": False,
     "telemetry.enabled": False,
     "data_foundation.spawn_edges.retention_days": 90,
+    "data_foundation.usage.retention_days": 90,
+    "data_foundation.usage.poll_seconds": 30,
     "auth.jwks_uri": "",
     "auth.audience": "",
     "auth.issuer": "",
@@ -321,6 +332,8 @@ ENV_REGISTRY: Dict[str, Tuple[str, str, Any]] = {
     "CAO_MCP_APPS_ENABLED": ("apps.enabled", "bool", False),
     "CAO_MCP_APPS_STATIC_DIR": ("apps.static_dir", "str", None),
     "CAO_SPAWN_EDGES_RETENTION_DAYS": ("data_foundation.spawn_edges.retention_days", "int", 90),
+    "CAO_USAGE_RETENTION_DAYS": ("data_foundation.usage.retention_days", "int", 90),
+    "CAO_USAGE_POLL_SECONDS": ("data_foundation.usage.poll_seconds", "int", 30),
     "CAO_AUTH_JWKS_URI": ("auth.jwks_uri", "str", ""),
     "CAO_AUTH_AUDIENCE": ("auth.audience", "str", ""),
     "CAO_AUTH_ISSUER": ("auth.issuer", "str", ""),
@@ -836,20 +849,32 @@ def _set_value(path: str, value: Any) -> Any:
 
 def _check_data_foundation_value(path: str, value: Any) -> None:
     """Refuse a bad ``data_foundation.*`` value before anything is written."""
-    if path == "data_foundation.spawn_edges.retention_days":
+    zero_means = {
+        "data_foundation.spawn_edges.retention_days": "keeps rows forever",
+        "data_foundation.usage.retention_days": "keeps rows forever",
+        "data_foundation.usage.poll_seconds": "turns reading off",
+    }
+    if path in zero_means:
         # bool is an int subclass -- reject it so True/False can't pass as 1/0.
         if isinstance(value, bool) or not isinstance(value, int) or value < 0:
-            raise ValueError(f"{path} must be an int >= 0 (0 keeps rows forever)")
+            raise ValueError(f"{path} must be an int >= 0 (0 {zero_means[path]})")
         return
     raise ValueError(f"Unknown data_foundation setting: {path}")
 
 
 def _data_foundation_config() -> DataFoundationConfig:
     """The resolved block; an invalid value reads as its default."""
-    from cli_agent_orchestrator.services.data_foundation import spawn_edges_retention_days
+    from cli_agent_orchestrator.services.data_foundation import (
+        spawn_edges_retention_days,
+        usage_poll_seconds,
+        usage_retention_days,
+    )
 
     return DataFoundationConfig(
         spawn_edges=DataFoundationSpawnEdgesConfig(retention_days=spawn_edges_retention_days()),
+        usage=DataFoundationUsageConfig(
+            retention_days=usage_retention_days(), poll_seconds=usage_poll_seconds()
+        ),
     )
 
 

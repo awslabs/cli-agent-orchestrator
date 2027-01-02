@@ -4,7 +4,10 @@ import json as _json
 import logging
 import os
 import uuid
+from dataclasses import asdict, fields
 from datetime import datetime, timedelta, timezone
+from itertools import groupby
+from pathlib import Path
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -47,6 +50,8 @@ from sqlalchemy.types import TypeDecorator
 
 if TYPE_CHECKING:
     from sqlalchemy import Column as _SAColumn
+
+    from cli_agent_orchestrator.services.usage_reader.base import UsageRow
 
     _T = TypeVar("_T")
 
@@ -656,6 +661,8 @@ class LaunchRecordModel(Base):
         Index("ix_launch_records_terminal_id", "terminal_id"),
         Index("ix_launch_records_created_at", "created_at"),
         Index("ix_launch_records_ended_at", "ended_at"),
+        # list_usage_launches looks up the other launches of a session.
+        Index("ix_launch_records_provider_session", "provider", "provider_session_id"),
         {"sqlite_autoincrement": True},
     )
 
@@ -734,6 +741,67 @@ class SpawnEdgeModel(Base):
         Index("ix_spawn_edges_created_at", "created_at"),
         {"sqlite_autoincrement": True},
     )
+
+
+class AgentUsageModel(Base):
+    """One row per provider model request, read from a transcript (issue #2119).
+
+    Content-free: counts, model and tool names, and ids. ``source_offset`` is the
+    byte offset after the last transcript line counted here, so a re-read adds
+    nothing twice. Never touched by teardown; only the retention sweep deletes rows.
+    """
+
+    __tablename__ = "agent_usage"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    launch_id = Column(Integer, nullable=False)
+    terminal_id = Column(String, nullable=False)
+    provider = Column(String, nullable=False)
+    provider_session_id = Column(String, nullable=True)
+    request_key = Column(String, nullable=False)
+    model = Column(String, nullable=True)
+    input_tokens = Column(Integer, nullable=False)
+    output_tokens = Column(Integer, nullable=False)
+    # NULL means the provider did not report it, never zero.
+    cache_read_input_tokens = Column(Integer, nullable=True)
+    cache_creation_input_tokens = Column(Integer, nullable=True)
+    reasoning_output_tokens = Column(Integer, nullable=True)
+    tool_call_count = Column(Integer, nullable=False)
+    tool_names_json = Column(Text, nullable=True)
+    # Nothing fills it yet: NULL means unpriced.
+    cost_usd = Column(Float, nullable=True)
+    source_path = Column(String, nullable=False)
+    source_offset = Column(Integer, nullable=False)
+    observed_at = Column(UTCDateTime, nullable=False)
+    created_at = Column(UTCDateTime, nullable=False, default=_utcnow)
+    __table_args__ = (
+        Index("ux_agent_usage_launch_request", "launch_id", "request_key", unique=True),
+        Index("ix_agent_usage_terminal_id", "terminal_id"),
+        {"sqlite_autoincrement": True},
+    )
+
+
+class UsageLaunch(NamedTuple):
+    """A launch whose transcript may hold usage, and the times that are its own."""
+
+    launch_id: int
+    terminal_id: str
+    provider: str
+    provider_session_id: str
+    since: datetime
+    ended_at: Optional[datetime]
+    # Start and end of each later launch of the same session.
+    later: Tuple[Tuple[datetime, Optional[datetime]], ...]
+
+    def owns(self, at: datetime) -> bool:
+        """Whether a line written at ``at`` belongs to this launch."""
+        return _within(at, self.since, self.ended_at) and not any(
+            _within(at, start, end) for start, end in self.later
+        )
+
+
+def _within(at: datetime, start: datetime, end: Optional[datetime]) -> bool:
+    return start <= at and (end is None or at < end)
 
 
 class SpawnEdgeInput(NamedTuple):
@@ -997,6 +1065,153 @@ def _add_launch_record(
                 f"(launch record {record_id} kept): {edge_error}"
             )
     return record_id
+
+
+def list_usage_launches(provider: str, ended_since: datetime) -> List[UsageLaunch]:
+    """Launches of ``provider`` that are open or ended at/after ``ended_since``. May raise.
+
+    A resumed launch shares its transcript with the launches before it. While two
+    of them run, the later one owns the lines, and the earlier one owns them again
+    once the later one ends. So no line belongs to two launches.
+    """
+    with SessionLocal() as db:
+        other = aliased(LaunchRecordModel)
+        pairs = (
+            db.query(LaunchRecordModel, other)
+            .outerjoin(
+                other,
+                and_(
+                    other.provider == LaunchRecordModel.provider,
+                    other.provider_session_id == LaunchRecordModel.provider_session_id,
+                    other.id != LaunchRecordModel.id,
+                ),
+            )
+            .filter(
+                LaunchRecordModel.provider == provider,
+                LaunchRecordModel.provider_session_id.isnot(None),
+                or_(
+                    LaunchRecordModel.ended_at.is_(None),
+                    LaunchRecordModel.ended_at >= ended_since,
+                ),
+            )
+            .order_by(LaunchRecordModel.id.asc(), other.id.asc())
+            .all()
+        )
+        launches = []
+        for record, group in groupby(pairs, key=lambda pair: pair[0]):
+            others = [o for _, o in group if o is not None]
+            launches.append(
+                UsageLaunch(
+                    launch_id=record.id,
+                    terminal_id=record.terminal_id,
+                    provider=record.provider,
+                    provider_session_id=record.provider_session_id,
+                    since=record.created_at,
+                    ended_at=record.ended_at,
+                    later=tuple((o.created_at, o.ended_at) for o in others if o.id > record.id),
+                )
+            )
+        return launches
+
+
+def get_usage_offsets(launch_id: int) -> Dict[str, int]:
+    """How far each transcript of a launch has been counted, by path. May raise."""
+    with SessionLocal() as db:
+        rows = (
+            db.query(AgentUsageModel.source_path, func.max(AgentUsageModel.source_offset))
+            .filter(AgentUsageModel.launch_id == launch_id)
+            .group_by(AgentUsageModel.source_path)
+            .all()
+        )
+        return {path: offset for path, offset in rows}
+
+
+def record_agent_usage(launch: UsageLaunch, rows: "Sequence[UsageRow]") -> None:
+    """Add requests, or the later lines of requests already stored, in one transaction.
+
+    May raise, and then stores nothing. The lines of one response can arrive in
+    different reads: each repeats the token counts but brings its own tool calls.
+    A line at or before the stored offset was counted already. The same request in
+    another file is a copy (a forked subagent starts with its parent's messages):
+    the session's main transcript replaces a copy, and any other copy is ignored.
+    """
+    from cli_agent_orchestrator.services.usage_reader.base import TokenCounts
+
+    token_columns = [field.name for field in fields(TokenCounts)]
+
+    with SessionLocal() as db:
+        for row in rows:
+            stored = (
+                db.query(AgentUsageModel)
+                .filter(
+                    AgentUsageModel.launch_id == launch.launch_id,
+                    AgentUsageModel.request_key == row.request_key,
+                )
+                .first()
+            )
+            if stored is not None and stored.source_path != row.source_path:
+                session_id = launch.provider_session_id
+                if Path(row.source_path).stem == session_id != Path(stored.source_path).stem:
+                    db.delete(stored)
+                    db.flush()
+                    stored = None
+            if stored is None:
+                db.add(
+                    AgentUsageModel(
+                        launch_id=launch.launch_id,
+                        terminal_id=launch.terminal_id,
+                        provider=launch.provider,
+                        provider_session_id=launch.provider_session_id,
+                        request_key=row.request_key,
+                        model=row.model,
+                        **asdict(row.tokens),
+                        tool_call_count=len(row.tool_names),
+                        tool_names_json=_json.dumps(row.tool_names) if row.tool_names else None,
+                        source_path=row.source_path,
+                        source_offset=row.source_offset,
+                        observed_at=row.observed_at,
+                    )
+                )
+            elif stored.source_path == row.source_path and stored.source_offset < row.first_offset:
+                names = [*_json.loads(stored.tool_names_json or "[]"), *row.tool_names]
+                stored.tool_call_count = len(names)
+                stored.tool_names_json = _json.dumps(names) if names else None
+                counted = TokenCounts(**{name: getattr(stored, name) for name in token_columns})
+                for name, count in asdict(counted.merged(row.tokens)).items():
+                    setattr(stored, name, count)
+                stored.source_offset = row.source_offset
+        db.commit()
+
+
+def list_agent_usage(launch_id: Optional[int] = None) -> List[Dict[str, Any]]:
+    """All usage rows (or one launch's), oldest first, as plain dicts."""
+    with SessionLocal() as db:
+        query = db.query(AgentUsageModel)
+        if launch_id is not None:
+            query = query.filter(AgentUsageModel.launch_id == launch_id)
+        return [
+            {column.name: getattr(row, column.name) for column in AgentUsageModel.__table__.columns}
+            for row in query.order_by(AgentUsageModel.id.asc()).all()
+        ]
+
+
+def prune_agent_usage(cutoff: datetime) -> int:
+    """Delete the usage of launches that ended before ``cutoff``. May raise.
+
+    All rows of a launch go together, since they also hold how far its transcript
+    was read. A row whose launch record is missing counts as ended.
+    """
+    with SessionLocal() as db:
+        kept_launch_ids = db.query(LaunchRecordModel.id).filter(
+            or_(LaunchRecordModel.ended_at.is_(None), LaunchRecordModel.ended_at >= cutoff)
+        )
+        deleted = (
+            db.query(AgentUsageModel)
+            .filter(AgentUsageModel.launch_id.notin_(kept_launch_ids))
+            .delete(synchronize_session=False)
+        )
+        db.commit()
+        return int(deleted or 0)
 
 
 def create_launch_record(
@@ -1982,6 +2197,9 @@ def init_db() -> None:
     # Appended LAST (issue #1768, ``needs_you_record``). Runs after both plan tables so the
     # backfill (rerun on every start, idempotent) and approval reconcile can read them.
     _migrate_needs_you_record()
+    # Issue #2119. Its own new table, no shared columns, no backfill.
+    _migrate_add_agent_usage()
+    _migrate_launch_records_session_index()
     # Appended LAST (launch_uid). Nullable columns and one index, no backfill, so registry
     # order is immaterial here too. Unlike the ones above it RAISES when it can't finish:
     # without these columns no launch can be saved, and without the index an id could repeat.
@@ -2225,6 +2443,73 @@ def _migrate_add_spawn_edges() -> None:
             conn.commit()
     except Exception as e:
         logger.warning(f"Migration check for spawn_edges failed: {e}")
+
+
+def _migrate_add_agent_usage() -> None:
+    """Create ``agent_usage`` and its indexes on existing databases.
+
+    Fresh databases get it from ``create_all``. Idempotent and never raises, in
+    the shape of ``_migrate_add_spawn_edges``.
+    """
+    import sqlite3
+
+    from cli_agent_orchestrator.constants import DATABASE_FILE
+
+    try:
+        with closing_transaction(sqlite3.connect(str(DATABASE_FILE))) as conn:
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS agent_usage (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    launch_id INTEGER NOT NULL,
+                    terminal_id VARCHAR NOT NULL,
+                    provider VARCHAR NOT NULL,
+                    provider_session_id VARCHAR,
+                    request_key VARCHAR NOT NULL,
+                    model VARCHAR,
+                    input_tokens INTEGER NOT NULL,
+                    output_tokens INTEGER NOT NULL,
+                    cache_read_input_tokens INTEGER,
+                    cache_creation_input_tokens INTEGER,
+                    reasoning_output_tokens INTEGER,
+                    tool_call_count INTEGER NOT NULL,
+                    tool_names_json TEXT,
+                    cost_usd FLOAT,
+                    source_path VARCHAR NOT NULL,
+                    source_offset INTEGER NOT NULL,
+                    observed_at DATETIME NOT NULL,
+                    created_at DATETIME NOT NULL
+                )
+                """)
+            conn.execute(
+                "CREATE UNIQUE INDEX IF NOT EXISTS ux_agent_usage_launch_request "
+                "ON agent_usage (launch_id, request_key)"
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS ix_agent_usage_terminal_id ON agent_usage (terminal_id)"
+            )
+            conn.commit()
+    except Exception as e:
+        logger.warning(f"Migration check for agent_usage failed: {e}")
+
+
+def _migrate_launch_records_session_index() -> None:
+    """Index launches by provider session on existing databases.
+
+    Fresh databases get it from ``create_all``. Idempotent and never raises.
+    """
+    import sqlite3
+
+    from cli_agent_orchestrator.constants import DATABASE_FILE
+
+    try:
+        with closing_transaction(sqlite3.connect(str(DATABASE_FILE))) as conn:
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS ix_launch_records_provider_session "
+                "ON launch_records (provider, provider_session_id)"
+            )
+            conn.commit()
+    except Exception as e:
+        logger.warning(f"Migration check for the launch_records session index failed: {e}")
 
 
 def _restrict_db_file_permissions() -> None:

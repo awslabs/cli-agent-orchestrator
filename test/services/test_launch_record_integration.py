@@ -114,6 +114,47 @@ class TestLaunchRecordOnCreate:
         assert record["target_kind"] == "installed"
         assert record["ended_at"] is None
 
+    @pytest.mark.asyncio
+    @_patch_create_terminal_collaborators
+    async def test_the_launch_record_exists_before_a_synchronous_init(
+        self,
+        mock_load_profile,
+        mock_gen_id,
+        mock_gen_session,
+        mock_gen_window,
+        mock_tmux,
+        mock_db_create,
+        mock_provider_manager,
+        mock_fifo_dir,
+        mock_fifo_manager,
+        mock_status_monitor,
+        mock_delete_terminals_by_session,
+    ):
+        """Usage counts from the record's start, so requests made during init are not lost."""
+        from cli_agent_orchestrator.clients import database
+
+        _wire_common_mocks(
+            mock_load_profile,
+            mock_gen_id,
+            mock_gen_session,
+            mock_gen_window,
+            mock_tmux,
+            mock_db_create,
+            mock_provider_manager,
+            mock_fifo_dir,
+        )
+        at_init = []
+
+        async def initialize(*args, **kwargs):
+            at_init.append(database.get_launch_record(mock_gen_id.return_value))
+            return True
+
+        mock_provider_manager.create_provider.return_value.initialize.side_effect = initialize
+
+        await create_terminal("kiro_cli", "developer", new_session=True)
+
+        assert at_init[0] is not None
+
     @pytest.mark.parametrize("extra", [{}, {"stop_hook_workplace": "demo"}])
     @pytest.mark.asyncio
     @_patch_create_terminal_collaborators

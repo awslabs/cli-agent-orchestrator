@@ -150,7 +150,8 @@ re-enable events to resume pruning previously recorded rows. See [event-store.md
     "enabled": false
   },
   "data_foundation": {
-    "spawn_edges": {"retention_days": 90}
+    "spawn_edges": {"retention_days": 90},
+    "usage": {"retention_days": 90, "poll_seconds": 30}
   }
 }
 ```
@@ -586,13 +587,17 @@ the Claude Code agents that CAO launches in a local file. cao-server then starts
 
 ### Data Foundation (`data_foundation`)
 
-Lineage ([design](design/data-foundation-p0.md)). Lifecycle events are the `events` block above ([event-store.md](event-store.md)).
+Lineage and token usage ([design](design/data-foundation-p0.md)). Lifecycle events are the `events` block above ([event-store.md](event-store.md)).
 
 | Setting | Default | Description |
 |---------|---------|--------------|
 | `spawn_edges.retention_days` | `90` | Days, counted from when a launch started, that its lineage row is kept once the launch has ended. `0` keeps them forever. A live launch keeps its row whatever its age, so a launch that ran longer than the window loses its row at the first prune after it ends. An ended launch also keeps its row while a kept row names it as the parent, so the chain above a live agent stays whole. Pruned at startup. |
+| `usage.retention_days` | `90` | Days that usage rows are kept, counted from when their launch ended. `0` keeps them forever. A live launch keeps all its rows. Pruned at startup and daily. A server start also reads past launches inside this window, so the first start after an upgrade fills in their usage where the transcripts still exist. |
+| `usage.poll_seconds` | `30` | Seconds between reads of the transcripts. `0` turns reading off. |
 
 `spawn_edges` rows are written on every launch. No setting turns them off. They hold ids, the spawn primitive, the parent or root reason and trace ids, never message content.
+
+`agent_usage` holds one row per model request of a Claude Code launch: the model, the token counts, the tool names and how far the transcript was read. `cao-server` reads them from the session's transcript, and its subagents' transcripts, under `~/.claude/projects` (or `CLAUDE_CONFIG_DIR/projects`, as set for the server). It never stores prompts, tool arguments or output. A missing optional count is `NULL`, not `0`, and a launch of any other provider has no rows. `cost_usd` is always `NULL` for now.
 
 ### Network (`network`) — env-var only
 
@@ -710,6 +715,8 @@ Every `CAO_*` variable below maps 1:1 to a `settings.json` key and is resolved t
 | `CAO_MCP_APPS_ENABLED` | `apps.enabled` | bool |
 | `CAO_MCP_APPS_STATIC_DIR` | `apps.static_dir` | str |
 | `CAO_SPAWN_EDGES_RETENTION_DAYS` | `data_foundation.spawn_edges.retention_days` | int (default 90, `0` = forever) |
+| `CAO_USAGE_RETENTION_DAYS` | `data_foundation.usage.retention_days` | int (default 90, `0` = forever) |
+| `CAO_USAGE_POLL_SECONDS` | `data_foundation.usage.poll_seconds` | int (default 30, `0` = off) |
 | `CAO_LOG_LEVEL` | `logging.level` | str |
 | `CAO_MEMORY_ENABLED` | `memory.enabled` | bool |
 | `CAO_MEMORY_RECALL_V2_FIELDS` | `memory.recall.v2_fields` | bool |

@@ -20,6 +20,7 @@ what is open. If you remove or rename a table, do the same with its line.
 | Table | Organisation | Owner | Key changes | Reason |
 |---|---|---|---|---|
 | `act_actions` | yes | own | no | Pull requests that wait for a person, with their title and text, and the ended ones without. The first `cao act propose` makes the table. CAO makes the id. The row names the workplace, which a person chooses |
+| `agent_usage` | yes | from `launch_records` | no | Tokens and tool names of each model request. Never one without a launch |
 | `backlog_acceptances` | yes | from `backlog_workplaces` | yes | Who accepted an item. The key holds the workplace name, which a person chooses |
 | `backlog_attempts` | yes | from `backlog_workplaces` | yes | Work on an item. The key holds the workplace name |
 | `backlog_component_schema` | no | none | no | Version numbers of the backlog tables |

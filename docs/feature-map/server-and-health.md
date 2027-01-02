@@ -41,6 +41,20 @@ first.
   parent_terminal_id from spawn_edges order by id"`, or
   `curl -s 'localhost:9889/journal?kind=terminal.created'`. Tests:
   `test/services/test_lineage_service.py`, `test/api/test_lineage_route.py`.
+- **Token usage** (issue #2119, `services/usage_reader/`): every 30 seconds the server reads
+  the transcripts of Claude Code launches into `agent_usage`, one row per model request.
+  Drive: launch a `claude_code` agent, let it answer once, wait 30 seconds, then
+  `sqlite3 <home>/db/cli-agent-orchestrator.db "select launch_id, model, sum(input_tokens),
+  sum(output_tokens), sum(tool_call_count) from agent_usage group by launch_id, model"`.
+  What lies: no rows means unknown, not zero. Other providers have none, and neither does a
+  Claude Code session after `/clear`, or one whose `CLAUDE_CONFIG_DIR` differs from the
+  server's. A launch resumed by session name instead of id may have none either. Tokens listed
+  only under `usage.iterations[]`, such as advisor-model calls, are not counted, so a total can
+  be too low. `input_tokens` excludes cached input, which has its own two columns.
+  Launches that ended inside the retention window (90 days) are read after a server start,
+  so rows can appear for launches older than this feature. A transcript that can't be read
+  is logged once as `Usage read failed` and retried on every pass.
+  Tests: `test/services/test_usage_reader.py`.
 - **`GET /journal`**: ordered, retained lifecycle metadata from `cao_events`;
   unlike `/events/history`, it works without the MCP Apps surface. A failed
   inbox delivery records each attempt (`final=false` for a retry); removing
