@@ -674,7 +674,7 @@ class AgentHandoffWithApproval(AguiConstruct):
         # JOINS the in-flight task instead of starting a second delivery, and
         # the task is SHIELDED from awaiter cancellation, so an aborted
         # /agui/v1/run stream cannot let a retry deliver a contrary decision (P1).
-        self._inflight: Dict[str, asyncio.Task] = {}
+        self._inflight: Dict[str, "asyncio.Task[Interrupt]"] = {}
         # Number of keys in a multi-key action that have been delivered. A
         # retry after a partial delivery resumes at the first unsent key rather
         # than replaying a selector movement against the live terminal state.
