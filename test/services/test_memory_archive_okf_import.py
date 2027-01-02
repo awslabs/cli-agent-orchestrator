@@ -930,7 +930,7 @@ class TestReplaceIsOneStep:
         report = OkfArchiveBackend(old).import_bundle(bundle, "global", "replace", False)
         assert report.replaced == 1
         text = _stored_text(old, "clash")
-        assert "New text." in text and "cao-state-history" not in text
+        assert "New text." in text and "Second." not in text
         assert "cao-kind" not in text and text.count("\n## ") == 1
         files, row, links = self._everything(old)
         assert links == [] and row != before[1]

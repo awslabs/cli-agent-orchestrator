@@ -28,13 +28,7 @@ from cli_agent_orchestrator.services.memory_format import (
     parse_index_entry,
 )
 from cli_agent_orchestrator.services.memory_kind import read_kind
-from cli_agent_orchestrator.services.memory_state import (
-    current_wiki,
-    has_state_archive,
-    read_state_topic,
-    read_topic,
-    section_text,
-)
+from cli_agent_orchestrator.services.memory_state import current_wiki
 
 _KEY_RE = re.compile(r"^[a-z0-9-]{1,60}$")
 logger = logging.getLogger(__name__)
@@ -590,7 +584,7 @@ class MemoryReconciliationService:
                 identity,
             )
         try:
-            text = read_topic(path)
+            text = path.read_text(encoding="utf-8")
         except FileNotFoundError:
             return self._candidate_record(
                 path,
@@ -654,17 +648,7 @@ class MemoryReconciliationService:
                 "topic metadata type is invalid",
                 identity,
             )
-        state = read_state_topic(text)
-        if state is None:
-            # A damaged archive keeps the line ends of the file; the dates still count.
-            text = text.replace("\r\n", "\n")
-            timestamp_texts = _TIMESTAMP_RE.findall(text)
-        else:
-            # A hand edit can turn the current heading into plain text. It is no date then.
-            current = section_text(state.live[-1])[0]
-            timestamp_texts = (
-                [state.first, current] if _TIMESTAMP_RE.fullmatch(f"## {current}") else []
-            )
+        timestamp_texts = _TIMESTAMP_RE.findall(text)
         used_fallback_dates = not timestamp_texts
         if timestamp_texts:
             try:
@@ -705,7 +689,7 @@ class MemoryReconciliationService:
                     identity,
                 )
             loose_timestamps: list[datetime] = []
-            for value in [state.first] if state else _LOOSE_TIMESTAMP_RE.findall(text):
+            for value in _LOOSE_TIMESTAMP_RE.findall(text):
                 try:
                     parsed = datetime.strptime(
                         value if len(value) == 20 else value.replace("Z", ":00Z"),
@@ -732,12 +716,8 @@ class MemoryReconciliationService:
                 if loose_timestamps
                 else min(row_created) if row_created else file_time
             )
-            if state and row_updated:
-                # A save of the same text leaves this heading alone. If the save then failed
-                # to write the row, only the file's time tells when the text was saved.
-                row_updated.append(file_time)
             updated_at = max(row_updated) if row_updated else file_time
-        text = current_wiki(text) if state else text
+        text = current_wiki(text)
         return _Topic(
             identity=identity,
             file_path=resolved,
@@ -1270,7 +1250,7 @@ class MemoryReconciliationService:
                     is_provider_import,
                 )
 
-                preamble = read_topic(topic.file_path).split("\n## ", 1)[0]
+                preamble = topic.file_path.read_text(encoding="utf-8").split("\n## ", 1)[0]
                 source_provider = (
                     "claude_code" if is_provider_import(topic.tags, preamble) else None
                 )
@@ -1324,7 +1304,9 @@ class MemoryReconciliationService:
             return
         if targets is None:
             targets = extract_content_link_targets(
-                MemoryService._strip_generated_see_also(current_wiki(read_topic(topic.file_path))),
+                MemoryService._strip_generated_see_also(
+                    topic.file_path.read_text(encoding="utf-8")
+                ),
                 MemoryService._sanitize_key,
                 topic.identity.scope,
                 scope_id=topic.identity.scope_id,
@@ -1428,11 +1410,8 @@ class MemoryReconciliationService:
         )
 
     @staticmethod
-    def _add_heading_backup_first(topic: _Topic) -> bool:
-        """Add one canonical heading after durably preserving the original bytes.
-
-        False for a note with a state archive: a heading above the archive would hide it.
-        """
+    def _add_heading_backup_first(topic: _Topic) -> None:
+        """Add one canonical heading after durably preserving the original bytes."""
         from cli_agent_orchestrator.services.settings_service import (
             get_approved_note_rulings,
         )
@@ -1447,12 +1426,10 @@ class MemoryReconciliationService:
                 "its key from memory.injection.note_rulings before retrying heading repair."
             )
         path = topic.file_path
-        original = read_topic(path)
-        if has_state_archive(original):
-            return False
+        original = path.read_text(encoding="utf-8")
         backup = path.with_suffix(f"{path.suffix}.bak")
         if backup.exists():
-            if read_topic(backup) != original:
+            if backup.read_text(encoding="utf-8") != original:
                 raise RuntimeError("existing heading backup does not match the topic")
         else:
             backup_tmp = backup.parent / f".{backup.name}.tmp"
@@ -1471,7 +1448,6 @@ class MemoryReconciliationService:
         topic_tmp = path.parent / f".{path.name}.heading.tmp"
         topic_tmp.write_text(rewritten, encoding="utf-8")
         os.replace(str(topic_tmp), str(path))
-        return True
 
     @staticmethod
     def _failed_record(record: RepairRecord, exc: Exception) -> RepairRecord:
@@ -1608,7 +1584,8 @@ class MemoryReconciliationService:
                                 results.append(parsed)
                                 break
                             if add_headings and parsed.used_fallback_dates:
-                                added_heading = self._add_heading_backup_first(parsed)
+                                self._add_heading_backup_first(parsed)
+                                added_heading = True
                                 parsed = self._parse_candidate(candidate, identity_rows)
                                 if isinstance(parsed, RepairRecord):
                                     results.append(parsed)
@@ -1858,7 +1835,7 @@ class MemoryReconciliationService:
                                 entity_fingerprints[identity] = self._file_fingerprint(
                                     topic.file_path
                                 )
-                                text = read_topic(topic.file_path)
+                                text = topic.file_path.read_text(encoding="utf-8")
                         except FileNotFoundError:
                             # Topic deleted after Phase 1 lock release; omit it
                             # so remaining topics still rebuild cleanly.
@@ -1893,7 +1870,7 @@ class MemoryReconciliationService:
                         try:
                             with self._topic_lock(topic.file_path):
                                 try:
-                                    text = read_topic(topic.file_path)
+                                    text = topic.file_path.read_text(encoding="utf-8")
                                 except FileNotFoundError:
                                     forget_topic(
                                         entity_engine,
@@ -1955,11 +1932,11 @@ class MemoryReconciliationService:
                 try:
                     with self._topic_lock(topic.file_path):
                         try:
-                            text = read_topic(topic.file_path)
+                            text = topic.file_path.read_text(encoding="utf-8")
                         except FileNotFoundError:
                             continue
                         targets = extract_content_link_targets(
-                            MemoryService._strip_generated_see_also(current_wiki(text)),
+                            MemoryService._strip_generated_see_also(text),
                             MemoryService._sanitize_key,
                             topic.identity.scope,
                             scope_id=topic.identity.scope_id,

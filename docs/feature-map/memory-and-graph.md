@@ -51,7 +51,7 @@ See [usage receipts](../memory.md#usage-receipts).
 
 Use MCP `memory_store` and `memory_recall`, or the local `cao memory store` command. `memory.injection.mode=v2` enables task-ranked startup notes. In v2, eligible global `kind=ruling` notes listed in `memory.injection.note_rulings` are pinned after `memory.injection.pinned_rules` in the same six-rule slot. The approval list defaults to empty.
 
-Set `memory.state.replace=true` to keep one visible current entry on native state saves. The store reply carries a `memory_restore` call. The same file holds the archive and grows with each save.
+Set `memory.state.replace=true` to show only the newest text of a native `state` note. The older texts stay in the note's file as dated entries, and the store reply carries a `memory_restore` call.
 
 Use the `memory.store_scope_feedback.enabled` setting (default `false`) for opt-in
 store replies showing the note's audience and a non-blocking project-scope hint.
@@ -135,11 +135,7 @@ Relationship editing and vault operations are not covered by these drive steps.
 
 The native OKF archive backend exports and imports bundles
 (`OkfArchiveBackend.export_bundle` and `OkfArchiveBackend.import_bundle` in
-`src/cli_agent_orchestrator/services/memory_archive/okf.py`).
-When a note's history may be incomplete, the bundle's `index.md` names the note under
-`History may be incomplete`, and `GET /memory/export` gives the number of such notes in the
-`X-CAO-Incomplete-History` header (`export_memories_endpoint` in
-`src/cli_agent_orchestrator/api/main.py`).
+`src/cli_agent_orchestrator/services/memory_archive/okf.py`);
 `ClaudeCodeAutoMemoryBackend.import_bundle` in
 `src/cli_agent_orchestrator/services/memory_archive/claude_code_auto_memory.py`
 imports direct Claude Code auto-memory notes without writing back to the provider.

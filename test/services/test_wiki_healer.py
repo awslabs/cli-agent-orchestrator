@@ -438,24 +438,19 @@ class TestContradictionFix:
 
 
 class TestStaleClaimFix:
-    @pytest.mark.parametrize("damage", ["", " "], ids=["readable", "damaged"])
-    def test_state_history_is_unchanged(self, svc, audit_base, damage):
-        settings_service.set_memory_setting("state.replace", True)
-        _run(svc.store("Was waiting.", scope="global", key="status", kind="state"))
-        _store(svc, "status", "Read src/gone.py for the current status.")
+    @pytest.mark.parametrize("replace", [False, True])
+    def test_a_state_note_keeps_its_history(self, svc, audit_base, replace):
+        settings_service.set_memory_setting("state.replace", replace)
+        body = "Read src/gone.py for the current status."
+        _run(svc.store(body, scope="global", key="status", kind="state"))
         path = svc.get_wiki_path("global", None, "status")
-        text = path.read_text()
-        [marker] = [line for line in text.splitlines() if "cao-state-history" in line]
-        path.write_text(text.replace(marker, marker + damage))
         before = path.read_bytes()
-        issues = [
-            _make_issue(
-                issue_type="stale_claim", key="status", description="file not found: src/gone.py"
-            )
-        ]
-        result = _run(heal(issues, scope="global", scope_id=None, apply=True, svc=svc))
-        assert result.actions[0].status == "skipped"
-        assert result.actions[0].description.startswith("state history: line ")
+        issue = _make_issue(
+            issue_type="stale_claim", key="status", description="file not found: src/gone.py"
+        )
+        report = _run(heal([issue], scope="global", scope_id=None, apply=True, svc=svc))
+        assert report.actions[0].status == "skipped"
+        assert report.actions[0].description == "a state note keeps its history"
         assert path.read_bytes() == before
 
     def test_body_tag_marker_cannot_turn_ordinary_note_into_import(self, svc, audit_base):

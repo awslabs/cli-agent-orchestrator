@@ -444,16 +444,16 @@ def test_disabled_repair_skips_entity_projection_and_extra_topic_read(
     asyncio.run(service.store("PR #42", scope="global", key="synthetic"))
     topic_path = service.get_wiki_path("global", None, "synthetic")
     reconciler = MemoryReconciliationService(base_dir=tmp_path, db_engine=isolated_memory_db)
-    original_open = Path.open
+    original_read = Path.read_text
     reads = []
     rebuild_calls = []
 
-    def count_reads(path, mode="r", *args, **kwargs):
-        if mode.startswith("r") and path == topic_path:
+    def count_reads(path, *args, **kwargs):
+        if path == topic_path:
             reads.append(path)
-        return original_open(path, mode, *args, **kwargs)
+        return original_read(path, *args, **kwargs)
 
-    monkeypatch.setattr(Path, "open", count_reads)
+    monkeypatch.setattr(Path, "read_text", count_reads)
     monkeypatch.setattr(
         memory_entities, "rebuild", lambda *args, **kwargs: rebuild_calls.append(args)
     )

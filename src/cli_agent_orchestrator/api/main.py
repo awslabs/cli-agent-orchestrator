@@ -100,7 +100,6 @@ from cli_agent_orchestrator.constants import (
     INBOX_IMMEDIATE_DELIVERY_WAIT,
     INBOX_POLLING_INTERVAL,
     INBOX_RECONCILE_INTERVAL,
-    INCOMPLETE_HISTORY_RESPONSE_HEADER,
     INSTANCE_LABEL_ENV,
     MODEL_ID_MAX_LEN,
     MODEL_ID_RE,
@@ -13449,7 +13448,7 @@ async def export_memories_endpoint(
         shutil.rmtree(tmp_dir, ignore_errors=True)
 
     try:
-        report = export_bundle_to_tar(
+        export_bundle_to_tar(
             backend,
             scope.value,
             scope_id,
@@ -13467,12 +13466,10 @@ async def export_memories_endpoint(
             detail=f"Failed to export memories: {str(e)}",
         )
 
-    incomplete = len(report.incomplete_history)
     return FileResponse(
         path=str(tar_path),
         media_type="application/gzip",
         filename=tar_path.name,
-        headers={INCOMPLETE_HISTORY_RESPONSE_HEADER: str(incomplete)} if incomplete else None,
         background=BackgroundTask(_cleanup),
     )
 

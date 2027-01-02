@@ -1644,14 +1644,11 @@ def compact_cmd(scope, key):
         raise click.ClickException(f"compact failed: {e}")
 
     summary = results.pop("_summary", {})
-    hints = results.pop("_hints", {})
     if not results:
         click.echo("Nothing to compact — all topics are up to date.")
         return
     for topic_key, status in sorted(results.items()):
         click.echo(f"{status:<22} {topic_key}")
-        if topic_key in hints:
-            click.echo(f"  {hints[topic_key]}")
     click.echo(f"\nSummary: {summary}")
 
 
@@ -1904,10 +1901,6 @@ def export_cmd(fmt, scope, output, include_private, include_history, redact, pru
     )
     for key, patterns in sorted(report.skip_reasons.items()):
         click.echo(f"  skipped '{key}': matched {', '.join(patterns)}")
-    if report.incomplete_history:
-        click.echo(f"  history may be incomplete: {len(report.incomplete_history)}")
-        for rel_path, hint in sorted(report.incomplete_history.items()):
-            click.echo(f"  '{_safe_report_name(rel_path)}': {hint}")
 
 
 @memory.command(name="import")

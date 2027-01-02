@@ -28,6 +28,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
 
+from cli_agent_orchestrator.services.memory_state import current_wiki
 from cli_agent_orchestrator.services.wiki_compiler import (
     SEE_ALSO_LINK_RE,
     _build_llm_client,
@@ -1148,7 +1149,7 @@ async def run_lint(
                 ):
                     continue
             if fp.exists():
-                r["content"] = fp.read_text(encoding="utf-8")
+                r["content"] = current_wiki(fp.read_text(encoding="utf-8"))
         except OSError:
             continue
         rows_by_scope.setdefault((r["scope"], r["scope_id"]), []).append(r)

@@ -43,11 +43,6 @@ from cli_agent_orchestrator.services.memory_service import (
     _index_relative_path,
     _strip_version_preamble,
 )
-from cli_agent_orchestrator.services.memory_state import (
-    archive_hint,
-    holds_state_history,
-    read_state_topic,
-)
 from cli_agent_orchestrator.services.vault.binding import VaultBinding
 from cli_agent_orchestrator.services.vault.config import VaultSpec
 from cli_agent_orchestrator.services.vault.parser import MAX_CAO_LINKS
@@ -185,15 +180,9 @@ def migrate_scope(
                 report.failed += 1
                 report.errors[row_key] = str(exc)
                 continue
+            snapshots[row_key] = native
             if read_kind(native.text) == "state":
                 state_keys.append(row_key)
-            elif holds_state_history(native.text):
-                report.failed += 1
-                report.errors[row_key] = (
-                    f"vault migration cannot preserve state history: {archive_hint(native.text)}"
-                )
-                continue
-            snapshots[row_key] = native
         if state_keys:
             raise StateNoteMigrationError(state_keys, scope)
 
@@ -442,11 +431,7 @@ def _text_above_history(text: str, key: str) -> str:
 
 def _native_history(text: str, *, key: str, max_body_bytes: int) -> tuple[str, int]:
     """Return native append-only history, reporting complete sections that do not fit."""
-    # A save can put these header lines below a person's text, so remove them first.
-    # migrate_scope refuses a note with earlier texts, so this history line has none.
-    if (state := read_state_topic(text)) and not state.earlier:
-        text = state.header + "".join(state.live)
-    text = _strip_version_preamble(text)
+    text = _strip_version_preamble(text)  # a save can put these lines between a person's lines
     starts = [match.start() for match in _HISTORY_HEADING.finditer(text)]
     if not starts:
         return text, 0

@@ -409,45 +409,28 @@ fails, takes longer than two seconds, or another search is still running, the re
 has no `similar`.
 With remote memory, the setting of the memory owner counts.
 
-`cao config set memory.state.replace true` opts the owner into replacing the current
-text of a native `state` note. Only a new note or one that is already a state note is
-replaced: a save with `kind="state"` to a note of another kind, or without a kind, adds an
-entry as before, the note keeps its kind, and the reply says so. Saved replacements
-include a one-line `replacement` message with the undo call. History remains in the same file, which grows with each
-save. Recall, startup context and the main export omit archived text. Use explicit
-history to read it. With replacement enabled, saving identical text adds no
-history entry or undo hint, but the current entry gets the date of the save, so the
-14 days of a session note start again. The undo call of an earlier reply still works.
-If you changed the date heading of the current entry by hand into other text, and that
-entry is the only visible one, your heading stays, and only the index and the database
-get the new date. With more visible entries, your heading moves into the history with
-the text. Turning the setting off resumes appending and preserves the archive.
+`cao config set memory.state.replace true` makes a native `state` note show only its newest
+text. A save still adds a dated entry to the note's file, and no entry is deleted: recall,
+search, startup context and the main export leave the older entries out, and
+`memory_get(include_history=true)` returns them all. The setting changes only what is
+shown, so turning it off makes the older entries searchable again. CAO never compacts a
+state note, whether the setting is on or off.
 
-The archive is one line in the note's file, which starts with `<!-- cao-state-history:`.
-It also stores the length of every visible entry except the newest. A replacement leaves
-one visible entry. Each later save with replacement turned off adds another. If you then edit an older visible entry by hand,
-its stored length no longer fits, and CAO finds the entries by their dated headings
-instead. Only then does a line shaped like a dated heading also split the current
-text: the text after the last such line appears as current and the preceding text
-remains in history. Without such an edit, text with dated lines stays whole.
+With the setting on:
 
-If CAO can't read the archive line, for example after a hand edit, or if there is more
-than one above the first entry, a save that would replace the text is refused and the
-file stays as it is. Repair the line, or set `memory.state.replace` to
-`false`: the save then adds a new entry and keeps the line.
-Every line that starts with `<!-- cao-state-history:`, also after spaces or tabs
-or in a code block, counts as an archive, so a note that shows such a line as an
-example can't be moved to a vault or compacted until you put the example inside
-a sentence or remove it.
+- The reply has a one-line `replacement` message with the undo call. Undo works in both
+  compile modes, also without `memory.supersede.auto`.
+- A save with `kind="state"` to a note of another kind, or without a kind, adds an entry
+  and the note keeps its kind. The reply says so.
+- Saving the same text again adds no entry and gives no undo call. The newest entry gets
+  the date of the save, so the 14 days of a session note start again.
+- A line inside your text that looks like an entry heading (`## 2026-01-01T00:00:00Z`)
+  gets a second space after the `##`, so that it can't split the text.
 
-Upgrade all writers before enabling replacement. An older CAO can damage the
-archive or append directly to the current entry. After such an append, the new
-CAO can show both bodies as current until the next save. Keep replacement enabled
-to use its undo hints. With replacement off, undo requires `memory.supersede.auto`
-and append mode. So does undo in a state note that became another kind, even with
-replacement on; without them it answers `disabled` or `llm_mode`, and the note's history
-still has both texts. Enable replacement on remote workers as well, then restart MCP
-to expose `memory_restore`.
+The file grows with each new text, and the older texts can be read by anyone who opens it.
+If a state note becomes another kind, all its entries are found again and it can be
+compacted. Set the setting on remote workers as well as on the memory owner, then restart
+MCP to expose `memory_restore`.
 
 > Agents can write `kind=ruling` via `memory_store`, and the operator can write
 > it via `cao memory store`. `import` bulk-writes bundle topics through the same
@@ -553,9 +536,7 @@ unscoped key exists in more than one visible scope it returns
 invalid scope returns `invalid_argument` with the allowed scopes. Like an
 explicit MCP recall, a successful get counts as access. Pass
 `include_history=True` to return all available entries last-written first
-(reverse file order; an earlier-dated entry can still sit later in the file). If CAO
-can't read the archive line of a state note, the reply has the entries that it can read,
-`history_incomplete: true` and a `history_hint` that names the line. The
+(reverse file order; an earlier-dated entry can still sit later in the file). The
 `max_chars` cap applies independently to the latest-entry `content` and the
 combined `history` body. `links_out` and `links_in` each return at most five
 links the caller can read. At most 64 distinct neighbours are checked per get,
@@ -770,15 +751,14 @@ memory_restore(
 
 How restore works:
 
-- Automatic supersede undo appends the prior entry under the same key with its
-  authored links intact. State undo publishes the prior text as current and
-  preserves the displaced text in history.
+- Restore appends the requested previous entry under the same key, with its
+  authored links intact. Earlier entries stay in the topic file.
 - A version has the form `<timestamp>#<ordinal>:<digest>`: the entry's heading
   timestamp, its position in the topic (0 is the first entry), and a 12-character
   digest of the topic ID and the entry content. A version from another note
   never matches.
-- State undo can change the current text only while the target is the immediate
-  predecessor. Automatic supersede allows unchanged repeats after its target.
+- Unchanged repeated writes do not invalidate an earlier version. A later
+  different write does: the old version then returns `stale_version`.
 - Restore brings back the previous type, tags and kind when their version
   metadata is present. Automatic supersede and state replacement write this
   metadata in the topic file. Without it, restore keeps
@@ -841,7 +821,7 @@ Result fields:
 
 | Field | Meaning |
 | --- | --- |
-| `restored` | `previous_version` when the prior entry was saved as current. Repeating the request returns `already_restored` without a second write. |
+| `restored` | `previous_version` when the entry was appended again; `already_restored` when the same request is repeated, with no second write. |
 | `restored_from` | The requested `version`. |
 | `metadata_restored` | `true` when the previous type, tags and kind came from version metadata; `false` when the current values were kept. Not returned with `already_restored`. |
 | `reverse_undo` | The hint that reverses this restore. Not returned when the topic header does not parse, or with `already_restored` when no earlier different entry is left to pin. |
@@ -850,14 +830,14 @@ Failures return `success: false` and one of these `error_kind` values:
 
 | `error_kind` | When it is returned |
 | --- | --- |
-| `disabled` | Automatic supersede is off and state replacement does not enable undo for this note. |
-| `llm_mode` | Automatic supersede requires append mode. State replacement enables undo for its notes in either mode. |
+| `disabled` | `memory.supersede.auto` is off. Undo in a state note works without it while `memory.state.replace` is on. |
+| `llm_mode` | `memory.compile_mode` is not `append`. Undo in a state note works in both modes while `memory.state.replace` is on. |
 | `vault_mapped` | Vault is enabled and the scope is bound to a vault, so its notes are not native notes. |
 | `not_found` | No topic file exists for the key in this scope, or a session, project or agent scope cannot resolve its ID. |
 | `version_required` | The key exists, but no `version` was passed. |
 | `version_not_found` | The version names no entry of this topic: a bad or out-of-range ordinal, a different digest, or a hint from another note. Also returned when the topic file has no ID line. |
 | `metadata_unavailable` | The topic header does not parse and there is no version metadata for this version, so type and tags are unknown. |
-| `stale_version` | A newer entry superseded the undo target, or the topic kept changing during three attempts. Automatic supersede counts unchanged repeats of the latest entry once. |
+| `stale_version` | The version is not the entry right before the latest one (unchanged repeats of the latest entry count once), or the topic kept changing during three attempts. |
 | `nothing_to_restore` | The topic is compiled, or the requested entry is the same as the entry after it (See Also links aside). |
 | `memory_metadata_partial_write` | The content was saved, but the index or metadata write failed. See `partial_write` for the repair command. |
 
@@ -1039,7 +1019,7 @@ Fixes are out of scope; the doctor only shows what a later step would change.
 |---|---|
 | `state` | Notes that look like working state rather than lasting knowledge: the notes a later cleanup step may retire. The check only lists them (a dry run) and retires nothing. A note with one of the state tags that injection excludes (`state`, `kind=state`, `kind:state` or `kind = state`) is a candidate. Otherwise a word rule on the key and title applies. Per note: key, scope, type, age in days (from the newest dated section, or the database creation time when the note has no dated section), last read (from the access counters) and whether a newer note of the same family exists. A family member is a note linked by an active `supersedes` edge, or a family pair (below). When the edges cannot be read (no database, or a failed read of the relationships table), the report's `store.relationships` says so, a note with no newer family pair shows this as unknown (`null`) rather than no, and the summary line gives the unknown count. A note with no newer family member also shows unknown when one of its family pairs cannot be compared, because that note or the other one has no date (no dated section and no database creation time). |
 | `families` | Candidate pairs of notes in one scope. The main signal is word overlap (Jaccard) on the title and the first body lines, not the key, so a title that only repeats the key (the `# <key>` title CAO writes for a new note) is left out. Shared leading key tokens are a second, separate signal. It reports pair counts at several thresholds and the false-match rate. The rate needs labels, so it shows "needs labels" until a labelled sample is passed back with `--labels`. |
-| `expiry` | Notes the expiry sweep never reaches: index dates it cannot parse, index lines it cannot read, and notes missing from every index. For notes subject to expiry, the sweep reads only each index line's `updated:` stamp, so it can still reach a note with no dated section: its stamp is the time it was saved or, after `cao memory repair --apply` rebuilds the index (with `memory.parser.lenient` on, the default), the database row's dates or else the file's modification time (for a state note with an archive line, the later of the two). The report lists such notes as notes with no timestamp, because their age does not come from the note itself. A topic file the doctor cannot read is counted as unreadable instead, not as a note with no timestamp. The check also reports notes already past their scope's retention that are still present, because the sweep runs only at server start. The retention table comes from the expiry code. CAO does not record when expiry last ran, so the report says "unknown". |
+| `expiry` | Notes the expiry sweep never reaches: index dates it cannot parse, index lines it cannot read, and notes missing from every index. For notes subject to expiry, the sweep reads only each index line's `updated:` stamp, so it can still reach a note with no dated section: its stamp is the time it was saved or, after `cao memory repair --apply` rebuilds the index (with `memory.parser.lenient` on, the default), the database row's dates or else the file's modification time. The report lists such notes as notes with no timestamp, because their age does not come from the note itself. A topic file the doctor cannot read is counted as unreadable instead, not as a note with no timestamp. The check also reports notes already past their scope's retention that are still present, because the sweep runs only at server start. The retention table comes from the expiry code. CAO does not record when expiry last ran, so the report says "unknown". |
 | `recall` | From [usage receipts](#usage-receipts): the number of recalls, the median and p90 reply size, the share of recalls that found nothing, and the share that repeat a query within one terminal. Repeats are a lower bound, because a restarted process starts new query marks: the agent's CAO MCP server for local recalls, the owner's `cao-server` for remote ones. These figures print "not measurable yet" while the switch is off and no receipt was kept. Separately, and never added to them, from the audit log: the number of recall events, the median and p90 result size, and the share of recalls that repeat a query or key within one session. CAO does not write a recall event to the audit log today, so on a CAO store the event count prints "not measurable from the audit log", as does each figure whose field the log lines lack. Save counts come from the topic files (notes and dated entries) and the database (native metadata rows, not vault rows, and write events), never from the audit log, which has gaps. Both counts are printed, and the report says when they differ. |
 | `usage` | Handed out (items in briefing records), returned (native notes whose access counter is above zero, and the counter sum) and opened. "Opened" comes from [usage receipts](#usage-receipts): how many times notes were opened, how many different notes, since when, how many of those reads came from remote nodes or were of notes since forgotten, how many opened native notes no longer exist, and how many receipts of any kind, opened or recalled, were lost. It prints "not measurable yet" while the switch is off and no receipt was kept. |
 
@@ -1269,7 +1249,7 @@ canonical heading, so both use the newest merged entry timestamp.
 existing database dates, or file modification time as fallbacks. The default dry-run and
 ordinary `--apply` do not alter topic content. Adding `--add-headings` with `--apply` writes
 the original to a sibling `.md.bak` file before adding the canonical heading; repeating the
-command is idempotent. A note with archived state history gets no added heading.
+command is idempotent.
 
 Because newly visible notes join recall, the default recency-ranked keyword results may
 shift. A later memory-v2 phase adds BM25 as the default ranking mode.
@@ -1400,33 +1380,11 @@ daily audit log.
 `cao memory export` writes one scope as an OKF bundle. Flags: `--scope` (required),
 `-o/--output` (required — a directory, or a `.tar.gz` path for a tarball),
 `--include-private` (required to export the private `session`/`agent` scopes),
-`--include-history` (emit `history/<key>.md` files; see below for a history that may be
-incomplete), `--redact` (redact secret matches
+`--include-history` (emit `history/<key>.md` files), `--redact` (redact secret matches
 instead of skipping the topic), and `--prune` (directory output only — delete destination
 topics no longer in the scope). `--format` selects the archive backend (`okf` today).
 The same bundle is available over HTTP via `GET /memory/export` (see
 [docs/api.md](api.md)), which never exports private scopes.
-
-With `--include-history`, a note can have a line that looks like the archive of a state
-note but that CAO can't read. Its history may then be incomplete. The report names the
-note and the line under `history may be incomplete`:
-
-- **In a folder:** the export goes on and exits 0. If the folder already has a history
-  file for that note, CAO keeps the older file. A later export into that folder without
-  `--include-history` also keeps the file, and names the note too for as long as CAO can't
-  read that line. After you repair the note, export with `--include-history` again: only
-  that rewrites the file.
-- **In a `.tar.gz` file:** a new file gets the export, and the command exits 0. An
-  existing file is not replaced: the command names the notes and exits 1. Choose another
-  file name.
-- **If the line is only an example,** for instance in a code block, nothing is missing.
-  CAO can't tell the difference, so it does the same. Put the example inside a sentence
-  and export again.
-
-The bundle's `index.md` also names each such note and its line, under
-`History may be incomplete`. This holds for a folder, a `.tar.gz` file and an export over
-HTTP. The HTTP response also has the header `X-CAO-Incomplete-History` with the number of
-these notes. If there are none, the section and the header are absent.
 
 > **Read-only mirror:** OKF exports are generated snapshots of CAO memory.
 > Editing exported files does not update the CAO store, and a later export may
@@ -1446,15 +1404,14 @@ In a note with no canonical entry heading, export also does not carry the text a
 heading that starts with a time, such as `## 2026-01-02T03:04Z`: that heading starts the
 note's entries, so the text above it is in neither the body nor `history/`.
 
-With `memory.state.replace` on, `--conflict merge` replaces the current text of a state note;
-the report says only `merged`, and the earlier text stays in the note's history. If the text
-is the same and the topic's `timestamp` is neither older than the note's date nor in the future,
-the note takes that `timestamp` and its history stays as it is.
+With `memory.state.replace` on, `--conflict merge` makes the topic's text the newest one of a
+state note; the report says only `merged`, and the earlier text stays in the note's history.
+If the text is the same and the topic's `timestamp` is neither older than the note's date nor
+in the future, the note takes that `timestamp` and its history stays as it is.
 
 An import does not start the LLM compile, so a merged note is compacted at its next save or
 with `cao memory compact --scope global` (or `project`). A `federated` note is compacted only at
-its next save. A note with an archive line is never compacted, and with `memory.state.replace`
-on, no state note is. A script of your own that saves to an existing note with
+its next save, and a state note never. A script of your own that saves to an existing note with
 `asyncio.run(MemoryService().store(...))` can hang on Python 3.12: set
 `CAO_MEMORY_COMPILE_MODE=append` for it.
 

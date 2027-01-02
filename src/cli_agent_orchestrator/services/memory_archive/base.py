@@ -26,8 +26,6 @@ class ExportReport:
 
     ``skip_reasons`` maps topic key → matched secret-gate pattern names
     (names only, never matched bytes — D5 logging rule).
-    ``incomplete_history`` maps the bundle path of an exported topic with a
-    line that looks like an archive that can't be read → what to tell the user.
     """
 
     exported: int = 0
@@ -37,7 +35,6 @@ class ExportReport:
     unchanged: int = 0
     links_dropped: int = 0
     skip_reasons: Dict[str, List[str]] = field(default_factory=dict)
-    incomplete_history: Dict[str, str] = field(default_factory=dict)
 
 
 @dataclass

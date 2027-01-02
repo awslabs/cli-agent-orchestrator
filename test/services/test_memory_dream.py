@@ -107,14 +107,14 @@ def test_analysis_and_gate_read_only_staged_note_files(source, tmp_path, monkeyp
     service, database = source
     _write(service, "staged-note", "Original content")
     snapshot = snapshot_scope(service, "global", None, tmp_path / "scratch", database)
-    original_open = Path.open
+    original = Path.read_text
 
-    def staged_only(path, mode="r", *args, **kwargs):
-        if mode.startswith("r") and service.base_dir in path.parents:
+    def staged_only(path, *args, **kwargs):
+        if service.base_dir in path.parents:
             raise AssertionError("analysis read a source note")
-        return original_open(path, mode, *args, **kwargs)
+        return original(path, *args, **kwargs)
 
-    monkeypatch.setattr(Path, "open", staged_only)
+    monkeypatch.setattr(Path, "read_text", staged_only)
     gate_changes(snapshot, find_changes(snapshot), lambda state: {"p3": 1.0})
 
 
@@ -130,14 +130,14 @@ def test_snapshot_skips_orphaned_rows_and_escaping_file_paths(source, tmp_path, 
         connection.execute(
             "UPDATE memory_metadata SET file_path=? WHERE key='escape-note'", (str(outside),)
         )
-    original_open = Path.open
+    original = Path.read_text
 
-    def guarded_open(path, mode="r", *args, **kwargs):
-        if mode.startswith("r") and path == outside:
+    def guarded_read(path, *args, **kwargs):
+        if path == outside:
             raise AssertionError("snapshot followed an outside metadata path")
-        return original_open(path, mode, *args, **kwargs)
+        return original(path, *args, **kwargs)
 
-    monkeypatch.setattr(Path, "open", guarded_open)
+    monkeypatch.setattr(Path, "read_text", guarded_read)
     snapshot = snapshot_scope(service, "global", None, tmp_path / "scratch", database)
     with closing_transaction(sqlite3.connect(snapshot.database)) as connection:
         assert connection.execute("SELECT count(*) FROM memory_metadata").fetchone()[0] == 0
@@ -151,14 +151,14 @@ def test_compile_and_recall_never_read_product_staging_directory(source, tmp_pat
     stage = tmp_path / "memory-dream"
     stage.mkdir()
     (stage / "ignored.md").write_text("A unique and ordinary memory", encoding="utf-8")
-    original_open = Path.open
+    original = Path.read_text
 
-    def guarded_open(path, mode="r", *args, **kwargs):
-        if mode.startswith("r") and stage in path.parents:
+    def guarded_read(path, *args, **kwargs):
+        if stage in path.parents:
             raise AssertionError("recall read dream staging")
-        return original_open(path, mode, *args, **kwargs)
+        return original(path, *args, **kwargs)
 
-    monkeypatch.setattr(Path, "open", guarded_open)
+    monkeypatch.setattr(Path, "read_text", guarded_read)
 
     async def fake_compile(*args, **kwargs):
         return SimpleNamespace(used_llm=False, fallback_reason="isolated", elapsed_ms=0)

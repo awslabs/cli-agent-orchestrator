@@ -55,7 +55,6 @@ def extract_content_link_targets(
     from cli_agent_orchestrator.services.vault.links import extract_wikilinks
 
     content = current_wiki(content)
-
     targets: list[str] = []
     seen: set[str] = set()
 

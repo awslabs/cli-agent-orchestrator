@@ -94,19 +94,11 @@ class _Topic:
     updated_iso: str
     body: str  # latest-section content (post-redaction when redact=True)
     history: str = ""  # older ## <ts> sections verbatim ("" when none/not requested)
-    history_gap: int = 0  # the line that looks like an archive that can't be read
 
     @property
     def rel_path(self) -> str:
         """Bundle-relative topic path (index.md link target)."""
         return f"{self.scope_id}/{self.key}.md" if self.nested else f"{self.key}.md"
-
-    def history_hint(self, kept: bool = False) -> str:
-        """What to tell the user about ``history_gap``."""
-        from cli_agent_orchestrator.services.memory_state import history_gap_hint
-
-        older = "; the older file was kept" if kept else ""
-        return history_gap_hint(self.history_gap, older, " and export again")
 
 
 @dataclass
@@ -163,7 +155,7 @@ class OkfArchiveBackend(MemoryArchiveBackend):
         )
 
         report = ExportReport()
-        topics = self._collect_topics(scope, scope_id, dest_real, include_history, redact, report)
+        topics = self._collect_topics(scope, scope_id, include_history, redact, report)
         dest_real.mkdir(parents=True, exist_ok=True)
 
         # Bundle-relative path per surviving (scope_id, key) — the See-Also
@@ -182,14 +174,9 @@ class OkfArchiveBackend(MemoryArchiveBackend):
             else:
                 report.unchanged += 1
             written_rel.add(topic.rel_path)
-            history_rel = f"{_HISTORY_DIR}/{topic.rel_path}"
-            # A file from an earlier export can hold the texts that are missing now.
-            keep_older = bool(topic.history_gap) and (dest_real / history_rel).exists()
-            if topic.history_gap:
-                report.incomplete_history[topic.rel_path] = topic.history_hint(keep_older)
             if include_history and topic.history:
-                if not keep_older:
-                    self._write_if_changed(dest_real / history_rel, topic.history)
+                history_rel = f"{_HISTORY_DIR}/{topic.rel_path}"
+                self._write_if_changed(dest_real / history_rel, topic.history)
                 written_rel.add(history_rel)
 
         self._write_if_changed(dest_real / "index.md", self._render_index(topics))
@@ -200,7 +187,7 @@ class OkfArchiveBackend(MemoryArchiveBackend):
 
         logger.info(
             "okf_export_completed scope=%s exported=%d unchanged=%d skipped_secret=%d "
-            "redacted=%d pruned=%d links_dropped=%d history_may_be_incomplete=%d",
+            "redacted=%d pruned=%d links_dropped=%d",
             scope,
             report.exported,
             report.unchanged,
@@ -208,7 +195,6 @@ class OkfArchiveBackend(MemoryArchiveBackend):
             report.redacted,
             report.pruned,
             report.links_dropped,
-            len(report.incomplete_history),
         )
         return report
 
@@ -649,7 +635,6 @@ class OkfArchiveBackend(MemoryArchiveBackend):
         self,
         scope: str,
         scope_id: Optional[str],
-        dest: Path,
         include_history: bool,
         redact: bool,
         report: ExportReport,
@@ -667,13 +652,6 @@ class OkfArchiveBackend(MemoryArchiveBackend):
         entries = self._svc._parse_index(index_path)
 
         topics: List[_Topic] = []
-        from cli_agent_orchestrator.services.memory_state import (
-            archive_line_number,
-            is_unreadable_archive,
-            read_state_topic,
-            read_topic,
-        )
-
         for entry in entries:
             if entry["scope"] != scope:
                 continue
@@ -701,8 +679,8 @@ class OkfArchiveBackend(MemoryArchiveBackend):
                 logger.debug("okf_export_missing_file key=%s", entry["key"])
                 continue
             try:
-                file_content = read_topic(wiki_file)
-            except (OSError, UnicodeError) as e:
+                file_content = wiki_file.read_text(encoding="utf-8")
+            except OSError as e:
                 logger.warning("okf_export_read_failed key=%s: %s", entry["key"], e)
                 continue
 
@@ -717,16 +695,6 @@ class OkfArchiveBackend(MemoryArchiveBackend):
                 history_start, history_end = split.history_range
                 history_text = file_content[history_start:history_end].rstrip("\n") + "\n"
 
-            history_gap = 0
-            # An earlier export's history file stays in dest, so it needs the warning too.
-            folder = entry_scope_id if scope in _NESTED_SCOPES and entry_scope_id else ""
-            older = dest / _HISTORY_DIR / folder / f"{entry['key']}.md"
-            if (include_history or older.exists()) and is_unreadable_archive(file_content):
-                logger.warning("okf_export_unreadable_state_history key=%s", entry["key"])
-                history_gap = archive_line_number(file_content)
-            if include_history and (state := read_state_topic(file_content)):
-                archived = [] if history_gap else state.archived()
-                history_text = "".join(archived + state.live[:-1])
             gated = self._apply_secret_gate(entry["key"], latest_text, history_text, redact, report)
             if gated is None:
                 continue
@@ -745,7 +713,6 @@ class OkfArchiveBackend(MemoryArchiveBackend):
                     updated_iso=memory.updated_at.strftime(_ISO_FORMAT),
                     body=latest_text,
                     history=history_text,
-                    history_gap=history_gap,
                 )
             )
         return topics
@@ -906,23 +873,11 @@ class OkfArchiveBackend(MemoryArchiveBackend):
     def _render_index(self, topics: List[_Topic]) -> str:
         """Regenerate ``index.md`` in OKF line form — a pure function of the set."""
         lines = ["# Index", ""]
-        ordered = sorted(topics, key=lambda t: t.rel_path)
-        for topic in ordered:
+        for topic in sorted(topics, key=lambda t: t.rel_path):
             line = f"* [{topic.key}]({topic.rel_path})"
             if topic.description:
                 line += f" - {topic.description}"
             lines.append(line)
-        if gaps := [t for t in ordered if t.history_gap]:
-            # Fixed text: whether this run kept an older file would change the next export.
-            lines += [
-                "",
-                "## History may be incomplete",
-                "",
-                "A line number is for the note's file in the memory store, not in this bundle. "
-                "If the export folder already had a history file for a note, that file was kept.",
-                "",
-            ]
-            lines += [f"* `{t.rel_path}`: {t.history_hint()}" for t in gaps]
         return "\n".join(lines).rstrip() + "\n"
 
     @staticmethod
@@ -995,7 +950,6 @@ def export_bundle_to_tar(
     The ``-o out.tar.gz`` convenience wrapper (D2): the same directory
     writer runs into a temp dir which is then tar'd — no separate archive
     code path. The file target is validated with ``allow_file=True``.
-    An existing file is not replaced if a history may be incomplete.
     """
     target = resolve_and_validate_path(
         str(tar_path), allow_create=True, allow_file=True, description="Export archive target"
@@ -1016,18 +970,7 @@ def export_bundle_to_tar(
             ti.mtime = 0
             return ti
 
-        try:
-            raw = open(target, "xb" if report.incomplete_history else "wb")
-        except FileExistsError:
-            notes = "\n".join(
-                f"  '{rel_path}': {hint}"
-                for rel_path, hint in sorted(report.incomplete_history.items())
-            )
-            raise ValueError(
-                f"{tar_path} already exists and was not replaced, because it may hold history "
-                f"that this export can't read. Choose another file name.\n{notes}"
-            ) from None
-        with raw:
+        with open(target, "wb") as raw:
             with gzip.GzipFile(fileobj=raw, mode="wb", mtime=0) as gz:
                 with tarfile.open(fileobj=gz, mode="w") as tar:
                     for member in sorted(tmp_path.rglob("*")):

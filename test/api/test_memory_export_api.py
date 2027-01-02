@@ -84,35 +84,6 @@ class TestExportEndpointStream:
         with tarfile.open(fileobj=io.BytesIO(response.content), mode="r:gz") as tar:
             assert sorted(tar.getnames()) == ["index.md", "manifest.md"]
 
-    def test_incomplete_histories_are_counted_in_a_header_and_named_in_the_bundle(
-        self, client, real_service
-    ):
-        def get(query):
-            with patch(ENABLED_TARGET, return_value=True):
-                response = client.get(f"/memory/export?scope=global{query}")
-            assert response.status_code == 200
-            with tarfile.open(fileobj=io.BytesIO(response.content), mode="r:gz") as tar:
-                return response, tar.extractfile("index.md").read().decode("utf-8")
-
-        asyncio.run(real_service.store(content="Fine.", scope="global", key="healthy"))
-        response, index = get("&include_history=true")
-        assert "X-CAO-Incomplete-History" not in response.headers
-        assert index == "# Index\n\n* [healthy](healthy.md) - Fine.\n"
-
-        damaged = "```\n<!-- cao-state-history: damaged -->\n```"
-        for key in ("gap-one", "gap-two"):
-            asyncio.run(real_service.store(content=damaged, scope="global", key=key))
-        response, index = get("&include_history=true")
-        assert response.headers["X-CAO-Incomplete-History"] == "2"
-        assert "gap-" not in str(response.headers)
-        section = index.split("\n## History may be incomplete\n")[1]
-        assert "* `gap-one.md`: line " in section and "* `gap-two.md`: line " in section
-        assert "healthy" not in section
-
-        response, index = get("")
-        assert "X-CAO-Incomplete-History" not in response.headers
-        assert "History may be incomplete" not in index
-
 
 class TestExportEndpointAuth:
     """B1 — export carries the read-floor scope dependency (mirrors test_scope_coverage)."""

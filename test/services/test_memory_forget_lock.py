@@ -12,7 +12,7 @@ import multiprocessing as mp
 import shutil
 import threading
 from pathlib import Path
-from typing import IO, Any
+from typing import Any
 
 import pytest
 from sqlalchemy import create_engine
@@ -118,19 +118,19 @@ def _store_read_worker(
     """Pause after is_update=True and before the topic read."""
     svc = _service(Path(base_dir), Path(db_path))
     wiki = svc.get_wiki_path("global", None, key)
-    real_open = Path.open
+    real_read_text = Path.read_text
     fired = False
 
-    def pausing_open(self: Path, mode: str = "r", *args: Any, **kwargs: Any) -> IO[Any]:
+    def pausing_read_text(self: Path, *args: Any, **kwargs: Any) -> str:
         nonlocal fired
-        if mode.startswith("r") and self == wiki and not fired:
+        if self == wiki and not fired:
             fired = True
             paused.set()
             if not resume.wait(30):
                 raise RuntimeError("store resume timed out")
-        return real_open(self, mode, *args, **kwargs)
+        return real_read_text(self, *args, **kwargs)
 
-    Path.open = pausing_open  # type: ignore[method-assign,assignment]
+    Path.read_text = pausing_read_text  # type: ignore[method-assign]
     try:
         memory = asyncio.run(
             svc.store(

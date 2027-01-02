@@ -1384,5 +1384,3 @@ TERMINAL_GROUP_ELEMENT_MAX_LEN = 128
 
 # Optional launch evidence carried in delegation responses.
 DECISION_RESPONSE_HEADER = "X-CAO-Decision"
-# GET /memory/export: how many notes may have an incomplete history. A number, never a name.
-INCOMPLETE_HISTORY_RESPONSE_HEADER = "X-CAO-Incomplete-History"

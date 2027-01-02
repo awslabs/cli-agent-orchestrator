@@ -128,41 +128,6 @@ def test_delete_source_requires_apply_and_second_confirmation(tmp_path, svc) -> 
         _migrate(svc, fixture, apply=True, delete_source=True)
 
 
-@pytest.mark.parametrize(
-    "pattern, replacement",
-    [
-        (r"$", r""),
-        (r" -->$", r" --> "),
-        (r"(history: \S+) \d+", r"\1 invalid"),
-        (r"(history: \S+) \d+", r"\1 0"),
-        (r"\S+ -->$", r"! -->"),
-        (r"^", r"  "),
-        (r"^", r"## Notes\n"),
-    ],
-    ids=["readable", "space", "count", "zero", "archive", "indent", "heading"],
-)
-def test_retyped_state_history_stays_in_the_native_file(
-    tmp_path, svc, pattern, replacement
-) -> None:
-    from cli_agent_orchestrator.services import settings_service
-
-    fixture = build_vault_fixture(tmp_path)
-    settings_service.set_memory_setting("state.replace", True)
-    asyncio.run(svc.store("Was waiting.", scope="global", key="status", kind="state"))
-    _store(svc, "status", "Now running.")
-    asyncio.run(svc.store("A known fact.", scope="global", key="status", kind="fact"))
-    path = svc.get_wiki_path("global", None, "status")
-    text = path.read_text(encoding="utf-8")
-    [marker] = [line for line in text.splitlines() if "cao-state-history" in line]
-    path.write_text(text.replace(marker, re.sub(pattern, replacement, marker)), encoding="utf-8")
-    before = path.read_bytes()
-    report = _migrate(svc, fixture, apply=True, delete_source=True, confirm_delete_source=True)
-    assert list(report.errors) == ["status"]
-    assert report.errors["status"].startswith("vault migration cannot preserve state history: line")
-    assert report.deleted_source == report.migrated == 0
-    assert path.read_bytes() == before
-
-
 def test_confirmed_delete_source_removes_native_only_after_a_successful_write(
     tmp_path, svc
 ) -> None:
@@ -275,42 +240,6 @@ def test_header_lines_of_cao_do_not_move(tmp_path, svc) -> None:
     moved = (fixture.root / "CAO" / "plain.md").read_text(encoding="utf-8")
     assert "<!--" not in moved and "# plain\n" not in moved
     assert moved.endswith(entries.lstrip("\n"))
-
-
-@pytest.mark.parametrize("line_end", ["\n", "\r\n"], ids=["lf", "crlf"])
-@pytest.mark.parametrize(
-    "above, heading",
-    [("", ""), ("", " checked by hand"), ("\nRead this first.\n", "")],
-    ids=["as-saved", "edited-heading", "text-above"],
-)
-def test_the_history_line_of_a_former_state_note_does_not_move(
-    tmp_path, svc, above, heading, line_end
-) -> None:
-    """The line without earlier texts stays behind; every visible text moves."""
-    from cli_agent_orchestrator.services import settings_service
-
-    fixture = build_vault_fixture(tmp_path)
-    settings_service.set_memory_setting("state.replace", True)
-    asyncio.run(svc.store("First text.", scope="global", key="status", kind="state"))
-    asyncio.run(svc.store("Second text.", scope="global", key="status", kind="fact"))
-    settings_service.set_memory_setting("state.replace", False)
-    for text in ("Second text.", "Third text."):
-        asyncio.run(svc.store(text, scope="global", key="status", kind="fact"))
-    source = svc.get_wiki_path("global", None, "status")
-    text = source.read_text(encoding="utf-8")
-    text = re.sub(r"(?m)^(## \S+)$", lambda match: match[1] + heading, text, count=1)
-    text = text.replace("\n<!-- cao-state-history:", above + "\n<!-- cao-state-history:", 1)
-    source.write_bytes(text.replace("\n", line_end).encode())
-    entries = text[text.index("\n## ") + 1 :].replace("\n", line_end)
-
-    report = _migrate(svc, fixture, apply=True)
-
-    assert (report.migrated, report.errors) == (1, {})
-    moved = (fixture.root / "CAO" / "status.md").read_bytes().decode()
-    assert "cao-state-history" not in moved and "<!--" not in moved
-    assert moved.endswith(entries)
-    assert ("Read this first." in moved) is bool(above)
-    assert all(f"{word} text." in moved for word in ("First", "Second", "Third"))
 
 
 def test_text_above_the_first_entry_that_does_not_fit_is_a_named_loss(tmp_path, svc) -> None:
