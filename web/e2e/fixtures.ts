@@ -12,8 +12,27 @@ const RECORDED: Recorded = JSON.parse(
   readFileSync(fileURLToPath(new URL('./fixtures/api.json', import.meta.url)), 'utf8'),
 )
 
+// The backlog of the Tasks page, written by hand. It is off unless a test calls mockBacklog.
+export const BACKLOG = JSON.parse(
+  readFileSync(fileURLToPath(new URL('./fixtures/backlog.json', import.meta.url)), 'utf8'),
+)
+
+/** Turns the backlog on, after mockApi. `refused` answers as the server does behind a proxy. */
+export async function mockBacklog(page: Page, { refused = false, overview = BACKLOG.overview } = {}): Promise<string[]> {
+  const calls: string[] = []
+  await page.clock.setFixedTime(new Date(BACKLOG.now))
+  await page.route(url => url.pathname.startsWith('/backlog/'), route => {
+    const path = new URL(route.request().url()).pathname
+    calls.push(`${route.request().method()} ${path}`)
+    if (refused) return route.fulfill({ status: 403, json: { detail: 'direct local backlog access required' } })
+    const json = { status: BACKLOG.status, workplaces: BACKLOG.workplaces, overview }[path.split('/').pop()!]
+    return json ? route.fulfill({ json }) : route.fulfill({ status: 404, json: { detail: 'Not Found' } })
+  })
+  return calls
+}
+
 // Path prefixes the UI calls on cao-server (mirrors vite.config.ts's dev proxy).
-const API = /^\/(health|sessions|terminals|agents|settings|flows|memory|graph|workflows|fleet|plugins|skills)(\/|$)/
+const API = /^\/(health|sessions|terminals|agents|settings|flows|memory|graph|workflows|fleet|plugins|skills|backlog)(\/|$)/
 
 // The recorded timestamps are from 2026-11-30 around 08:40Z; freezing "now"
 // a few minutes later keeps every relative time ("5m ago") stable.

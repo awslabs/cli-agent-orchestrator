@@ -30,6 +30,11 @@ vi.mock('../components/FlowsPanel', () => ({ FlowsPanel: () => <div data-testid=
 vi.mock('../components/SettingsPanel', () => ({ SettingsPanel: () => <div data-testid="panel">settings</div> }))
 vi.mock('../components/MemoryPanel', () => ({ MemoryPanel: () => <div data-testid="panel">memory</div> }))
 vi.mock('../components/WorkflowsPanel', () => ({ WorkflowsPanel: () => <div data-testid="panel">workflows</div> }))
+vi.mock('../components/TasksPanel', () => ({
+  TasksPanel: ({ onOpenAgent }: { onOpenAgent: (id: string) => void }) => (
+    <div data-testid="panel">tasks<button onClick={() => onOpenAgent('alpha001')}>open task agent</button></div>
+  ),
+}))
 vi.mock('../components/WorkspacePanel', () => ({ WorkspacePanel: () => <div data-testid="panel">workspace</div> }))
 vi.mock('../components/PluginsPanel', () => ({ PluginsPanel: () => <div data-testid="panel">plugins</div> }))
 vi.mock('../components/mobile/InboxScreen', () => ({
@@ -52,9 +57,12 @@ const okJson = (data: unknown) => ({
   json: () => Promise.resolve(data), text: () => Promise.resolve(JSON.stringify(data)),
 })
 
-function stubFetch(memoryEnabled: boolean) {
+const refuse = (status: number) => ({ ...okJson({ detail: 'x' }), ok: false, status, statusText: 'x' })
+
+function stubFetch(memoryEnabled: boolean, backlog: unknown = refuse(404)) {
   vi.stubGlobal('fetch', vi.fn(async (url: string) => {
     if (url.includes('/health')) return okJson({ status: 'ok', components: {} })
+    if (url.includes('/backlog/status')) return backlog
     if (url.includes('/settings/memory')) return okJson({ enabled: memoryEnabled })
     return okJson([])
   }))
@@ -73,9 +81,9 @@ function goHash(hash: string) {
   })
 }
 
-async function renderApp(hash = '', memoryEnabled = false) {
+async function renderApp(hash = '', memoryEnabled = false, backlog?: unknown) {
   setHash(hash)
-  stubFetch(memoryEnabled)
+  stubFetch(memoryEnabled, backlog)
   render(<App />)
   await act(async () => { await Promise.resolve(); await Promise.resolve() })
 }
@@ -92,6 +100,57 @@ afterEach(() => {
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
   setHash('')
+})
+
+describe('the Tasks page in the menu', () => {
+  const on = okJson({ mode: 'effective' })
+  const tab = () => screen.queryByRole('tab', { name: /Tasks/ })
+
+  it('is not in the menu while the backlog is off, and a saved link still opens it', async () => {
+    await renderApp()
+    expect(tab()).toBeNull()
+    goHash('#/more')
+    expect(screen.queryByRole('button', { name: /^Tasks/ })).toBeNull()
+    goHash('#/tasks')
+    expect(panel()).toContain('tasks')
+  })
+
+  it.each([['on', on], ['waiting for tasks.enabled', okJson({ mode: 'diagnostic' })], ['refused', refuse(403)], ['without a login', refuse(401)]])(
+    'is the last tab while the backlog is %s', async (_name, backlog) => {
+      await renderApp('', true, backlog)
+      const tabs = screen.getAllByRole('tab')
+      expect(tabs[tabs.length - 1]).toHaveTextContent('Tasks')
+      // The shortcuts of the other tabs did not move; Tasks has the next number.
+      fireEvent.keyDown(window, { key: '8', altKey: true })
+      expect(panel()).toBe('workspace')
+      fireEvent.keyDown(window, { key: '9', altKey: true })
+      expect(panel()).toContain('tasks')
+    })
+
+  it('stays out of the menu when the answer is a web page or an error', async () => {
+    await renderApp('', false, { ...okJson(null), text: async () => '<!doctype html>' })
+    expect(tab()).toBeNull()
+    cleanup()
+    await renderApp('', false, refuse(500))
+    expect(tab()).toBeNull()
+  })
+
+  it('is the first row of More on a phone', async () => {
+    await renderApp('#/more', false, on)
+    const list = screen.getByRole('list', { name: 'More pages' })
+    expect(list.querySelector('button')).toHaveTextContent('Tasks')
+    fireEvent.click(screen.getByRole('button', { name: /^Tasks/ }))
+    expect(window.location.hash).toBe('#/tasks')
+    expect(screen.getByTestId('screen-title')).toHaveTextContent('Tasks')
+    expect(screen.getByRole('button', { name: 'More' })).toHaveAttribute('aria-current', 'page')
+  })
+
+  it('opens an agent from a task', async () => {
+    await renderApp('#/tasks', false, on)
+    fireEvent.click(screen.getByRole('button', { name: 'open task agent' }))
+    expect(screen.getByTestId('agent')).toHaveTextContent('agent alpha001')
+    expect(window.location.hash).toBe('#/agent/alpha001')
+  })
 })
 
 describe('tab routes', () => {

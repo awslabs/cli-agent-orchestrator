@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, Suspense } from 'react'
-import { api } from './api'
+import { api, type ApiError } from './api'
 import { useStore } from './store'
 import { ErrorBoundary } from './components/ErrorBoundary'
 import { DashboardHome } from './components/DashboardHome'
@@ -11,6 +11,7 @@ import { SettingsPanel } from './components/SettingsPanel'
 import { WorkflowsPanel } from './components/WorkflowsPanel'
 import { PluginsPanel } from './components/PluginsPanel'
 import { WorkspacePanel } from './components/WorkspacePanel'
+import { TasksPanel } from './components/TasksPanel'
 import { PLUGINS_TAB_ENABLED } from './featureFlags'
 import { CaoMark } from './components/CaoMark'
 import { AgentDetail, type AgentView } from './components/mobile/AgentDetail'
@@ -19,7 +20,7 @@ import { MoreScreen, type MoreItem } from './components/mobile/MoreScreen'
 import { InboxScreen } from './components/mobile/InboxScreen'
 import { usePoller } from './hooks/usePoller'
 import { parseRoute, primaryFor, routeHash, type ShellKey, type TabKey } from './router'
-import { Bot, Home, Clock, Settings, Brain, Workflow, Puzzle, PanelsTopLeft, CheckCircle, XCircle, Info, Wifi, WifiOff, Package } from 'lucide-react'
+import { Bot, Home, Clock, Settings, Brain, Workflow, Puzzle, PanelsTopLeft, CheckCircle, XCircle, Info, Wifi, WifiOff, Package, ListChecks } from 'lucide-react'
 
 // Kept in step with <title> in web/index.html, which shows before the app loads.
 const APP_TITLE = 'CLI Agent Orchestrator'
@@ -47,11 +48,12 @@ const TABS: { key: TabKey; label: string; icon: React.ReactNode }[] = [
   { key: 'plugins', label: 'Plugins', icon: <Puzzle size={16} /> },
   // Appended last so the Alt+N numbers of the existing tabs do not shift.
   { key: 'workspace', label: 'Workspace', icon: <PanelsTopLeft size={16} /> },
+  { key: 'tasks', label: 'Tasks', icon: <ListChecks size={16} /> },
 ]
 
 const SCREEN_TITLE: Record<ShellKey, string> = {
   home: 'Agents', profiles: 'Profiles', agents: 'Sessions', flows: 'Flows', settings: 'Settings',
-  memory: 'Memory', workflows: 'Workflows', plugins: 'Plugins', workspace: 'Workspace',
+  memory: 'Memory', workflows: 'Workflows', plugins: 'Plugins', workspace: 'Workspace', tasks: 'Tasks',
   inbox: 'Inbox', more: 'More', new: 'New agent',
 }
 const MORE_DESCRIPTION: Partial<Record<TabKey, string>> = {
@@ -59,6 +61,7 @@ const MORE_DESCRIPTION: Partial<Record<TabKey, string>> = {
   flows: 'Scheduled flows', settings: 'Agent folders and server access', memory: 'Stored memories',
   workflows: 'Workflows and their runs', plugins: 'Agent plugins',
   workspace: 'Terminals side by side; best on a larger screen',
+  tasks: 'What waits for you, and what is going on',
 }
 
 // What a hash shows (see router.ts): a tab, and maybe one agent's screen on top
@@ -174,6 +177,8 @@ export default function App() {
   // Default false (fail-closed): a dead backend hides the tab rather than showing a broken panel
   const [memoryEnabled, setMemoryEnabled] = useState(false)
   const [memoryKnown, setMemoryKnown] = useState(false)
+  // The backlog is off by default. A refused read still shows the tab: the page then says why.
+  const [tasksEnabled, setTasksEnabled] = useState(false)
   const { sessions, connected, fetchSessions } = useStore()
   // Subscribed (not just read via getState) so the tab strip re-renders
   // and visibly reflects the refusal while a save owns navigation --
@@ -182,18 +187,20 @@ export default function App() {
   const navLocked = useStore(s => s.navLockCount > 0)
   const modalOpen = useStore(s => s.modalCount > 0)
 
-  // Two independent gates, both fail-closed. Memory is a runtime capability
-  // check; Plugins is the build-time graduation gate (#1393) and mirrors
+  // Three independent gates, all fail-closed. Memory and Tasks are runtime capability
+  // checks; Plugins is the build-time graduation gate (#1393) and mirrors
   // `hidden=True` on the Click group and `Policy::Hidden` on the TUI rows.
   const fullBleed = tab === 'workspace'
 
   const visibleTabs = TABS.filter(
-    t => (t.key !== 'memory' || memoryEnabled) && (t.key !== 'plugins' || PLUGINS_TAB_ENABLED)
+    t => (t.key !== 'memory' || memoryEnabled) && (t.key !== 'plugins' || PLUGINS_TAB_ENABLED) && (t.key !== 'tasks' || tasksEnabled)
   )
   const moreItems: MoreItem[] = visibleTabs.filter(t => t.key !== 'home').map(t => ({
     key: t.key, label: t.key === 'agents' ? 'Sessions' : t.label,
     description: MORE_DESCRIPTION[t.key], icon: t.icon,
   }))
+  // Tasks leads the phone list: it is what a phone user looks for. The tab strip keeps it last.
+  moreItems.sort((a, b) => Number(b.key === 'tasks') - Number(a.key === 'tasks'))
   const desktopPhoneRoute = desktop && (tab === 'inbox' || tab === 'more')
   const stripTab = tab === 'new' ? 'agents' : desktopPhoneRoute ? 'home' : tab
 
@@ -227,6 +234,9 @@ export default function App() {
       .then(s => setMemoryEnabled(s.enabled))
       .catch(() => {})
       .finally(() => setMemoryKnown(true))
+    api.getBacklogStatus()
+      .then(s => setTasksEnabled(typeof s?.mode === 'string'))
+      .catch(e => setTasksEnabled([401, 403].includes((e as ApiError).status ?? 0)))
   }, [])
 
   // Back, forward and edited hashes follow the same rules as a tab click: a
@@ -282,7 +292,7 @@ export default function App() {
     }
     window.addEventListener('keydown', handler)
     return () => window.removeEventListener('keydown', handler)
-  }, [memoryEnabled])
+  }, [memoryEnabled, tasksEnabled])
 
   return (
     <div className={`bg-[#0f0f14] text-gray-200 ${fullBleed ? 'h-screen max-lg:h-dvh flex flex-col overflow-hidden' : 'min-h-screen'}`}>
@@ -382,6 +392,7 @@ export default function App() {
             {tab === 'workflows' && <WorkflowsPanel />}
             {tab === 'plugins' && PLUGINS_TAB_ENABLED && <PluginsPanel />}
             {tab === 'workspace' && <WorkspacePanel />}
+            {tab === 'tasks' && <TasksPanel onOpenAgent={openAgent} />}
             {tab === 'inbox' && !desktopPhoneRoute && <InboxScreen onOpenAgent={openAgent} />}
             {tab === 'more' && !desktopPhoneRoute && <MoreScreen items={moreItems} locked={navLocked} onNavigate={requestTabChange} />}
             </>}

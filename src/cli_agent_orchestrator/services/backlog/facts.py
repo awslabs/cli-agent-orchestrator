@@ -48,7 +48,8 @@ def validated_hash(check: dict | None, root: str) -> str | None:
         return None
     try:
         return validate_check(check, root, BACKLOG_KINDS)
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
+        # Python 3.12 follows links by recursion, so a long chain of them ends in RecursionError.
         return None
 
 

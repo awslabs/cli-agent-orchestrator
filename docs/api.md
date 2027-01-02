@@ -263,8 +263,8 @@ access rule of the other backlog reads: the same readers, with the same scopes, 
 |---|---|
 | `workplace`, `computed_at`, `counts` | The name, when the last refresh ran (epoch ms, or null before the first), and the number of items per state |
 | `needs_you` | Everything that waits for the user, with no cap |
-| `open` | Up to 500 items that are not `done` or `cancelled`, highest priority first, then by key |
-| `open_truncated` | True when there are more open items than that. `counts` is always complete |
+| `open` | The first 500 items that are not `done` or `cancelled`, highest priority first, then by key, and every `late` item after them |
+| `open_truncated` | True when an open item is missing from `open`. `counts` is always complete |
 | `done` | The last 10 done items, newest first: `item_id`, `key`, `title` and `done_at` |
 
 Each open item has `item_id`, `key`, `title`, `group`, `state`, `rule`, `ready_since` and
@@ -287,19 +287,24 @@ only a wake pass finds. A row for an item also has its `title`, and:
 
 | Field | Meaning |
 |---|---|
-| `ask` | For `person_accept`, what the check asks |
+| `ask`, `asks` | For `person_accept`, the first question that the check asks, and all of them: one acceptance answers them all |
 | `approves` | For `approval_required`, how many items the approval covers |
-| `without_check` | For `approval_required`, the title of a covered item that has no check, or null. The server refuses the approval until it has one |
+| `without_check`, `without_check_key` | For `approval_required`, the title and key of a covered item that has no check, or null. The server refuses the approval until it has one |
+| `invalid_check`, `invalid_check_key` | For `approval_required`, the title and key of a covered item whose check is no longer valid, for example because its path now leads out of the workplace, or null. The server refuses the approval until it has a valid one |
+| `not_checked` | For `approval_required`, true when this answer did not look at the row's checks, so `invalid_check` is null. One answer looks at up to 200 conditions, and a row that needs more than are left is skipped. The server looks at them when the approval runs, and refuses it if one is not valid |
+| `no_group_command` | For `approval_required`, true when the group's name has a character that CAO [puts in no command](backlog.md#what-needs-you). Approve its items by key |
 
-A row has an `action` only if the server would accept that command from this reader. The local
-operator gets every command, except an approval that `without_check` blocks. With an identity
-provider, a login gets only the `release` of a hold that it filed itself, and only with write or
-admin scope. All its other rows come without `action`: the server takes a release from the filer or
-the local operator, and the other commands from the local operator only.
+A row has an `action` only if the server takes that command from this reader. The local
+operator gets every command, except an approval that `without_check`, `invalid_check` or
+`no_group_command` blocks. An approval with `not_checked` can still be refused.
+With an identity provider, a login gets only the `release` of a hold that it filed itself, and only
+with write or admin scope. All its other rows come without `action`: the server takes a release from
+the filer or the local operator, and the other commands from the local operator only.
 
-The caps are 500 items in `open`, 5 `dependencies` and 5 `holds` on each of them, and 10 items in
-`done`. `needs_you` has no cap, so the answer grows with what waits for the user. It can also show
-a hold on the user that the single item leaves out, because that read stops at 200 holds.
+The caps are 500 items in `open` besides the late ones, 5 `dependencies` and 5 `holds` on each of
+them, and 10 items in `done`. `needs_you` and the late items have no cap, so the answer grows with
+them. `needs_you` can also show a hold on the user that the single item leaves out, because that read
+stops at 200 holds.
 
 Titles, asks, reasons, groups and hold texts were written by people or agents. Show them as
 plain text.

@@ -1,6 +1,7 @@
 """The backlog's two reads for a page: the list of workplaces, and one workplace at a glance."""
 
 import json
+import os
 import sqlite3
 from contextlib import contextmanager
 from test.api.test_backlog import (  # noqa: F401
@@ -378,6 +379,32 @@ def test_late_is_shown_only_while_wakes_are_active(cao, tmp_path, clock, wake):
             assert row["late"]["reason"] == "ready_too_long"
 
 
+def test_a_late_task_is_shown_past_the_cap(cao, tmp_path, clock, monkeypatch):
+    """Nothing else on the page names it, so the cap must not hide it."""
+    monkeypatch.setattr(overview_service, "OPEN_LIMIT", 1)
+    _, settings, _ = cao
+    configure_wakes(settings, DRY)
+    with client() as api:
+        small(api, tmp_path, clock, "old", "slow", bound=False)
+        tick(api, clock, 7 * 3_600)
+        for key in ("new", "top"):
+            add(api, key, priority=5)
+            approval(api, key)
+        refresh(api)
+        found = overview(api)
+        assert [(row["key"], bool(row["late"])) for row in found["open"]] == [
+            ("new", False),
+            ("old", True),
+            ("slow", True),
+        ]
+        assert found["counts"] == {"ready": 4}
+        assert found["open_truncated"] is True
+        monkeypatch.setattr(overview_service, "OPEN_LIMIT", 2)
+        found = overview(api)
+    assert [row["key"] for row in found["open"]] == ["new", "top", "old", "slow"]
+    assert found["open_truncated"] is False
+
+
 def test_what_needs_the_user_is_never_cut_by_a_cap(isolated, tmp_path, clock, monkeypatch):
     """With wakes off and attempts never on: older holds and a full list leave the question in."""
     monkeypatch.setattr(overview_service, "OPEN_LIMIT", 1)
@@ -462,6 +489,8 @@ def test_an_approval_says_how_many_and_names_the_one_that_blocks_it(isolated, tm
         refresh(api)
         (row,) = overview(api)["needs_you"]
         assert (row["approves"], row["without_check"]) == (3, "Bare")
+        assert row["without_check_key"] == "bare"
+        assert row["invalid_check"] is row["invalid_check_key"] is None
         assert "action" not in row
         refused = submit(api, "approve", group="release")
         refresh(api)
@@ -471,10 +500,164 @@ def test_an_approval_says_how_many_and_names_the_one_that_blocks_it(isolated, tm
         refresh(api)
         (row,) = overview(api)["needs_you"]
         assert (row["approves"], row["without_check"]) == (3, None)
-        assert row["action"] == "cao backlog approve --workplace demo --group release"
+        assert row["action"] == "cao backlog approve --workplace demo --group=release"
         approval(api, "checked")
         refresh(api)
         assert needs(api)["approval_required"]["approves"] == 2
+
+
+@pytest.mark.parametrize("group", [None, "release"])
+def test_an_approval_has_no_command_once_a_check_no_longer_validates(isolated, tmp_path, group):
+    """A check was valid when it was set, but its path now leads out of the workplace."""
+    _, settings = isolated
+    configure(settings)
+    grouped = {} if group is None else {"group": group}
+    root = tmp_path / "project"
+    root.mkdir()
+    with client() as api:
+        register(api, root)
+        add(api, "moved", **grouped)
+        if group is not None:
+            add(api, "fine", {"kind": "artifact_present@1", "path": "other"}, **grouped)
+        refresh(api)
+        (row,) = overview(api)["needs_you"]
+        assert (row["without_check"], row["invalid_check"]) == (None, None)
+        assert row["action"].startswith("cao backlog approve ")
+
+        (root / "artifact").symlink_to(tmp_path / "elsewhere")
+        (row,) = overview(api)["needs_you"]
+        assert (row["without_check"], row["invalid_check"]) == (None, "Item moved")
+        assert (row["without_check_key"], row["invalid_check_key"]) == (None, "moved")
+        assert "action" not in row
+        refused = submit(api, "approve", **(grouped or {"key": "moved"}))
+        refresh(api)
+        receipt = api.get(f"{WORKPLACE}/requests/{refused['request_id']}").json()
+        assert (receipt["status"], receipt["reason"]) == ("rejected", "invalid_check")
+
+        submit(api, "set_check", key="moved", check={"kind": "artifact_present@1", "path": "new"})
+        refresh(api)
+        (row,) = overview(api)["needs_you"]
+        assert row["invalid_check"] is None
+        assert row["action"].startswith("cao backlog approve ")
+
+
+def test_a_check_that_cannot_be_read_blocks_only_its_own_approval(isolated, tmp_path, monkeypatch):
+    """Python 3.12 follows links by recursion, so a long chain of them raises RecursionError."""
+    _, settings = isolated
+    configure(settings)
+    resolve = os.path.realpath
+
+    def limited(path, *args, **kwargs):
+        if str(path).endswith("deep"):
+            raise RecursionError
+        return resolve(path, *args, **kwargs)
+
+    with client() as api:
+        register(api, tmp_path)
+        add(api, "deep", {"kind": "artifact_present@1", "path": "deep"})
+        add(api, "fine")
+        refresh(api)
+        monkeypatch.setattr(os.path, "realpath", limited)
+        found = {row["key"]: row for row in overview(api)["needs_you"]}
+        assert (found["deep"]["invalid_check_key"], "action" in found["deep"]) == ("deep", False)
+        assert found["fine"]["invalid_check"] is None
+        assert found["fine"]["action"] == "cao backlog approve --workplace demo fine"
+        refused = submit(api, "approve", key="deep")
+        refresh(api)
+        receipt = api.get(f"{WORKPLACE}/requests/{refused['request_id']}").json()
+        assert (receipt["status"], receipt["reason"]) == ("rejected", "invalid_check")
+
+
+def test_one_answer_looks_at_a_fixed_number_of_conditions(isolated, tmp_path, clock, monkeypatch):
+    """A row past the limit stays, says so, and keeps its command. A big group doesn't use it up."""
+    monkeypatch.setattr(overview_service, "CONDITION_LIMIT", 3)
+    _, settings = isolated
+    configure(settings)
+    double = {"all": [ARTIFACT, PERSON]}
+    with client() as api:
+        register(api, tmp_path)
+        for key, check, group in (
+            ("big-1", double, "big"),
+            ("big-2", double, "big"),
+            ("two", double, None),
+            ("one", ARTIFACT, None),
+            ("last", ARTIFACT, None),
+        ):
+            add(api, key, check, **({"group": group} if group else {}))
+            refresh(api)
+            clock[0] += 1_000
+        validated = []
+        validate = overview_service.facts.validated_hash
+        monkeypatch.setattr(
+            overview_service.facts,
+            "validated_hash",
+            lambda check, root: validated.append(check) or validate(check, root),
+        )
+        found = overview(api)["needs_you"]
+        looked_at = list(validated)
+        submit(api, "approve", group="big")
+        refresh(api)
+        assert "big-1" not in {row["key"] for row in overview(api)["needs_you"]}
+    approve = "cao backlog approve --workplace demo"
+    assert [(row["key"], row["not_checked"], row["action"]) for row in found] == [
+        ("big-1", True, f"{approve} --group=big"),
+        ("two", False, f"{approve} two"),
+        ("one", False, f"{approve} one"),
+        ("last", True, f"{approve} last"),
+    ]
+    assert [row["approves"] for row in found] == [2, 1, 1, 1]
+    assert looked_at == [double, ARTIFACT]
+
+
+def test_a_group_past_the_limit_still_says_that_a_check_is_missing(isolated, tmp_path, monkeypatch):
+    monkeypatch.setattr(overview_service, "CONDITION_LIMIT", 0)
+    _, settings = isolated
+    configure(settings)
+    with client() as api:
+        register(api, tmp_path)
+        add(api, "checked", group="release")
+        submit(api, "add", key="bare", title="Bare", group="release")
+        refresh(api)
+        (row,) = overview(api)["needs_you"]
+    assert (row["not_checked"], row["without_check_key"]) == (True, "bare")
+    assert "action" not in row
+
+
+def test_an_acceptance_shows_every_question_it_answers(isolated, tmp_path):
+    """One acceptance passes every leaf for the same person, so no question may stay hidden."""
+    _, settings = isolated
+    configure(settings)
+    asks = ["Is the text right?", "Is it easy to read?"]
+    leaves = [PERSON | {"ask": ask} for ask in [*asks, asks[0]]]
+    with client() as api:
+        register(api, tmp_path)
+        add(api, "page", {"all": leaves})
+        approval(api, "page")
+        refresh(api)
+        row = needs(api)["person_accept"]
+    assert (row["ask"], row["asks"]) == (asks[0], asks)
+
+
+def test_the_page_can_tell_that_a_group_name_gets_no_command(isolated, tmp_path):
+    _, settings = isolated
+    configure(settings)
+    with client() as api:
+        register(api, tmp_path)
+        add(api, "a", group="my group")
+        add(api, "b", group="hidden\x03name")
+        add(api, "c")
+        add(api, "d", group="a\\'; touch PWNED; #")
+        refresh(api)
+        found = {row["key"]: row for row in overview(api)["needs_you"]}
+    assert {key: row["no_group_command"] for key, row in found.items()} == {
+        "a": False,
+        "b": True,
+        "c": False,
+        "d": True,
+    }
+    assert found["a"]["action"] == "cao backlog approve --workplace demo '--group=my group'"
+    assert "action" not in found["b"] and "action" not in found["d"]
+    assert found["d"]["group"] == "a\\'; touch PWNED; #"
 
 
 def login(monkeypatch, subject, scope="cao:write"):

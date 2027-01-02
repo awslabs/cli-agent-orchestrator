@@ -8,8 +8,11 @@ on the 3a-1 head (``test/fixtures/backlog_late_off``).
 
 import json
 import logging
+import os
 import re
+import shutil
 import sqlite3
+import subprocess
 from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -702,13 +705,13 @@ def test_every_reason_is_listed_in_order_with_its_action(cao, tmp_path, clock):
             "workplace": "demo",
             "reason": "conductor_unbound",
             "who": "user",
-            "action": "cao conductor backlog set --workplace demo <session>",
+            "action": "cao conductor backlog set --workplace demo",
         },
         item(
             "g-1",
             "approval_required",
             first,
-            cao_backlog("approve", "--group g1"),
+            cao_backlog("approve", "--group=g1"),
             ":g1",
             group="g1",
         ),
@@ -788,17 +791,62 @@ def test_one_approval_row_per_group_from_its_oldest_item(cao, tmp_path, clock):
         ("other", iso(T0 + 60 * SECOND)),
     ]
     assert found[0]["id"].endswith(":approval_required:my group")
-    # A name with a space is text, so it goes in its own field and never in the command.
-    assert found[0]["action"] == "cao backlog approve --workplace demo --group <group>"
+    assert found[0]["action"] == "cao backlog approve --workplace demo '--group=my group'"
     assert [row["group"] for row in found] == ["my group", "g2"]
-    assert found[1]["action"] == "cao backlog approve --workplace demo --group g2"
+    assert found[1]["action"] == "cao backlog approve --workplace demo --group=g2"
+
+
+@pytest.mark.parametrize("name", ["release", "my group", "my   group", "-x", "a.b_c:d/e-f 2"])
+def test_a_pasted_group_command_names_the_real_group_in_every_shell(cao, tmp_path, clock, name):
+    """People paste `action` into a shell, and not every shell follows POSIX."""
+    _, settings, _ = cao
+    configure(settings, DRY)
+    with client() as api:
+        start(api, tmp_path, clock)
+        add(api, "draft", group=name)
+        refresh(api)
+        (row,) = needs(api)
+    # A program, not a shell function: each shell defines functions in its own way.
+    stand_in = tmp_path / "bin" / "cao"
+    stand_in.parent.mkdir()
+    stand_in.write_text("#!/bin/sh\nprintf '%s\\0' \"$@\"\n")
+    stand_in.chmod(0o755)
+    env = os.environ | {"PATH": f"{stand_in.parent}{os.pathsep}{os.environ['PATH']}"}
+    shells = [s for s in ("sh", "bash", "dash", "zsh", "fish", "tcsh") if shutil.which(s)]
+    assert "sh" in shells
+    for shell in shells:
+        ran = subprocess.run([shell, "-c", row["action"]], env=env, capture_output=True, check=True)
+        words = ran.stdout.decode().split("\0")[:-1]
+        assert words == ["backlog", "approve", "--workplace", "demo", f"--group={name}"], shell
 
 
 @pytest.mark.parametrize(
-    "text", ["touch PWNED #", "echo hi\ntouch PWNED #", "$(touch PWNED)", "'; touch PWNED; '", "-x"]
+    "text",
+    [
+        # fish reads the backslash and the quote as one escaped quote, which ends the quoting.
+        "a\\'; touch PWNED; #",
+        "back\\slash",
+        "it's",
+        "wow!",
+        "$HOME",
+        "$(touch PWNED)",
+        "`touch PWNED`",
+        "a;b",
+        "touch PWNED #",
+        "<group>",
+        "~",
+        "é",
+        "a\u00a0b",
+        "echo hi\ntouch PWNED #",
+        "a\x03b",
+        "a\x1b[31mb",
+        "a\u202eb",
+    ],
 )
-def test_no_action_carries_text_an_agent_can_write(cao, tmp_path, clock, text):
-    """People paste `action` into a shell, so a hold's ask and a group stay in their own fields."""
+def test_written_text_that_a_shell_could_read_differently_gets_no_command(
+    cao, tmp_path, clock, text
+):
+    """The group and a hold's ask stay in their own fields."""
     _, settings, _ = cao
     configure(settings, DRY)
     with client() as api:
@@ -807,9 +855,10 @@ def test_no_action_carries_text_an_agent_can_write(cao, tmp_path, clock, text):
         add(api, "draft", group=text)
         refresh(api)
         approve, release = needs(api)
-    assert (approve["group"], release["ask"]) == (text, text)
-    assert approve["action"] == "cao backlog approve --workplace demo --group <group>"
-    assert release["action"] == (f"cao backlog release --workplace demo a-1 {hold['request_id']}")
+    assert (approve["reason"], approve["group"]) == ("approval_required", text)
+    assert "action" not in approve
+    assert release["ask"] == text
+    assert release["action"] == f"cao backlog release --workplace demo a-1 {hold['request_id']}"
 
 
 def test_an_approval_row_dates_from_when_the_item_entered_the_rule(cao, tmp_path, clock):
@@ -1153,6 +1202,7 @@ def test_the_needs_you_leaf_prints_rows_and_json(cao, tmp_path, clock, monkeypat
         small(api, tmp_path, clock, "a-1", bound=False)
         # A bell and a line break, then a direction override and a C1 escape: not only ASCII.
         add(api, "draft", group="g\x1b[31m\x07\n1\u202e\x9b2")
+        add(api, "odd", group="é!")
         ready(api, "held")
         submit(api, "hold", key="held", who="user", on="none", ask="Pick\n$(touch x)\u202e\x9b")
         tick(api, clock, 6 * HOUR)
@@ -1174,17 +1224,19 @@ def test_the_needs_you_leaf_prints_rows_and_json(cao, tmp_path, clock, monkeypat
         assert [line.split("  ")[:2] for line in lines if not line.startswith(" ")] == [
             ["conductor_unbound", "demo"],
             ["approval_required", "draft"],
+            ["approval_required", "odd"],
             ["user_hold", "held"],
             ["late", "a-1"],
         ]
-        assert "cao conductor backlog set --workplace demo <session>" in lines[0]
+        assert lines[0].endswith("  cao conductor backlog set --workplace demo")
         # Text someone wrote has its own line, apart from the command, with no control character.
-        assert lines[1].endswith("  cao backlog approve --workplace demo --group <group>")
-        assert lines[2] == "    group: g?[31m??1??2"
-        assert "cao backlog release --workplace demo held " in lines[3]
-        assert lines[4] == "    ask: Pick?$(touch x)??"
-        assert "(simulated)" in lines[5] and "(simulated)" not in lines[0]
-        assert len(lines) == 6
+        for line in (lines[1], lines[3]):
+            assert line.endswith("  no command for this group name: approve its items by key")
+        assert (lines[2], lines[4]) == ("    group: g?[31m??1??2", "    group: é!")
+        assert "cao backlog release --workplace demo held " in lines[5]
+        assert lines[6] == "    ask: Pick?$(touch x)??"
+        assert "(simulated)" in lines[7] and "(simulated)" not in lines[0]
+        assert len(lines) == 8
         # `list` still prints with the extra `late` field.
         listed = CliRunner().invoke(cli, ["backlog", "list", "--workplace", "demo"])
         assert listed.exit_code == 0 and "a-1  ready" in listed.output

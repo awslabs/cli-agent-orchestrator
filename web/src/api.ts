@@ -1166,6 +1166,75 @@ export interface PluginInstallBody {
   force?: boolean
 }
 
+/** `GET /backlog/status`. */
+export interface BacklogStatus { mode: string }
+
+export interface BacklogHold {
+  who: string
+  ask: string
+  referenced_item_id: string | null
+  /** A pull request or issue, such as `pr:owner/name:7:merged`. */
+  ref?: string
+}
+
+/** One open item of `GET /backlog/workplaces/{workplace}/overview`. Times are epoch ms. */
+export interface BacklogOpenItem {
+  item_id: string
+  title: string
+  group: string | null
+  state: string
+  rule: string
+  since: number
+  ready_since: number | null
+  park_reason: string | null
+  ask: string | null
+  dependencies: { key: string; title: string }[]
+  dependency_count: number
+  holds: BacklogHold[]
+  hold_count: number
+  pull_requests: { repo: string; pr: number }[]
+  attempt: { opened_at: number; assigned_at: number | null } | null
+  agent: { terminal_id: string; profile: string | null } | null
+  late?: { reason: string; simulated: boolean } | null
+}
+
+export interface BacklogOverview {
+  workplace: string
+  computed_at: number | null
+  counts: Record<string, number>
+  needs_you: BacklogNeed[]
+  open: BacklogOpenItem[]
+  open_truncated: boolean
+  done: { item_id: string; title: string; done_at: number }[]
+}
+
+/** Something that waits for the user, from the same moment as the rest of the overview. */
+export interface BacklogNeed {
+  id: string
+  reason: string
+  waiting_since: string
+  item_id?: string
+  key?: string
+  title?: string
+  group?: string
+  ask?: string
+  /** Every question that one acceptance answers. */
+  asks?: string[]
+  /** For an approval: how many items it covers, and one that has no check and one whose check is no longer valid. */
+  approves?: number
+  without_check?: string | null
+  without_check_key?: string | null
+  invalid_check?: string | null
+  invalid_check_key?: string | null
+  /** The server did not look at the checks, because the list is long. They are looked at when the approval runs. */
+  not_checked?: boolean
+  /** The group's name has characters that CAO puts in no command, so there is no `action`. */
+  no_group_command?: boolean
+  action?: string
+}
+
+const backlogPath = (workplace: string) => `/backlog/workplaces/${encodeURIComponent(workplace)}`
+
 export let sessionDescriptionRevision = 0
 export const SESSION_DESCRIPTION_READ_ATTEMPTS = 3
 
@@ -1360,6 +1429,9 @@ export const api = {
   runFlow: async (name: string) => fetchJSON<{ executed: boolean }>(`/flows/${name}/run`, { method: 'POST', timeoutMs: await createBudgetMs() }),
 
   // Memory
+  getBacklogStatus: () => fetchJSON<BacklogStatus>('/backlog/status'),
+  listBacklogWorkplaces: () => fetchJSON<{ workplaces: { slug: string }[] }>('/backlog/workplaces'),
+  getBacklogOverview: (workplace: string) => fetchJSON<BacklogOverview>(`${backlogPath(workplace)}/overview`),
   getMemoryStatus: () => fetchJSON<MemoryStatus>('/settings/memory'),
   listMemories: (filters?: { scope?: string; type?: string; scopeId?: string; limit?: number }) => {
     const params = [

@@ -15,6 +15,10 @@
 - The Inbox controls on Home and Agents show a count from one pending message.
   Those controls and the phone Inbox show the oldest wait from one minute on.
   Both values refresh with the session details.
+- The [Tasks page](../backlog.md#the-tasks-page) (`#/tasks`) shows the backlog of one workplace
+  in five parts, from what waits for the user to what was done lately. It only reads, with one
+  request per steady refresh, and shows titles, asks and reasons as plain text
+  (`web/src/components/TasksPanel.tsx`, `web/src/tasksModel.ts`).
 - Ephemeral terminals show a small marker beside the profile in Home, the agent
   panel, Workspace agent tabs and switcher, and the phone agent detail view;
   ordinary terminals have no marker.
@@ -65,6 +69,8 @@
 - Tap the phone bottom bar or open `#/inbox`, `#/more` or `#/new`. Cancel or a
   successful spawn returns by browser Back when New was opened in this page;
   a direct `#/new` link returns to Sessions without adding a history entry.
+- Open Tasks as the last desktop tab, or as the first row under More on a phone. The menu
+  leaves it out when the backlog is off; `#/tasks` says how to turn it on.
 - Look beside an ephemeral profile in the Home and agent panel lists, in the
   Workspace agent tabs or quick switcher (Alt+K, or Ctrl/Cmd+K outside a terminal),
   and in the phone agent detail view to see its `ephemeral` marker.
@@ -106,6 +112,8 @@ Expect four passing test files covering navigation, Inbox loading and failures, 
 From `web/`, run `npm run test:e2e:install` once, then
 `npx playwright test e2e/phone.spec.ts e2e/desktop.spec.ts --project=chromium-390x844 --project=desktop-1280 --project=desktop-1024 --workers=1`.
 Expect phone and desktop Chromium checks to pass against the fixture-backed production build.
+For the Tasks page, run `cd web && npm test -- src/test/tasks-panel.test.tsx`. Expect one passing
+file covering the five parts, the notices and plain text.
 To exercise the ephemeral marker, run:
 
 ```bash

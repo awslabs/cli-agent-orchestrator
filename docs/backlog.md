@@ -92,6 +92,53 @@ What to know about `cao launch --workplace`:
 To turn the backlog off, run `cao config set backlog.enabled false` and restart the
 server. Your list stays saved.
 
+## The Tasks page
+
+The [Web UI](web-ui.md) shows a workplace on its **Tasks** page: the last tab on a desktop,
+and the first row under **More** on a phone. It has five parts:
+
+| Part | What it shows |
+|---|---|
+| Waits for you | What [needs you](#what-needs-you): the question or request, since when, and the command to run, with a Copy button and what it does |
+| Being worked on | Since when, and a link to the agent while CAO can verify it |
+| Can start now | Ready items. [Late](#late-items) ones come first, with the reason |
+| Waits for something else | The other item, person, pull request or check that each one waits for |
+| Done lately | The last 10 done items |
+
+The page only reads. Copy the command and run it in your own terminal; the row says what it does.
+A question is a hold on you, and `cao backlog release` only ends that wait: neither the command nor
+the list has a place for your answer. So tell the answer to your agent first, usually the
+conductor, in its terminal or with a message.
+
+A new item with no check, or with a check that is no longer valid, can't be approved. So its row
+says what is wrong, names the item with its key, and has no command. A group whose name has special
+characters has [no command](#what-needs-you) either: its row names the group and says to approve
+each task by its key.
+
+On each refresh the page looks at up to 200 conditions of the checks that wait for approval. A row
+past that limit stays and says that its checks were not looked at. It keeps the command that it
+has: the server looks at the checks when you run it, and approves nothing if one is not valid.
+
+If one acceptance answers several questions, the row shows them all and says so. A task that waits
+for you and is late says both.
+
+Each part shows 5 items until you choose to see all of them. The page reads the list again every
+30 seconds while its browser tab is visible, and shows what the server's last refresh found. All
+parts come from one answer, so they always agree. If the connection is lost or an error passes, the
+last list stays, with a notice that says from when it is. With more than one workplace, choose one
+at the top; the browser remembers it.
+
+- The menu leaves the page out when the server says, as the Web UI loads, that the backlog is off.
+- With [wakes](#wakes) off, no item is marked late, and the page doesn't report trouble with the
+  conductor. Everything else is the same.
+- It takes the [access rule](#authorization-and-roots) of the other backlog reads. When the server
+  refuses, the page says so instead of showing a list.
+- A row has a command only if the server would accept it from you. With an identity provider, that is
+  only `release`, for a hold that your login filed itself, and only with write or admin scope.
+- What waits for you and what is late has no cap. The other parts hold the first 500 open items
+  together. If one is missing, the page says so and how to list them all, and its first sentence
+  counts only the items it shows.
+
 ## Enable and run it by hand
 
 Set both flags in the server's settings.json and restart.
@@ -1351,15 +1398,21 @@ with `invalid_check`, for its whole group too. Give it a check first with
 `cao backlog set-check`.
 
 Each row has `kind` (`backlog_item` or `backlog_workplace`), `id`,
-`waiting_since` (ISO 8601, UTC), `workplace`, `reason`, `who` and `action`, and
-an item's row also has `item_id` and `key`. In a dry run a `late` row has
-`"simulated": true`. `action` is a command built only from checked ids, so it is
-safe to paste. Text that a person or an agent wrote is never in it: a `user_hold`
-row has the hold's `ask`, and a group's approval row has its `group`. A group name
-goes into the command only if it starts with a letter or digit and has only
-letters, digits and `._:/-`. Any other name shows as `<group>`, for you to fill
-in. The text output prints `group` and `ask` on their own line and
-shows control characters as `?`. The shared [`GET /needs-you`](api.md#events-and-ag-ui)
+`waiting_since` (ISO 8601, UTC), `workplace`, `reason` and `who`, and an item's row
+also has `item_id` and `key`. Every row has `action` too, except the approval row of
+some groups, as described below. In a dry run a `late` row has `"simulated": true`.
+
+`action` is a command to paste unchanged into your shell. It is built from checked
+ids and, for a group, from the group's real name, as one `--group=<name>` argument.
+Shells such as bash, fish and tcsh don't all read quoted text the same way. So a
+group gets a command only if its name has nothing but ASCII letters, digits, spaces
+and `.`, `_`, `:`, `/` or `-`. The row of any other group has no `action`: approve
+its items by key, with `cao backlog approve --workplace SLUG KEY`. Its `group` still has
+the name, and its `key` is the oldest item that waits.
+
+A hold's `ask` is never in `action`: the row has it in its own field, as a group's
+approval row has its `group`. The text output prints `group` and `ask` on their own
+line and shows control characters as `?`. The shared [`GET /needs-you`](api.md#events-and-ag-ui)
 lists the rows too, as `kind`, `id` and `waiting_since` only, when
 `backlog.wake.needs_you_feed` is `true`. It is off by default.
 

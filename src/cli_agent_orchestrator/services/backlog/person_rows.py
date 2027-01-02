@@ -30,21 +30,30 @@ REASONS = (
 )
 
 
-# The only group names a command may hold. Any other name is text, and the row carries it apart.
-_PLAIN_GROUP = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/-]*")
+# The only group names that go into a command. Plain or in single quotes, sh, bash, zsh, fish and
+# tcsh all read these characters the same. They differ on others, such as a backslash or `!`.
+_COMMAND_GROUP = re.compile(r"[A-Za-z0-9 ._:/-]+")
 
 
-def command(leaf: str, slug: str, *arguments: str, group: str | None = None) -> str:
-    """A `cao backlog` line to paste, built from validated ids and never from written text.
+def command(leaf: str, slug: str, *arguments: str) -> str:
+    """A `cao backlog` line that works when pasted unchanged into a shell.
 
-    A key may start with `-`, so it never reads as an option. A group may be any text, so one that
-    doesn't look like an id is left for the reader to fill in.
+    It is built from validated ids, which no shell reads differently. A key may start with `-`, so
+    it never reads as an option.
     """
     end = ["--"] if any(argument.startswith("-") for argument in arguments) else []
-    line = shlex.join(["cao", "backlog", leaf, "--workplace", slug, *end, *arguments])
-    if group is None:
-        return line
-    return f"{line} --group {group if _PLAIN_GROUP.fullmatch(group) else '<group>'}"
+    return shlex.join(["cao", "backlog", leaf, "--workplace", slug, *end, *arguments])
+
+
+def approve_group(slug: str, group: str) -> str | None:
+    """The command that approves the group, or None when its name doesn't fit in one.
+
+    An agent may have written the name, and no quoting of free text is safe in every shell. A name
+    may start with `-`, so it is joined to its option.
+    """
+    if not _COMMAND_GROUP.fullmatch(group):
+        return None
+    return shlex.join(["cao", "backlog", "approve", "--workplace", slug, f"--group={group}"])
 
 
 def _iso(ms: int) -> str:
@@ -106,8 +115,9 @@ def rows(
     With no ``settings`` wakes are off, and the reasons that a wake pass finds are left out. The
     attempts table exists only once attempts were on, so ``attempts`` says if it may be read.
 
-    A row has an ``action`` only if ``reader`` may run it. The local operator may run them all, and
-    a ``reader`` of None may change nothing. When wakes are off, filers may release their holds.
+    A row has an ``action`` only if it can be pasted and ``reader`` may run it. The local operator
+    may run them all. When wakes are off, filers may release their holds. A ``reader`` of None may
+    change nothing.
     """
     store.workplace(connection, slug)
     found: list[tuple[int, int, str, dict[str, Any]]] = []
@@ -116,7 +126,7 @@ def rows(
     def add(
         reason: str,
         since: int,
-        action: str,
+        action: str | None,
         item: sqlite3.Row | None = None,
         *,
         group: str | None = None,
@@ -135,7 +145,8 @@ def rows(
             listed.add(item["item_id"])
             row |= {"item_id": item["item_id"], "key": item["item_key"]}
         row |= {"reason": reason, "who": "user"}
-        if reader == LOCAL_OPERATOR or (reader is not None and reader.identity == filer):
+        filed = reader is not None and reader.identity == filer
+        if action is not None and (reader == LOCAL_OPERATOR or filed):
             row["action"] = action
         row |= extra or {}
         found.append((REASONS.index(reason), since, item["item_key"] if item else "", row))
@@ -186,7 +197,7 @@ def rows(
         if item["item_id"] not in listed and active:
             hold = active[0]
             release = command("release", slug, item["item_key"], hold["hold_id"])
-            # An agent may have written the ask, and people paste `action` into a shell.
+            # An agent may have written the ask, so it stays out of the command.
             add(
                 "user_hold",
                 hold["created_at"],
@@ -219,11 +230,11 @@ def rows(
         extra = {"simulated": True} if settings.simulated else None
         add("late", mark["since"], command("show", slug, item["item_key"]), item, extra=extra)
     if unbound_since is not None:
-        bind = conductor.bind_command(slug)
         add(
             "conductor_unbound",
             unbound_since,
-            f"{bind} <session>" if has_ready else bind,
+            # Without a target it lists the sessions to choose from.
+            conductor.bind_command(slug),
             extra={"ready_count": folded} if folded or not has_ready else None,
         )
     paused = wakes.paused(connection, slug, settings)
@@ -285,9 +296,9 @@ def _approvals(items: list[sqlite3.Row], slug: str, add: Any) -> None:
             add("approval_required", item["entered_at"], action, item)
         elif group not in groups:
             groups.add(group)
-            action = command("approve", slug, group=group)
+            line = approve_group(slug, group)
             extra = {"group": group}
-            add("approval_required", item["entered_at"], action, item, group=group, extra=extra)
+            add("approval_required", item["entered_at"], line, item, group=group, extra=extra)
 
 
 def _acceptable(connection: sqlite3.Connection, slug: str, item: sqlite3.Row) -> bool:
