@@ -52,6 +52,7 @@ server.provider_init_timeout = 60
 server.startup_prompt_handler_timeout = 20
 server.state_buffer_max = 32768
 skills.extra_dirs = []
+telemetry.enabled = false
 terminal.backend = "tmux"
 terminal.herdr_app_session = "cao"
 terminal.herdr_auto_start = true

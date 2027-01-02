@@ -193,6 +193,7 @@ async def test_deferred_provider_error_preserves_surface_and_binds_once(
             registry=None,
             typed=True,
             delete_on_failure=delete_on_failure,
+            launch_uid=None,
         )
         clear_owner.assert_not_awaited()
     else:
@@ -245,6 +246,7 @@ async def test_deferred_task_refusal_surfaces_the_provider_line_and_is_not_resen
         registry=None,
         typed=True,
         delete_on_failure=delete_on_failure,
+        launch_uid=None,
     )
     assert store.list()[0]["launch_status"] == "launch_failed" and len(events) == 1
     dispatch.assert_called_once()

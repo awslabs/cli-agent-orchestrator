@@ -2080,7 +2080,12 @@ async def lifespan(app: FastAPI):
         init_telemetry(OTEL_SERVICE_NAME)
     except Exception:
         logger.warning("OTel telemetry init failed; continuing", exc_info=True)
-    init_db()
+    try:
+        init_db()
+    except Exception:
+        # An incomplete database is never served; the error says what to do.
+        server_lock_handle.release()
+        raise
     from cli_agent_orchestrator.security import auth as backlog_auth
 
     backlog_mode, backlog_attempts_mode, backlog_numbers = (
