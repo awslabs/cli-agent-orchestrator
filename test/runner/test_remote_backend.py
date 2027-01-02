@@ -352,10 +352,14 @@ class TestRouting:
         backend.create_session("s1", "w", "aaaaaaaa")
         r.stop()
         wait_for(lambda: "a" not in hub.connected_runners())
-        # Restart the same runner state on a new connection.
-        replacement = RunnerThread(f"ws://127.0.0.1:{hub.port}", "a", str(tmp_path / "a2"))
-        replacement.runner._terminals = dict(r.runner._terminals)
-        replacement.local.windows = r.local.windows
+        # Restart the same runner state on a new connection. Hosted from the
+        # start: set after the thread starts, a quick hello reports nothing.
+        replacement = RunnerThread(
+            f"ws://127.0.0.1:{hub.port}",
+            "a",
+            str(tmp_path / "a2"),
+            hosting=dict(r.runner._terminals),
+        )
         try:
             wait_for(lambda: "a" in hub.connected_runners())
             assert hub.route("s1", "w") == ("a", "aaaaaaaa")
@@ -459,7 +463,14 @@ class TestFailureSemantics:
     def test_a_call_lost_mid_flight_is_outcome_unknown(self, hub, backend, start_runner):
         r = start_runner("a")
         backend.create_session("s1", "w", "aaaaaaaa")
-        r.local.block_send_keys.set()
+        hub.call_timeout = 120  # only the lost connection may end the call
+        inside, gate = threading.Event(), threading.Event()
+
+        def held_send(*args, **kwargs):
+            inside.set()
+            assert gate.wait(60)
+
+        r.local.send_keys = held_send
         errors: List[BaseException] = []
 
         def _send() -> None:
@@ -468,11 +479,15 @@ class TestFailureSemantics:
             except BaseException as exc:  # noqa: BLE001
                 errors.append(exc)
 
-        t = threading.Thread(target=_send)
+        t = threading.Thread(target=_send, daemon=True)
         t.start()
-        time.sleep(0.3)
-        r.stop()
-        t.join(timeout=10)
+        try:
+            assert inside.wait(60)  # the runner is in the call
+            r.stop()
+            t.join(60)
+        finally:
+            gate.set()
+        assert not t.is_alive()
         assert errors and isinstance(errors[0], RunnerOutcomeUnknown)
 
     def test_hub_with_no_runner_cannot_prove_absence(self, backend):
@@ -876,20 +891,28 @@ class TestSecondReviewRegressions:
         monkeypatch.setattr(agent_module, "_INVENTORY_INTERVAL", 0.2)
         r = start_runner("a")
         real_create = r.local.create_session
+        gate = threading.Event()
 
         def blocked_then_create(*args, **kwargs):
-            time.sleep(1.0)  # the reply deadline passes BEFORE the pane exists
+            assert gate.wait(60)  # the reply deadline passes BEFORE the pane exists
             return real_create(*args, **kwargs)
 
         r.local.create_session = blocked_then_create
         hub.call_timeout = 0.3
-        with pytest.raises(RunnerOutcomeUnknown):
-            backend.create_session("s1", "w", "aaaaaaaa")
-        hub.call_timeout = 5
-        # The immediate reap saw the create in flight and did not call it absent.
-        assert hub.is_reaping("aaaaaaaa")
+        try:
+            with pytest.raises(RunnerOutcomeUnknown):
+                backend.create_session("s1", "w", "aaaaaaaa")
+            hub.call_timeout = 5
+            # The immediate reap saw the create in flight and did not call it absent.
+            wait_for(lambda: not hub._reaping, timeout=60)
+            assert hub.is_reaping("aaaaaaaa")
+            # That reap may have timed out: see what the runner answers to one now.
+            reply = r.runner.dispatch("cleanup_terminal_exact", {"terminal_id": "aaaaaaaa"})
+            assert reply["outcome"] == "unknown"
+        finally:
+            gate.set()
         # Once the pane exists the next inventory reports it and it is killed.
-        wait_for(lambda: not hub.is_reaping("aaaaaaaa"), timeout=10)
+        wait_for(lambda: not hub.is_reaping("aaaaaaaa"), timeout=60)
         assert r.local.windows == {}
 
     def test_a_routed_session_on_an_unreachable_runner_still_exists(

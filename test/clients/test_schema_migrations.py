@@ -932,6 +932,39 @@ def records(path):
         ).fetchall()
 
 
+@pytest.mark.parametrize("table", ["cao_events", "session_incarnations"])
+def test_writer_blocks_a_competing_upgrade_during_shape_lookup(schema_db, monkeypatch, table):
+    monkeypatch.setattr(event_store, "DATABASE_FILE", schema_db)
+    database_module.init_db()
+    lookup = migrations.has_column
+    checked = []
+
+    def check_locked(connection, name, column):
+        with closing_transaction(sqlite3.connect(schema_db, timeout=0)) as contender:
+            with pytest.raises(sqlite3.OperationalError, match="database is locked"):
+                contender.execute("BEGIN IMMEDIATE")
+        checked.append(name)
+        return lookup(connection, name, column)
+
+    if table == "cao_events":
+        monkeypatch.setattr(event_store, "has_column", check_locked)
+        monkeypatch.setattr(event_store, "get_event_settings", lambda: {"enabled": True})
+        assert event_store.append(
+            "store.pruned", payload={"deleted": 1, "first_seq": 1, "last_seq": 1}
+        )
+    else:
+        monkeypatch.setattr(migrations, "has_column", check_locked)
+        database_module.create_terminal(
+            "abcdef01",
+            "session",
+            "0",
+            "kiro_cli",
+            new_session_incarnation=True,
+            session_incarnation_id="initial",
+        )
+    assert checked == [table]
+
+
 def _leave_hot_journal(path):
     connection = sqlite3.connect(path, isolation_level=None)
     connection.execute("PRAGMA cache_size=2")
@@ -1160,7 +1193,8 @@ def test_renamed_baseline_is_refused(schema_db):
         database_module.init_db()
 
 
-def test_started_baseline_reuses_backup(schema_db, monkeypatch):
+@pytest.mark.parametrize("dated", [True, False], ids=["dated", "undated"])
+def test_started_baseline_reuses_backup(schema_db, monkeypatch, dated):
     with closing_transaction(sqlite3.connect(schema_db)) as connection:
         connection.executescript((SCHEMAS / "v2.7.0.sql").read_text())
     original = migrations.MIGRATIONS[0]
@@ -1173,12 +1207,17 @@ def test_started_baseline_reuses_backup(schema_db, monkeypatch):
         database_module.init_db()
     (backup,) = (schema_db.parent / "backups").glob("*.db")
     with closing_transaction(sqlite3.connect(schema_db)) as connection:
+        if not dated:
+            backup = backup.rename(backup.with_name("pre-upgrade.db"))
+            connection.execute("UPDATE cao_schema_migrations SET backup_path=?", (str(backup),))
         rows = [(event_store._insert(connection, "store.gap", {"dropped": n}),) for n in (1, 2)]
     with closing_transaction(sqlite3.connect(backup)) as connection:
         assert connection.execute("SELECT seq FROM cao_events").fetchall() == []
 
-    stamp = datetime.strptime(backup.stem.rsplit(".", 1)[-1], "%Y%m%dT%H%M%S%fZ")
-    warning = f"retry first; the backup is from {stamp:%Y-%m-%d %H:%M:%S} UTC"
+    warning = "retry first; the backup lacks everything written after it"
+    if dated:
+        stamp = datetime.strptime(backup.stem.rsplit(".", 1)[-1], "%Y%m%dT%H%M%S%fZ")
+        warning = f"retry first; the backup is from {stamp:%Y-%m-%d %H:%M:%S} UTC"
     with pytest.raises(migrations.MigrationFailedError, match=warning) as failure:
         database_module.init_db()
     assert "lacks everything written after it" in str(failure.value)

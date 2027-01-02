@@ -13,6 +13,7 @@ from typing import Any, Callable, Literal
 from uuid import uuid4
 from weakref import WeakValueDictionary
 
+from cli_agent_orchestrator.clients.schema_migrations import has_column
 from cli_agent_orchestrator.services.done_checks import git as git_facts
 from cli_agent_orchestrator.services.settings_service import get_event_settings
 from cli_agent_orchestrator.utils.backlog_mode import attempts_active
@@ -233,10 +234,12 @@ class RefreshCoordinator:
                     raise RegistrationConflict
                 return store.describe_workplace(connection, slug), False
             now = now_ms()
+            owned = has_column(connection, "backlog_workplaces", "name")
+            extra_column, extra_value = (",name", ",?") if owned else ("", "")
             connection.execute(
-                """INSERT INTO backlog_workplaces (slug,root,root_device,root_inode,created_by,created_at)
-                   VALUES (?,?,?,?,?,?)""",
-                (slug, *identity, actor.identity, now),
+                f"INSERT INTO backlog_workplaces (slug,root,root_device,root_inode,created_by,created_at{extra_column}) "
+                f"VALUES (?,?,?,?,?,?{extra_value})",
+                (slug, *identity, actor.identity, now, *((slug,) if owned else ())),
             )
             history.record(
                 connection,

@@ -8,6 +8,11 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
+from cli_agent_orchestrator.clients.schema_migrations import (
+    has_column,
+    legacy_public_row,
+    local_owner,
+)
 from cli_agent_orchestrator.constants import DATABASE_FILE
 from cli_agent_orchestrator.models.event_store import validate_payload
 from cli_agent_orchestrator.services.settings_service import get_event_settings
@@ -22,6 +27,10 @@ _gaps: dict[str, int] = {}
 EVENT_FIELDS = frozenset(
     {"subject_type", "subject_id", "actor_type", "actor_id", "correlation_id", "traceparent"}
 )
+_PUBLIC_FIELDS = (
+    "seq id ts kind kind_version subject_type subject_id actor_type actor_id correlation_id "
+    "traceparent payload tenant_id owner_id"
+).split()
 
 
 def count_gap() -> None:
@@ -73,11 +82,18 @@ def migrate(conn: Optional[sqlite3.Connection] = None) -> None:
 
 
 def _insert(conn: sqlite3.Connection, kind: str, payload: dict, **fields: Any) -> int:
+    if not conn.in_transaction and conn.isolation_level is not None:
+        conn.execute("BEGIN IMMEDIATE")
+    owned = has_column(conn, "cao_events", "owner_principal_id")
+    owner_column = "owner_principal_id" if owned else "owner_id"
+    identity = (
+        local_owner(conn) if owned and kind not in ("store.gap", "store.pruned") else (None, None)
+    )
     cursor = conn.execute(
-        """INSERT INTO cao_events
+        f"""INSERT INTO cao_events
         (id, ts, kind, kind_version, subject_type, subject_id, actor_type, actor_id,
-         correlation_id, traceparent, payload, tenant_id, owner_id)
-        VALUES (?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, NULL, NULL)""",
+         correlation_id, traceparent, payload, tenant_id, {owner_column})
+        VALUES (?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
         (
             str(uuid.uuid4()),
             datetime.now(timezone.utc).isoformat(),
@@ -89,6 +105,7 @@ def _insert(conn: sqlite3.Connection, kind: str, payload: dict, **fields: Any) -
             fields.get("correlation_id"),
             fields.get("traceparent"),
             json.dumps(payload, separators=(",", ":")),
+            *identity,
         ),
     )
     if cursor.lastrowid is None:
@@ -246,7 +263,10 @@ def read(
             "SELECT * FROM cao_events WHERE " + " AND ".join(filters) + " ORDER BY seq LIMIT ?",
             (*params, limit),
         ).fetchall()
-    events = [{**dict(row), "payload": json.loads(row["payload"])} for row in rows]
+    events = [
+        {**legacy_public_row(row, _PUBLIC_FIELDS), "payload": json.loads(row["payload"])}
+        for row in rows
+    ]
     return {
         "events": events,
         "next_after": events[-1]["seq"] if events else after,

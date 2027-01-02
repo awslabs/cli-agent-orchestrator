@@ -1468,6 +1468,34 @@ def require_writable_path(path: Path | None = None) -> None:
         raise _schema_read_error(error, path) from error
 
 
+def has_column(connection: sqlite3.Connection, table: str, column: str) -> bool:
+    """Check the table on the writing connection, including during the old upgrade chain."""
+    return (
+        connection.execute(
+            "SELECT 1 FROM pragma_table_info(?, 'main') WHERE name=?", (table, column)
+        ).fetchone()
+        is not None
+    )
+
+
+def local_owner(connection: sqlite3.Connection) -> tuple[str, str]:
+    row = connection.execute(
+        "SELECT local_tenant_id, local_principal_id FROM main.installation WHERE mode='local'"
+    ).fetchone()
+    if not row or not all(row):
+        raise sqlite3.IntegrityError("Local ownership requires a local installation identity")
+    return row[0], row[1]
+
+
+def legacy_public_row(row: sqlite3.Row, fields: list[str]) -> dict:
+    """Keep the legacy response fields and hide the stored local identity."""
+    keys = row.keys()
+    public = {key: row[key] if key in keys else None for key in fields}
+    if "owner_principal_id" in keys:
+        public["tenant_id"] = None
+    return public
+
+
 def connect_checked(
     path: Path | str | None = None, *, mode: str | None = None, **kwargs
 ) -> sqlite3.Connection:

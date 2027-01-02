@@ -416,7 +416,7 @@ async def test_server_starts_and_reads_before_and_after_upgrade(legacy, release_
         assert [response.status_code for response in results] == [200] * len(paths), [
             (path, response.text) for path, response in zip(paths, results, strict=True)
         ]
-        return [response.json() for response in results]
+        return [response.content for response in results]
 
     with (
         _patched_lifespan(MagicMock(), []),
@@ -434,23 +434,11 @@ async def test_server_starts_and_reads_before_and_after_upgrade(legacy, release_
         after = await read()
 
     with closing(sqlite3.connect(release_db)) as connection:
-        tenant, owner = connection.execute(
-            "SELECT local_tenant_id, local_principal_id FROM installation"
-        ).fetchone()
         assert connection.execute(
             "SELECT version, state FROM cao_schema_migrations ORDER BY version"
         ).fetchall() == [(1, "applied"), (2, "applied")]
 
-    def scoped(row):
-        expected = dict(row)
-        del expected["owner_id"]
-        expected.update(tenant_id=tenant, owner_principal_id=owner)
-        return expected
-
-    assert after[0] == {**before[0], "events": [scoped(row) for row in before[0]["events"]]}
-    assert after[1] == [scoped(row) for row in before[1]]
-    assert after[2] == scoped(before[2])
-    assert after[3:] == before[3:]
+    assert after == before
 
 
 def _assert_damaged_backfill_rolls_back(legacy, table, field, value, reason):

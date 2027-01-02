@@ -11,6 +11,11 @@ from typing import cast
 
 from cli_agent_orchestrator import constants
 from cli_agent_orchestrator.clients.database import _migrate_tasks
+from cli_agent_orchestrator.clients.schema_migrations import (
+    has_column,
+    legacy_public_row,
+    local_owner,
+)
 from cli_agent_orchestrator.models.task import TaskInput, WorkerReport, WorkerStatus
 from cli_agent_orchestrator.services import event_store, task_events
 from cli_agent_orchestrator.services.done_checks import (
@@ -27,6 +32,11 @@ from cli_agent_orchestrator.services.done_checks import (
 )
 
 JSON_FIELDS = ("depends_on", "done_check", "evidence", "correlation")
+_PUBLIC_FIELDS = (
+    "id title expected_output working_directory owner assignee state worker_status depends_on "
+    "done_check check_hash approved_by check_result check_event_id evidence correlation version "
+    "tenant_id owner_id created_at updated_at"
+).split()
 TERMINAL_STATES = frozenset({"done", "cancelled"})
 NON_FINAL_STATES = frozenset({"draft", "waiting", "ready", "assigned", "held"})
 WORKER_STATUSES = frozenset({"working", "blocked", "needs_input", "reported_done"})
@@ -69,7 +79,7 @@ def _now() -> str:
 
 
 def _row_to_task(row: sqlite3.Row) -> dict:
-    result = dict(row)
+    result = legacy_public_row(row, _PUBLIC_FIELDS)
     for field in JSON_FIELDS:
         result[field] = json.loads(result[field]) if result[field] is not None else None
     return result
@@ -173,9 +183,13 @@ def create(
     with _db(write=True) as conn:
         _dependencies(conn, data.depends_on, task_id)
         now = _now()
+        owned = has_column(conn, "tasks", "owner_principal_id")
+        owner_columns = ",tenant_id,owner_principal_id" if owned else ""
+        owner_values = ",?,?" if owned else ""
         conn.execute(
-            "INSERT INTO tasks (id,title,expected_output,working_directory,owner,state,depends_on,evidence,correlation,created_at,updated_at) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+            "INSERT INTO tasks (id,title,expected_output,working_directory,owner,state,"
+            f"depends_on,evidence,correlation,created_at,updated_at{owner_columns}) "
+            f"VALUES (?,?,?,?,?,?,?,?,?,?,?{owner_values})",
             (
                 task_id,
                 data.title,
@@ -188,6 +202,7 @@ def create(
                 json.dumps(data.correlation),
                 now,
                 now,
+                *(local_owner(conn) if owned else ()),
             ),
         )
         task_events.record(
