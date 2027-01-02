@@ -7,6 +7,7 @@ on:
 
 permissions:
   contents: read
+  issues: write
 
 env:
   UV_LOCKED: "1"
@@ -55,6 +56,7 @@ jobs:
             --cov-branch \
             --cov-report=xml \
             --cov-report=term-missing \
+            -n logical --dist worksteal \
             -v
 
       - name: Validate Markdown links
@@ -65,3 +67,21 @@ jobs:
 
       - name: Check CAO agent plugin packages
         run: make check-agent-plugin
+
+      - name: Open or update nightly failure issue
+        if: failure() && github.event_name == 'schedule' && github.repository == 'awslabs/cli-agent-orchestrator'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          label="nightly-python-3-15"
+          title="Nightly Python 3.15: test run failed"
+          body="The scheduled Python 3.15 nightly failed. Run: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+          existing="$(gh issue list --state open --label "$label" --json number --jq '.[0].number // empty')"
+          gh label create "$label" --color BFD4F2 --description "Tracks failures from the nightly Python 3.15 workflow" 2>/dev/null || true
+          if [ -n "$existing" ]; then
+            gh issue comment "$existing" --body "$body"
+          else
+            gh issue create --title "$title" --label "$label" --body "$body"
+          fi

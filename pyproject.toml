@@ -233,7 +233,7 @@ exclude = [
 [tool.cibuildwheel]
 # ONE wheel per platform, not one per Python version. The wheel contains a Rust binary and
 # pure Python — no CPython C extension — so it is ABI-independent and a single cp311 build
-# per platform serves 3.11 through 3.14. cibuildwheel then reuses that wheel for the other
+# per platform serves 3.11 through 3.15. cibuildwheel then reuses that wheel for the other
 # interpreters via find_compatible_wheel() (util/packaging.py:145), which matches on the
 # `py3` interpreter tag and the platform, so the reused wheel is still TESTED on each.
 # Building 5 identical wheels per platform would just be 5x the CI minutes.
