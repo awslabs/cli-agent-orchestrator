@@ -247,9 +247,9 @@ export function DashboardHome({ onNavigate, onOpenAgent, suspended = false }: Da
       setSendInputValues(prev => prev[terminalId] === typed ? { ...prev, [terminalId]: '' } : prev)
       showSnackbar({ type: 'success', message: 'Message sent' })
     } catch (error) {
-      const failure = error as { status?: number; kind?: string }
+      const failure = error as { status?: number; kind?: string; detail?: string }
       showSnackbar({ type: 'error', message: failure.status === 409 && failure.kind === 'terminal_waiting_for_answer'
-        ? 'The agent is waiting for an answer: open it to answer.' : 'Failed to send message' })
+        ? 'The agent is waiting for an answer: open it to answer.' : failure.status === 409 && failure.detail || 'Failed to send message' })
     }
     setSendingInput(prev => prev.filter(id => id !== terminalId))
   }
@@ -487,7 +487,7 @@ export function DashboardHome({ onNavigate, onOpenAgent, suspended = false }: Da
                                         <span className="text-[10px] font-mono text-gray-600">{t.id.slice(0, 8)}</span>
                                       </>
                                     )}
-                                    <StatusBadge status={terminalStatuses[t.id] || null} />
+                                    <StatusBadge status={terminalStatuses[t.id] || null} notice={t.history_unavailable} />
                                     <span className="text-[10px] text-gray-600">{t.provider}</span>
                                   </div>
                                   <div className="flex items-center gap-1 shrink-0">

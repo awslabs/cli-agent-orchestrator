@@ -62,6 +62,13 @@ class TestExtractionFailureStatus:
             "terminal_id": _WORKER,
         }
 
+    def test_detail_says_that_the_worker_was_kept(self, client):
+        exc = OutputExtractionError("read its answer there later")
+        exc.terminal_id, exc.terminal_kept = _WORKER, True
+        with patch(_RUN_STEP, new=AsyncMock(side_effect=exc)):
+            resp = client.post(TERMINALS_RUN_STEP_ROUTE, json=_body())
+        assert resp.json()["detail"]["terminal_kept"] is True
+
     def test_detail_without_a_worker_has_null_terminal_id(self, client):
         # A worker id that is not a plain string is never relayed.
         exc = OutputExtractionError(f"terminal {_OTHER}: {_MARKER_MISSING}")

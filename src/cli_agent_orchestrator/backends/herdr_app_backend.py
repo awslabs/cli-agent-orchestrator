@@ -15,16 +15,21 @@ import os
 import secrets
 import threading
 import time
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Set, Tuple
+from typing import Any, Callable, Dict, Iterable, Iterator, List, Mapping, Optional, Set, Tuple
 
 from cli_agent_orchestrator.backends.base import (
+    HistoryUnavailableError,
     InputNotSentError,
     TerminalBackend,
     TerminalBackendError,
     TerminalCleanupOutcome,
     TerminalCleanupResult,
     TerminalNotFoundError,
+    TerminalReplyTimeoutError,
+    answer_wanted,
+    only_looking,
 )
 from cli_agent_orchestrator.clients.hc_rpc import (
     CALLER_CORE_ENV,
@@ -70,6 +75,19 @@ _NOTHING_TYPED_KINDS = frozenset({"unavailable", "invalid_params", "not_found"})
 # after typing it waits up to 5 s for an agent that reports status to start
 # before it answers (input.rs type_in, settle, send_message). 90 s covers it.
 INPUT_TIMEOUT_S = 90.0
+# herdr-core scrolls a full-screen app to read its history, and holds the terminal's input
+# queue until the view is back: up to about 502 s for 500 lines, also when the caller is
+# gone (stitch.rs put_back). Reads, sends and keys wait behind it. So a history read without
+# an answer marks the terminal: no history read and no input, for at most this long.
+HISTORY_MARK_MAX_S = 600.0
+# The pause before each try that finds out if history reads work again. Only one is under
+# way at a time: it waits behind the stuck read.
+HISTORY_TRY_EVERY_S = 5.0
+# After a hang, whoever needs the history or types goes before those who only look: otherwise
+# a slow read of theirs could set the mark again and again. Longer than the inbox sweep (30 s).
+HISTORY_FIRST_S = 45.0
+# One history read may take about 25 s without a hang. Those who go first wait that long.
+HISTORY_SLOW_READ_S = 30.0
 # hc key names for characters that are not their own name (hc 0.1.21).
 _CHAR_KEY_NAMES = {" ": "space"}
 
@@ -130,6 +148,49 @@ def _is_provider_session_key(key: str) -> bool:
     return key.startswith(TmuxClient._BLOCKED_ENV_PREFIXES)
 
 
+def _goes_last() -> bool:
+    return only_looking.get() and not answer_wanted.get()
+
+
+class _Line:
+    """One terminal's turn for a history read or for input. ``stuck`` is the mark."""
+
+    def __init__(self) -> None:
+        self._cond = threading.Condition()
+        self._busy = False
+        self.stuck = False
+        self.wanted = False  # somebody who doesn't only look was refused
+        self.terminal_id: Optional[str] = None  # CAO's id, known once it was marked
+        self._first_until = 0.0
+
+    def take(self, timeout: float) -> bool:
+        """Wait for the turn, or raise. True in the time after a hang (``HISTORY_FIRST_S``)."""
+        looking = _goes_last()
+        if only_looking.get():
+            timeout = 0
+        with self._cond:
+            self._cond.wait_for(lambda: self.stuck or not self._busy, timeout)
+            first = time.monotonic() < self._first_until
+            if self.stuck or self._busy or (looking and first):
+                self.wanted = self.wanted or (self.stuck and not looking)
+                raise HistoryUnavailableError()
+            self._busy = True
+            return first
+
+    def mark(self, terminal_id: Optional[str]) -> None:
+        with self._cond:
+            self.terminal_id = terminal_id
+            self.stuck, self.wanted = True, not _goes_last()
+            self._cond.notify_all()
+
+    def free(self, after_hang: bool = False) -> None:
+        with self._cond:
+            if after_hang and self.wanted:
+                self._first_until = time.monotonic() + HISTORY_FIRST_S
+            self._busy = self.stuck = False
+            self._cond.notify_all()
+
+
 class HerdrAppBackend(TerminalBackend):
     """TerminalBackend for the Herdr app (herdr-core)."""
 
@@ -138,6 +199,7 @@ class HerdrAppBackend(TerminalBackend):
         herdr_app_session: str = "cao",
         client: Optional[HcRpcClient] = None,
         input_client_factory: Optional[Callable[[], HcRpcClient]] = None,
+        read_client_factory: Optional[Callable[[], HcRpcClient]] = None,
     ) -> None:
         self._session = herdr_app_session
         self._client = client
@@ -151,6 +213,13 @@ class HerdrAppBackend(TerminalBackend):
         # (tests) doubles as every terminal's input client and is never closed.
         if input_client_factory is None and client is None:
             input_client_factory = lambda: HcRpcClient(self._session)  # noqa: E731
+        # History reads have connections of their own, each used by one read at a
+        # time, so a read that hangs holds no other terminal.
+        if read_client_factory is None and client is None:
+            read_client_factory = lambda: HcRpcClient(self._session)  # noqa: E731
+        self._read_factory = read_client_factory
+        self._readers: List[HcRpcClient] = []  # idle ones
+        self._lines: Dict[str, _Line] = {}
         self._input_factory = input_client_factory
         self._inputs: Dict[str, Tuple[HcRpcClient, int]] = {}
         self._input_epoch = itertools.count()
@@ -209,6 +278,7 @@ class HerdrAppBackend(TerminalBackend):
         """
         with self._input_lock:
             entry = self._inputs.pop(address, None)
+            self._lines.pop(address, None)
         if entry is not None:
             entry[0].close()
 
@@ -227,9 +297,12 @@ class HerdrAppBackend(TerminalBackend):
             self.release_input(address)
 
     def close_inputs(self) -> None:
-        """Close every input connection (server shutdown). Later input opens new ones."""
+        """Close every input and idle read connection (server shutdown). Later use opens new ones."""
         with self._input_lock:
             addresses = list(self._inputs)
+            readers, self._readers = self._readers, []
+        for reader in readers:
+            reader.close()
         for address in addresses:
             self.release_input(address)
 
@@ -695,6 +768,30 @@ class HerdrAppBackend(TerminalBackend):
             raise
         except TerminalBackendError as exc:
             raise InputNotSentError(f"could not find the terminal to type into: {exc}") from exc
+        with self._typing(address):
+            self._type(address, keys, enter_count, pre_write_hook)
+
+    @contextmanager
+    def _typing(self, address: str) -> Iterator[None]:
+        """Keep input to ``address`` and its history reads apart.
+
+        Input that waited in the core behind a read that hangs would end as "may have been
+        typed", and a key would go in later (only ``terminal.send`` can be cancelled).
+        """
+        line = self._line(address)
+        line.take(INPUT_TIMEOUT_S)
+        try:
+            yield
+        finally:
+            line.free()
+
+    def _type(
+        self,
+        address: str,
+        keys: str,
+        enter_count: int,
+        pre_write_hook: Optional[Callable[[], None]],
+    ) -> None:
         if enter_count <= 0:
             # hc has no paste-without-Enter; short menu answers go key by key.
             if len(keys) > 64 or not keys.isprintable():
@@ -736,7 +833,8 @@ class HerdrAppBackend(TerminalBackend):
         lowered = (key or "enter").lower()
         name = self._KEY_NAMES.get(lowered, lowered)
         address = self._address(session_name, window_name)
-        self._input_call(address, "terminal.keys", keys=[name])
+        with self._typing(address):
+            self._input_call(address, "terminal.keys", keys=[name])
 
     # --- Output ---
 
@@ -758,6 +856,9 @@ class HerdrAppBackend(TerminalBackend):
         """terminal.read returns plain text (screen plus ``lines`` of history).
 
         ``input_pane`` is ignored: ``send_keys`` types into the terminal that is read here.
+
+        Raises ``HistoryUnavailableError`` when a history read gets no answer, and at once
+        while the terminal is marked; for ``only_looking`` also while another read or input runs. ``visible_only`` still works: the core doesn't scroll.
         """
         if visible_only:
             lines = 0
@@ -765,10 +866,95 @@ class HerdrAppBackend(TerminalBackend):
             lines = HC_READ_MAX_LINES
         else:
             lines = min(tail_lines or 500, HC_READ_MAX_LINES)
-        result = self._call(
-            "terminal.read", terminal=self._address(session_name, window_name), lines=lines
-        )
+        terminal = self._terminal(session_name, window_name)
+        address = str(terminal["address"])
+        if lines == 0:
+            result = self._call("terminal.read", terminal=address, lines=0)
+        else:
+            labels = terminal.get("labels") or {}
+            result = self._read_history(address, lines, labels.get("cao.terminal_id"))
+            # Other reasons for only the screen can last as long as the program runs (it takes
+            # no mouse wheel, say), so an answer is still taken from it there.
+            works = result.get("how") == "screen" and result.get("why") == "working"
+            if works and answer_wanted.get() and not only_looking.get():
+                raise HistoryUnavailableError(
+                    "The agent is working, so CAO can read only its screen"
+                )
         return str(result.get("text", ""))
+
+    def history_unavailable(self, terminal_id: str, wanted: bool = False) -> bool:
+        with self._input_lock:
+            lines = list(self._lines.values())
+        # Asked for every terminal of a page, so without a call to the core.
+        line = next((ln for ln in lines if ln.stuck and ln.terminal_id == terminal_id), None)
+        if line is not None and wanted:
+            line.wanted = True
+        return line is not None
+
+    def _line(self, address: str) -> _Line:
+        with self._input_lock:
+            return self._lines.setdefault(address, _Line())
+
+    def _read_history(self, address: str, lines: int, terminal_id: Optional[str]) -> Dict[str, Any]:
+        line = self._line(address)
+        first = line.take(RPC_TIMEOUT_S)
+        try:
+            result = self._reader_call(
+                address, lines, HISTORY_SLOW_READ_S if first else RPC_TIMEOUT_S
+            )
+        except TerminalReplyTimeoutError as exc:
+            line.mark(terminal_id)
+            logger.warning(
+                "herdr-app: no answer to a history read of terminal %s; until one works, CAO "
+                "shows only its screen and types nothing into it",
+                address,
+            )
+            threading.Thread(
+                target=self._wait_for_history, args=(address, line), daemon=True
+            ).start()
+            raise HistoryUnavailableError(str(exc)) from exc
+        except BaseException:
+            line.free()
+            raise
+        line.free()
+        return result
+
+    def _wait_for_history(self, address: str, line: _Line) -> None:
+        end = time.monotonic() + HISTORY_MARK_MAX_S
+        why, works = "the time limit is over", False
+        try:
+            while (left := end - time.monotonic() - HISTORY_TRY_EVERY_S) > 0:
+                time.sleep(HISTORY_TRY_EVERY_S)
+                try:
+                    # One line scrolls little. An answer with ``why`` (the agent works) is
+                    # no proof: the core gave the screen without waiting for the queue.
+                    if not self._reader_call(address, 1, left).get("why"):
+                        why, works = "a history read works again", True
+                        return
+                except HcRpcError as exc:
+                    if exc.kind == "not_found":
+                        why = "it is gone"
+                        return
+                except TerminalBackendError as exc:
+                    logger.debug("herdr-app: history of %s still unreadable: %s", address, exc)
+        finally:
+            line.free(after_hang=works)
+            logger.info("herdr-app: terminal %s is no longer marked: %s", address, why)
+
+    def _reader_call(self, address: str, lines: int, timeout: float) -> Dict[str, Any]:
+        params = {"terminal": address, "lines": lines}
+        if self._read_factory is None:  # an injected client (tests) does everything
+            assert self._client is not None
+            return dict(self._client.call("terminal.read", params, timeout=timeout))
+        with self._input_lock:
+            reader = self._readers.pop() if self._readers else None
+        if reader is None:
+            reader = self._read_factory()
+        try:
+            return dict(reader.call("terminal.read", params, timeout=timeout))
+        finally:
+            with self._input_lock:
+                self._readers.append(reader)
 
     def get_pane_working_directory(self, session_name: str, window_name: str) -> Optional[str]:
         t = self._terminal(session_name, window_name)

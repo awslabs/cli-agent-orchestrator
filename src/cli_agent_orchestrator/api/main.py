@@ -69,6 +69,7 @@ from pydantic import (
 )
 
 from cli_agent_orchestrator.backends import TerminalBackendError, TerminalNotFoundError
+from cli_agent_orchestrator.backends.base import answer_wanted, only_looking
 from cli_agent_orchestrator.backends.herdr_app_backend import HerdrAppBackend
 from cli_agent_orchestrator.backends.herdr_backend import HerdrBackend
 from cli_agent_orchestrator.backends.registry import get_backend
@@ -248,7 +249,9 @@ from cli_agent_orchestrator.services.settings_service import (
 from cli_agent_orchestrator.services.status_monitor import status_monitor
 from cli_agent_orchestrator.services.step_output_store import _validate_key_part
 from cli_agent_orchestrator.services.terminal_service import (
+    HISTORY_UNAVAILABLE,
     TERMINAL_RANGE_MAX_LENGTH,
+    HistoryUnavailableError,
     IdempotencyKeyNotFound,
     IdempotentCreateFailed,
     InputNotSentError,
@@ -6694,6 +6697,13 @@ async def get_terminal_working_directory(
         )
 
 
+_HISTORY_REFUSAL = f"{HISTORY_UNAVAILABLE}. Nothing was typed: try again in a few minutes."
+_ANSWER_UNREAD = f"{HISTORY_UNAVAILABLE}. Try again in a few minutes."
+# How long ``mode=last`` and the quick replies wait for their turn, as they did when all reads
+# shared a connection. In this time another history read ends or is marked as a hang.
+_TURN_WAIT_S = 10.0
+
+
 class PromptAnswerRequest(BaseModel):
     answer: Optional[str] = None
     key: Optional[str] = None
@@ -6750,6 +6760,10 @@ async def terminal_answer_options(
                 terminal = terminal_service.get_terminal(terminal_id)
                 if terminal.get("status") != "waiting_user_answer":
                     return {"answers": []}
+                # In this call only: no thread waits for the turn, but after a hang it goes
+                # before those who only look, as the answer itself does.
+                only_looking.set(True)
+                answer_wanted.set(True)
                 output = terminal_service.get_output(terminal_id)
                 return {
                     "answers": prompt_chip_answers(terminal.get("provider", ""), output),
@@ -6757,7 +6771,19 @@ async def terminal_answer_options(
                     "server_run_id": _prompt_answer_server_run_id,
                 }
 
-        return await asyncio.to_thread(read_options)
+        give_up = time.monotonic() + _TURN_WAIT_S
+        while True:
+            try:
+                return await asyncio.to_thread(read_options)
+            except HistoryUnavailableError:
+                # Without a mark the terminal is only busy: with another read, or with input.
+                if time.monotonic() >= give_up or await asyncio.to_thread(
+                    terminal_service.history_unavailable, terminal_id
+                ):
+                    raise
+            await asyncio.sleep(0.5)
+    except HistoryUnavailableError:
+        raise HTTPException(status_code=503, detail=_ANSWER_UNREAD)
     except (ValueError, TerminalNotFoundError) as exc:
         raise HTTPException(status_code=404, detail=str(exc))
     except Exception as exc:
@@ -6783,6 +6809,8 @@ async def answer_terminal_prompt(
     def dispatch() -> Dict:
         with _hold_prompt_answer_lock(terminal_id):
             terminal = terminal_service.get_terminal(terminal_id)
+            if terminal.get("history_unavailable"):
+                raise HistoryUnavailableError()
             if terminal.get("status") != "waiting_user_answer":
                 raise HTTPException(
                     status_code=409, detail="Terminal is not waiting for a user answer"
@@ -6877,6 +6905,8 @@ async def answer_terminal_prompt(
         raise HTTPException(status_code=404, detail=str(exc))
     except TerminalNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
+    except HistoryUnavailableError:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=_HISTORY_REFUSAL)
     except TerminalInputBlockedError as exc:
         raise HTTPException(status_code=409, detail=str(exc))
     except Exception as exc:
@@ -6957,6 +6987,8 @@ async def send_terminal_input(
         if get_backend().supports_event_inbox():
             boundary = None
         return {"success": True, "dispatch_boundary": boundary}
+    except HistoryUnavailableError:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=_HISTORY_REFUSAL)
     except TerminalInputBlockedError as e:
         if refuse_if_waiting and e.reason == TerminalInputBlockedReason.WAITING_USER_ANSWER:
             raise HTTPException(
@@ -6993,6 +7025,8 @@ async def send_terminal_key(
         # Blocking tmux send-keys — off the loop.
         success = await asyncio.to_thread(terminal_service.send_special_key, terminal_id, key)
         return {"success": success}
+    except HistoryUnavailableError:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=_HISTORY_REFUSAL)
     except TerminalInputBlockedError as e:
         # send_special_key carries typed text (#1074), so it is refused
         # the same way /input is: a conflict with the terminal's state, not a
@@ -7017,8 +7051,25 @@ async def get_terminal_output(
         # get_output does a blocking tmux capture-pane plus provider regex
         # extraction over the scrollback — run it off the loop so a large
         # transcript can't stall the whole server.
-        output = await asyncio.to_thread(terminal_service.get_output, terminal_id, mode)
+        only_looking.set(True)  # in this request only: no thread waits for a busy terminal
+        give_up = time.monotonic() + _TURN_WAIT_S
+        while True:
+            try:
+                output = await asyncio.to_thread(terminal_service.get_output, terminal_id, mode)
+                break
+            except HistoryUnavailableError:
+                if mode == OutputMode.FULL:
+                    output = await asyncio.to_thread(
+                        terminal_service.screen_only_output, terminal_id
+                    )
+                    break
+                if time.monotonic() >= give_up:
+                    raise
+            await asyncio.sleep(0.5)
         return TerminalOutputResponse(output=output, mode=mode)
+    except HistoryUnavailableError:
+        # A screen is not the agent's answer, so the caller asks again.
+        raise HTTPException(status_code=503, detail=_ANSWER_UNREAD)
     except OutputExtractionError as e:
         # Ordered before the ValueError arm it subclasses, same as run_step: the
         # terminal and the route both resolved -- only the response marker was
@@ -7276,7 +7327,8 @@ async def run_step(
     - An output-extraction failure (the step ran on a known worker, but no
       usable answer could be read from it) -> 500 with the structured detail
       ``{"message": str, "kind": "extraction_failed", "terminal_id": str|None}``
-      (issue #1261). ``terminal_id`` names that worker.
+      (issue #1261). ``terminal_id`` names that worker. ``"terminal_kept": True`` is
+      added if the worker stays because its answer can be read later.
     - A bad terminal reference -> 404; any other unclassified failure (the
       catch-all) -> 500 (plain-string detail, no ``kind``, no worker known —
       these are not step-execution outcomes). A client never reads a terminal
@@ -8020,6 +8072,8 @@ async def run_step(
                 "message": str(e),
                 "kind": "extraction_failed",
                 "terminal_id": worker_id,
+                # Only when true: a client on another node then doesn't delete the worker.
+                **({"terminal_kept": True} if e.terminal_kept is True else {}),
             },
         )
     except TerminalLimitError as e:

@@ -1151,15 +1151,17 @@ async def _run_step(record: RunRecord, step: WorkflowStep) -> bool:
                 step.id,
             )
             return False
-        except DelegationCeilingError as exc:
+        except (DelegationCeilingError, OutputExtractionError) as exc:
             # The step's worker would hold tools the run's caller may not delegate
             # (utils/delegation.py). Raised by create_terminal BEFORE any terminal
             # exists, deterministic for the run, so it consumes the whole budget:
             # retrying would refuse again. Settle the step FAILED with the refusal
             # text (kind ``error``), journal it, and let the drive loop finish the
             # run as any other step failure, rather than escaping the engine.
+            # The same if the worker finished and its answer could not be read: a
+            # retry would do its work a second time.
             st.error = str(exc)
-            last_error_kind = "error"
+            st.error_kind = last_error_kind = "error"
             await _ajournal(_journal_step, record, step.id, last_error_kind)
             await _journal_event(
                 record,
@@ -1168,11 +1170,11 @@ async def _run_step(record: RunRecord, step: WorkflowStep) -> bool:
                 attempt=attempt,
                 state=st.state.value,
                 error_kind=last_error_kind,
-                terminal_id=None,
+                terminal_id=getattr(exc, "terminal_id", None),
                 provider=step.provider,
                 agent_profile=step.agent,
             )
-            break  # no retry: the refusal does not change between attempts
+            break  # no retry
         except StepExecutionError as exc:
             st.error = str(exc)
             last_error_kind = exc.kind
@@ -2753,10 +2755,11 @@ async def replay_single_step(
             #
             # No teardown on this path, and that is not an omission. An
             # ``OutputExtractionError`` can only arrive after ``run_agent_step``'s own
-            # extraction guard already tore the terminal down, and an initialization
-            # ``TimeoutError`` fails before there is a terminal id to tear down — neither
-            # leaves this call a handle, so there is nothing here to release.
+            # extraction guard already tore the terminal down, or kept it on purpose because
+            # its answer can be read later, and an initialization ``TimeoutError`` fails
+            # before there is a terminal id to tear down.
             payload["error"] = str(e)
+            payload["terminal_id"] = getattr(e, "terminal_id", None)
             payload["error_kind"] = "timeout" if isinstance(e, TimeoutError) else "error"
         else:
             payload["terminal_id"] = result.terminal_id

@@ -734,7 +734,9 @@ those reconciled at startup or on reconnect.
 A release that fails is logged as a warning naming the terminal id, and its live files
 stay until the next sweep deletes them. Retention cleanup and stale-session row purges also release it.
 A run-step timeout retains its live terminal and files; success, cancellation and output
-extraction failure tear down terminals owned by that call.
+extraction failure tear down terminals owned by that call. One extraction failure keeps them:
+on the herdr-app backend, when the agent finished but its answer
+[couldn't be read in time](herdr-app.md#behavior-to-know-about).
 
 | HTTP status | Claim/bind rules |
 | --- | --- |

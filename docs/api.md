@@ -664,6 +664,14 @@ See [Skills](skills.md) for discovery, installation, and catalog behavior.
   server setting, 32KB by default, see [Configuration](configuration.md)),
   not unbounded scrollback. Long sessions are truncated to the tail; use the
   on-disk terminal log for complete history.
+  On the herdr-app backend, a terminal whose history can't be read for now has
+  the field `history_unavailable` (a sentence) in `GET /terminals/{terminal_id}`
+  and `GET /sessions/{session_name}`. `mode=full` then returns only its screen, under
+  a first line that says so, also while another read or input is under way.
+  `mode=last` and `/answer-options` answer `503`, because a screen is not the agent's
+  answer: ask again later. They answer `503` too when other reads or input keep the
+  terminal busy for more than 10 seconds. `/input`, `/key` and `/answer` are refused with `409`.
+  See [Herdr app](herdr-app.md).
 - `GET /terminals/{terminal_id}/answer-options` lists the quick replies CAO can
   send for the prompt a terminal is waiting on. It takes a read, write or admin
   scope. Unless the terminal's status is `waiting_user_answer` it returns
@@ -937,7 +945,9 @@ to new inputs and edits; existing rows and stored fingerprints are not migrated.
   detail `{message, kind, terminal_id}`: a crashed worker, a provider error or a
   declared file that fails its check is 502 (`kind` `error`, `provider_error` or
   `produces_failed`), a step that ran long is 504 (`timeout`), and a step whose
-  answer could not be read from the worker is 500 with `kind: "extraction_failed"`. A bad
+  answer could not be read from the worker is 500 with `kind: "extraction_failed"`. That
+  one has `terminal_kept: true` too if the worker was kept because its answer can still be
+  read there later; a remote `handoff` then doesn't delete it. A bad
   terminal reference is 404, and any other unclassified failure (the catch-all) is 500 with a
   plain-string detail, no `kind` and no worker. Clients read `terminal_id` from the field.
   `assign` and `handoff` never take a terminal id from the text of a 5xx, so a plain-string

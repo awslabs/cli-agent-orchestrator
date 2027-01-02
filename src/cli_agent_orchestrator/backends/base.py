@@ -5,6 +5,7 @@ Core services depend only on this ABC, never on a concrete backend directly.
 """
 
 from abc import ABC, abstractmethod
+from contextvars import ContextVar
 from dataclasses import dataclass
 from enum import Enum
 from typing import Callable, Dict, List, Mapping, Optional, Tuple
@@ -29,6 +30,30 @@ class InputNotSentError(TerminalBackendError):
 
 class TerminalReplyTimeoutError(TerminalBackendError):
     """The backend request was sent, but its reply did not arrive in time."""
+
+
+#: Set while somebody only looks at a terminal (``GET /terminals/{id}/output``). A history
+#: read then never waits for its turn: it raises ``HistoryUnavailableError`` at once.
+only_looking: ContextVar[bool] = ContextVar("only_looking", default=False)
+#: Set while a history read is made to take the agent's answer from it
+#: (``get_output`` with ``mode=last``), or to show a person the answers to its question (always
+#: with ``only_looking``). After a hang it goes before those who only look. Without
+#: ``only_looking``, CAO itself stores or forwards the text as a finished answer: then the read
+#: raises ``HistoryUnavailableError`` instead of giving the screen of an agent that works.
+answer_wanted: ContextVar[bool] = ContextVar("answer_wanted", default=False)
+
+# What a person reads about a terminal in this state (API, web page, output).
+HISTORY_UNAVAILABLE = "CAO can't read this terminal's history right now"
+
+
+class HistoryUnavailableError(InputNotSentError, TerminalReplyTimeoutError):
+    """A history read got no answer. Until one works, CAO neither reads history nor types.
+
+    A send raises it only before anything was typed. The same call works later.
+    """
+
+    def __init__(self, message: str = HISTORY_UNAVAILABLE) -> None:
+        super().__init__(message)
 
 
 class TerminalNotFoundError(TerminalBackendError):
@@ -433,6 +458,14 @@ class TerminalBackend(ABC):
             Terminal output as a string
         """
         ...
+
+    def history_unavailable(self, terminal_id: str, wanted: bool = False) -> bool:
+        """Whether history reads and input raise :class:`HistoryUnavailableError` for now.
+
+        ``visible_only`` reads still work. Only herdr-app can get into this state.
+        ``wanted``: the caller has input to type, which then goes before ``only_looking``.
+        """
+        return False
 
     @property
     @abstractmethod

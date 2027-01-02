@@ -22,6 +22,16 @@ def take_briefing_block(terminal_id: str) -> str:
     return _pending_blocks.pop(terminal_id, "")
 
 
+def peek_briefing_block(terminal_id: str) -> str:
+    return _pending_blocks.get(terminal_id, "")
+
+
+def put_back_briefing_block(terminal_id: str, block: str) -> None:
+    """After a send that typed nothing: the next one takes ``block`` again."""
+    if block:
+        _pending_blocks[terminal_id] = block
+
+
 def discard_briefing_block(terminal_id: str) -> None:
     _pending_blocks.pop(terminal_id, None)
 

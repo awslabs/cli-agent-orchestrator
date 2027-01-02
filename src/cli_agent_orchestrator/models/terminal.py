@@ -167,6 +167,11 @@ class Terminal(BaseModel):
     memory_briefing: Optional[dict[str, Any]] = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    history_unavailable: Optional[str] = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+        description="Present, in plain words, while only the screen can be read",
+    )
     model: Optional[str] = Field(None, description="Model requested at launch")
     model_honored: Optional[bool] = Field(
         None, description="Whether the provider applies the requested launch model"

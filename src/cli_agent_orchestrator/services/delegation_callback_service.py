@@ -29,7 +29,7 @@ from typing import (
 
 from sqlalchemy.exc import OperationalError, SQLAlchemyError
 
-from cli_agent_orchestrator.backends.base import TerminalBackend
+from cli_agent_orchestrator.backends.base import HistoryUnavailableError, TerminalBackend
 from cli_agent_orchestrator.backends.registry import peek_backend
 from cli_agent_orchestrator.clients.database import (
     arm_typed_edges,
@@ -502,6 +502,8 @@ def end_late_wait(edge: DelegationEdge, registry: PluginRegistry | None = None) 
 def _last_response(terminal_id: str) -> Optional[str]:
     try:
         return terminal_service.get_output(terminal_id, OutputMode.LAST)
+    except HistoryUnavailableError:
+        raise  # it can be read later
     except Exception as exc:  # noqa: BLE001 - forwarding must not depend on extraction
         logger.warning("delegation: could not read last response of %s: %s", terminal_id, exc)
         return None
@@ -551,6 +553,17 @@ def _close_and_notify_once(
         for first, *rest in by_caller.values()
         if _close_and_notify(first, state, sender_id, text(first), [e.id for e in rest])
     ]
+
+
+# Since when a finished worker's answer could not be read, because its history can't be. The
+# caller is told without the answer after this time: the longest hang, and one more sweep.
+_unread_since: Dict[str, float] = {}
+UNREAD_ANSWER_WAIT_S = 660.0
+
+
+def has_unread_answer(terminal_id: str) -> bool:
+    """Whether a caller still waits for an answer of this worker that could not be read yet."""
+    return terminal_id in _unread_since
 
 
 def _deliver(receiver_id: str, sender_id: str, registry: PluginRegistry | None) -> None:
@@ -628,7 +641,7 @@ def evaluate_completion(
     the terminal, the terminal has no open edge of its own toward another
     terminal (nested delegation), no delivery to it is in flight, its next
     PENDING inbox message, if any, opened a wait of its own (a new question, so
-    the turn before it is over), its status is IDLE or COMPLETED, and it has shown
+    the turn before it is over) or came after an answer that could not be read yet, its status is IDLE or COMPLETED, and it has shown
     work on the last input it was sent. The last two conditions together
     mean the turn of that input has finished; the status alone stays latched
     at the previous turn's IDLE or COMPLETED until the new turn shows, and the
@@ -655,6 +668,7 @@ def evaluate_completion(
     # answer is on its way (reply-delivery-failure D2).
     inbound = list_open_edges_into(terminal_id, armed_only=True, exclude_reply_in_flight=True)
     if not inbound:
+        _unread_since.pop(terminal_id, None)
         return 0
     lock = inbox_service.hold_delivery_if_idle(terminal_id)
     with nullcontext(True) if delivery_lock_held else lock as held:
@@ -665,7 +679,11 @@ def evaluate_completion(
             _warn_if_waiting_on_undelivered(terminal_id, outbound)
             return 0
         pending = get_pending_messages(terminal_id, limit=1)
-        if pending and not list_open_message_edges([pending[0].id]):
+        if (
+            pending
+            and not has_unread_answer(terminal_id)
+            and not list_open_message_edges([pending[0].id])
+        ):
             return 0
         if status_monitor.get_status(terminal_id) not in _DONE_STATES:
             return 0
@@ -678,7 +696,17 @@ def evaluate_completion(
             return 0
 
         profile = (get_terminal_metadata(terminal_id) or {}).get("agent_profile")
-        last = _last_response(terminal_id)
+        try:
+            last = _last_response(terminal_id)
+        except HistoryUnavailableError:
+            now = _monotonic()
+            if now - _unread_since.setdefault(terminal_id, now) < UNREAD_ANSWER_WAIT_S:
+                if delivery_lock_held:
+                    raise  # the new question waits too
+                return 0  # the sweep tries again
+            logger.warning("delegation: %s is forwarded without its answer", terminal_id)
+            last = None
+        _unread_since.pop(terminal_id, None)
         if waited is not None:
             logger.warning(
                 "delegation: %s shows no work %.0fs after its last input; forwarding anyway",
@@ -741,11 +769,15 @@ def handle_worker_ended(
 def _end_waits_on(
     terminal_id: str, how: str, registry: PluginRegistry | None, may_be_running: bool
 ) -> None:
+    _unread_since.pop(terminal_id, None)
     inbound = list_open_edges_into(terminal_id, exclude_reply_in_flight=True)
     notified: List[DelegationEdge] = []
     if inbound:
         profile = (get_terminal_metadata(terminal_id) or {}).get("agent_profile")
-        last = _last_response(terminal_id)
+        try:
+            last = _last_response(terminal_id)
+        except HistoryUnavailableError:
+            last = None  # it ends now, so nobody can read it later
         text = build_worker_ended_message(
             terminal_id, profile, how, last, may_be_running=may_be_running
         )

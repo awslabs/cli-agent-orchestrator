@@ -56,6 +56,19 @@ for (const view of ['Home', 'Agents']) {
       expect(useStore.getState().snackbar?.message).toContain('open it to answer')
     })
 
+    it('shows why a message was refused and keeps it', async () => {
+      const why = "CAO can't read this terminal's history right now. Nothing was typed: try again in a few minutes."
+      detail.terminals[0].history_unavailable = "CAO can't read this terminal's history right now, so messages wait"
+      const send = vi.spyOn(api, 'sendInput').mockRejectedValue(Object.assign(new Error(why), { status: 409, detail: why }))
+      const [field] = await open()
+      expect(screen.getByText(detail.terminals[0].history_unavailable)).toBeInTheDocument()
+      fireEvent.change(field, { target: { value: 'my answer' } })
+      enter(field)
+      await waitFor(() => expect(send).toHaveBeenCalled())
+      await waitFor(() => expect(useStore.getState().snackbar?.message).toBe(why))
+      expect(field).toHaveValue('my answer')
+    })
+
     async function open(terminals = 1) {
       for (let i = 1; i < terminals; i++) detail.terminals.push({ ...detail.terminals[0], id: `abcd000${i}`, description: null })
       useStore.setState({ activeSessionDetail: detail })

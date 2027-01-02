@@ -1,6 +1,7 @@
 """Launch command for CLI Agent Orchestrator CLI."""
 
 import os
+import time
 from uuid import uuid4
 
 import click
@@ -38,6 +39,7 @@ from cli_agent_orchestrator.utils.init_allowance import (
 )
 from cli_agent_orchestrator.utils.orchestration import _current_terminal_id, _extract_error_detail
 from cli_agent_orchestrator.utils.terminal import (
+    fetch_last_response,
     lineage_terminal_id_from_env,
     poll_until_done,
     sync_backend_from_server,
@@ -752,14 +754,13 @@ def launch(
             # (``_wait_for_post_dispatch_start``), so the latch already describes
             # this turn and the previous frame cannot be read here (#735).
             # staleness-ok: delivery confirmed server-side on a post-dispatch stamp
+            answer_by = time.monotonic() + _HEADLESS_TASK_TIMEOUT
             poll_until_done(terminal["id"], timeout=_HEADLESS_TASK_TIMEOUT)
-            output_resp = api_http.get(
-                f"{API_BASE_URL}/terminals/{terminal['id']}/output",
-                params={"mode": "last"},
+            output = fetch_last_response(
+                terminal["id"],
+                answer_by - time.monotonic(),
                 timeout=settings["mcp_request_timeout"],
             )
-            output_resp.raise_for_status()
-            output = output_resp.json().get("output", "")
             if output:
                 click.echo(output)
 

@@ -577,7 +577,10 @@ def get_session(session_name: str) -> Dict:
         # single source of truth and is backend-aware (tmux push vs herdr
         # native), so derive it here rather than persisting a stale column.
         from cli_agent_orchestrator.services.status_monitor import status_monitor
-        from cli_agent_orchestrator.services.terminal_service import reported_status
+        from cli_agent_orchestrator.services.terminal_service import (
+            history_notice,
+            reported_status,
+        )
 
         pending_inboxes = get_pending_inbox_summaries([terminal["id"] for terminal in terminals])
         for terminal in terminals:
@@ -598,6 +601,7 @@ def get_session(session_name: str) -> Dict:
                 terminal["status"] = reported_status(
                     terminal["id"], status_monitor.get_status(terminal["id"])
                 ).value
+                terminal.update(history_notice(terminal["id"]))
         return {"session": session_data, "terminals": terminals}
 
     except Exception as e:

@@ -15,7 +15,11 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional, Set, Tuple
 
-from cli_agent_orchestrator.backends.base import InputNotSentError, TerminalNotFoundError
+from cli_agent_orchestrator.backends.base import (
+    HistoryUnavailableError,
+    InputNotSentError,
+    TerminalNotFoundError,
+)
 from cli_agent_orchestrator.backends.registry import get_backend
 from cli_agent_orchestrator.clients.database import (
     close_edges_replied_by,
@@ -568,21 +572,30 @@ class InboxService:
             return DELIVERY_DEFERRED
 
         # Before the first step with an effect: a held message is left as it is.
+        if terminal_service.history_unavailable(terminal_id, wanted=True) is True:
+            return DELIVERY_DEFERRED
         waits = self._person_is_typing(terminal_id, messages[0].id)
         if waits:
             return DELIVERY_DEFERRED
 
-        if not eager and list_open_message_edges([messages[0].id]):
-            # A new question. Whoever waits for the turn before it gets that answer now,
-            # while it is still on the screen (#1936). That module imports this one.
-            from cli_agent_orchestrator.services import delegation_callback_service
+        # That module imports this one.
+        from cli_agent_orchestrator.services import delegation_callback_service
 
+        if not eager and (
+            list_open_message_edges([messages[0].id])
+            or delegation_callback_service.has_unread_answer(terminal_id)
+        ):
+            # A new question, or an answer that could not be read until now. Whoever waits for
+            # the turn before this message gets that answer now, while it is still on the
+            # screen (#1936).
             try:
                 delegation_callback_service.try_twice(
                     lambda: delegation_callback_service.evaluate_completion(
                         terminal_id, registry, delivery_lock_held=True
                     )
                 )
+            except HistoryUnavailableError:
+                return DELIVERY_DEFERRED  # typed now, this message would cover that answer
             except Exception as exc:  # noqa: BLE001 - the callers are told after the next turn
                 logger.warning(
                     "Could not forward the last answer of %s: %s", terminal_id, type(exc).__name__
@@ -772,6 +785,9 @@ class InboxService:
                     payload={"inbox_id": message.id, "attempts": message.delivery_attempts + 1},
                 )
             self._settle_reply_edges(terminal_id, batch)
+        except HistoryUnavailableError:
+            # Not typed, and no failed attempt: the sweep delivers it once history works.
+            requeued_pending = self._put_back(terminal_id, batch, report)
         except TerminalNotFoundError as e:
             # Pane not resolvable yet (e.g. a herdr pane that isn't mapped
             # for this window). Treat as transient: reset to PENDING so the

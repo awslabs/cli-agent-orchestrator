@@ -150,9 +150,9 @@ export function AgentPanel({ openSpawn = false, onSpawnClose }: AgentPanelProps 
       setSendInputValues(prev => prev[terminalId] === typed ? { ...prev, [terminalId]: '' } : prev)
       showSnackbar({ type: 'success', message: `Message sent to terminal ${terminalId}` })
     } catch (error) {
-      const failure = error as { status?: number; kind?: string }
+      const failure = error as { status?: number; kind?: string; detail?: string }
       showSnackbar({ type: 'error', message: failure.status === 409 && failure.kind === 'terminal_waiting_for_answer'
-        ? 'The agent is waiting for an answer: open it to answer.' : `Failed to send message to terminal ${terminalId}` })
+        ? 'The agent is waiting for an answer: open it to answer.' : failure.status === 409 && failure.detail || `Failed to send message to terminal ${terminalId}` })
     }
     setSendingInput(prev => prev.filter(id => id !== terminalId))
   }
@@ -416,7 +416,7 @@ export function AgentPanel({ openSpawn = false, onSpawnClose }: AgentPanelProps 
                   <div className="flex items-center gap-3 max-lg:flex-wrap">
                     <TermIcon size={14} className="text-gray-400" />
                     <span className="text-sm font-mono text-gray-300">{t.id}</span>
-                    <StatusBadge status={terminalStatuses[t.id] || null} />
+                    <StatusBadge status={terminalStatuses[t.id] || null} notice={t.history_unavailable} />
                     <span className="text-xs text-gray-500">{t.provider}</span>
                     {t.agent_profile && <span className="text-xs text-emerald-400">{t.agent_profile}</span>}
                     {t.ephemeral === true && <span className="text-[10px] text-amber-300">ephemeral</span>}

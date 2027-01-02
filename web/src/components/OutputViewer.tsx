@@ -19,15 +19,23 @@ export function OutputViewer({ terminalId, onClose }: OutputViewerProps) {
   const [loading, setLoading] = useState(true)
   const [copied, setCopied] = useState(false)
   const outputRef = useRef<HTMLPreElement>(null)
+  const asked = useRef(0)
 
   const fetchOutput = async (m: 'last' | 'full') => {
+    const mine = ++asked.current
     setLoading(true)
+    let text = ''
     try {
-      const data = await api.getTerminalOutput(terminalId, m)
-      setOutput(data.output || '')
-    } catch {
-      setOutput('')
-    }
+      const data = await api.getTerminalOutput(terminalId, m).catch(error => {
+        // No last answer for now: the full output then has the screen, and says so.
+        if ((error as { status?: number }).status === 503 && m === 'last') return api.getTerminalOutput(terminalId, 'full')
+        throw error
+      })
+      text = data.output || ''
+    } catch { /* shown as no output */ }
+    // The last answer can take long: by now the other tab may be open.
+    if (mine !== asked.current) return
+    setOutput(text)
     setLoading(false)
   }
 

@@ -7,7 +7,9 @@ import os
 import re
 import time
 import uuid
-from typing import TYPE_CHECKING, Awaitable, Callable, Optional, Union
+from typing import TYPE_CHECKING, Any, Awaitable, Callable, Optional, Union
+
+import click
 
 from cli_agent_orchestrator.constants import (
     API_BASE_URL,
@@ -327,6 +329,23 @@ def _is_transient_poll_error(
         response = getattr(exc, "response", None)
         status_code = response.status_code if response is not None else None
     return status_code is None or not 400 <= status_code < 500
+
+
+def fetch_last_response(terminal_id: str, wait_s: float, **options: Any) -> str:
+    """The agent's last answer. Asks again for ``wait_s`` seconds while CAO can't read it."""
+    give_up = time.monotonic() + wait_s
+    while True:
+        response = api_http.get(
+            f"{API_BASE_URL}/terminals/{terminal_id}/output", params={"mode": "last"}, **options
+        )
+        if response.status_code != 503:
+            response.raise_for_status()
+            return str(response.json().get("output", ""))
+        if time.monotonic() >= give_up:
+            raise click.ClickException(
+                f"The agent finished, but its answer could not be read. {response.json()['detail']}"
+            )
+        time.sleep(5.0)
 
 
 def poll_until_done(

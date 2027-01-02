@@ -27,6 +27,7 @@ import logging
 import time
 from typing import TYPE_CHECKING, Any, Callable, Optional
 
+from cli_agent_orchestrator.backends.base import HistoryUnavailableError
 from cli_agent_orchestrator.clients.database import upsert_handoff_result
 from cli_agent_orchestrator.models.kiro_engine import (
     KiroEngine,
@@ -80,6 +81,10 @@ DEFAULT_READY_TIMEOUT = 120.0
 # Poll cadence for the post-input completion wait, and the number of consecutive
 # IDLE reads required before a post-input IDLE is accepted as "done" (issue #409a).
 _COMPLETION_POLL_INTERVAL = 1.0
+# A finished agent whose history can't be read: seconds between two tries, and the least time
+# for them when the step finished at the end of its own.
+_UNREAD_ANSWER_RETRY = 5.0
+_UNREAD_ANSWER_MIN_WAIT = 10.0
 _IDLE_STABLE_POLLS = 3
 
 # Delivery verification on the synchronous step path (#562). Readiness cannot
@@ -1002,6 +1007,7 @@ async def run_agent_step(
     # reuses an existing terminal can settle on the previous turn's completion.
     # Filed separately; gating it means threading dispatch_input's boundary
     # through run_agent_step.
+    answer_by = time.monotonic() + timeout
     try:
         waited_seconds = await _wait_for_completion(
             terminal_id,
@@ -1026,18 +1032,38 @@ async def run_agent_step(
     # potentially seconds for a large transcript — so run it off the loop.
     # Clean up a terminal owned by this call if output extraction fails. Reused
     # terminals remain owned by the caller.
+    # While the history can't be read, try again within the step's time. After that the worker
+    # stays, because its answer is still there; an extraction error doesn't run the step again.
+    if timeout_excludes_waiting:
+        answer_by += waited_seconds
+    answer_by = max(answer_by, time.monotonic() + _UNREAD_ANSWER_MIN_WAIT)
+    answer_stays = False
     try:
-        last_message = await asyncio.to_thread(
-            terminal_service.get_output, terminal_id, OutputMode.LAST
-        )
+        while True:
+            try:
+                last_message = await asyncio.to_thread(
+                    terminal_service.get_output, terminal_id, OutputMode.LAST
+                )
+                break
+            except HistoryUnavailableError as exc:
+                if cancel_event is not None and cancel_event.is_set():
+                    raise StepCancelledError(terminal_id=terminal_id) from exc
+                if time.monotonic() >= answer_by:
+                    answer_stays = True
+                    raise OutputExtractionError(
+                        "the agent finished, but its answer could not be read in time. "
+                        f"{exc}. The agent was kept: read its answer there later"
+                    ) from exc
+            await asyncio.sleep(_UNREAD_ANSWER_RETRY)
     except BaseException as exc:
-        if teardown and created_here:
+        if teardown and created_here and not answer_stays:
             await _best_effort_teardown(terminal_id, registry)
         if isinstance(exc, OutputExtractionError):
             # Keep rejection subtypes distinct: the prefix is context, not a retry.
             # The id also rides as a field, which the run-step route relays (#1261).
             prefixed = type(exc)(f"terminal {terminal_id}: {exc}")
             prefixed.terminal_id = terminal_id
+            prefixed.terminal_kept = answer_stays
             raise prefixed from exc
         raise
 

@@ -10,7 +10,7 @@ import click
 from cli_agent_orchestrator.constants import API_BASE_URL
 from cli_agent_orchestrator.models.terminal import TerminalStatus
 from cli_agent_orchestrator.utils import api_http
-from cli_agent_orchestrator.utils.terminal import poll_until_done
+from cli_agent_orchestrator.utils.terminal import fetch_last_response, poll_until_done
 
 # Default poll timeout for sync send (seconds). Pass --timeout to override.
 _DEFAULT_SEND_TIMEOUT = 300
@@ -354,23 +354,23 @@ def send(session_name, message, terminal_id, is_async, timeout):
         time.sleep(3)
     effective_timeout = timeout if timeout is not None else _DEFAULT_SEND_TIMEOUT
     interrupted = False
+    answer_by = time.monotonic() + effective_timeout
     try:
         poll_until_done(target_id, effective_timeout, min_generation=boundary)
     except KeyboardInterrupt:
         interrupted = True
 
     try:
-        output_resp = api_http.get(
-            f"{API_BASE_URL}/terminals/{target_id}/output",
-            params={"mode": "last"},
-        )
-        output_resp.raise_for_status()
-        output = output_resp.json().get("output", "")
+        left = 0.0 if interrupted else answer_by - time.monotonic()
+        output = fetch_last_response(target_id, left)
         if output:
             click.echo(output)
     except api_http.exceptions.RequestException as exc:
         if not interrupted:
             raise click.ClickException(f"Failed to retrieve the agent response: {exc}") from exc
+    except click.ClickException:
+        if not interrupted:
+            raise
 
     if interrupted:
         sys.exit(130)

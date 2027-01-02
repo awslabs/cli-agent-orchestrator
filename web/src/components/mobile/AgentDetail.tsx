@@ -100,6 +100,7 @@ export function AgentDetail({ terminalId, onBack, onOpenAgent, initialView = 'ou
             {terminal?.ephemeral === true && <span className="text-[10px] text-amber-300">ephemeral</span>}
             {terminal && <StatusBadge status={terminal.status} />}
           </div>
+          {terminal?.history_unavailable && <p className="text-xs text-amber-300">{terminal.history_unavailable}</p>}
           {terminal && !compact && (
             <p className="truncate text-sm text-gray-500">
               {terminal.session_name} · {terminal.provider} · <span className="font-mono">{terminal.id}</span>

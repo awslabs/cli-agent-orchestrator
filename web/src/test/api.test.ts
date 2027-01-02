@@ -224,6 +224,22 @@ describe('API wrapper', () => {
     )
   })
 
+  it('waits for quick replies as long as the server may need', async () => {
+    vi.useFakeTimers()
+    try {
+      mockFetch.mockImplementationOnce((_url: string, { signal }: RequestInit) => new Promise((resolve, reject) => {
+        signal!.addEventListener('abort', () => reject(new Error('aborted')))
+        setTimeout(() => resolve(new Response('{"answers":["y"]}')), 40_600)
+      }))
+      const options = api.getPromptOptions('t1')
+      options.catch(() => {})
+      await vi.advanceTimersByTimeAsync(40_600)
+      await expect(options).resolves.toEqual({ answers: ['y'] })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('listFlows fetches /flows', async () => {
     const flows = [{ name: 'test-flow', schedule: '0 9 * * *', enabled: true }]
     mockResponse(flows)

@@ -293,6 +293,8 @@ export interface Terminal {
   agent_profile: string | null
   status: string | null
   status_generation?: number | null
+  /** Present, in plain words, while CAO can't read the terminal's history. */
+  history_unavailable?: string
   last_active: string | null
 }
 
@@ -349,6 +351,7 @@ export interface TerminalMeta {
   /** Live status, lowercase (`idle`, `processing`, ...). Set by GET /sessions/{name}
       from the status monitor; absent on other routes that return terminal rows. */
   status?: string | null
+  history_unavailable?: string
 }
 
 /**
@@ -1293,7 +1296,13 @@ export const api = {
   getLineage: (id: string, depth = 10) =>
     fetchJSON<Lineage>(`/terminals/${encodeURIComponent(id)}/lineage?depth=${depth}`),
   getTerminalOutput: (id: string, mode: 'full' | 'last' = 'full') =>
-    fetchJSON<{ output: string; mode: string }>(`/terminals/${id}/output?mode=${mode}`),
+    fetchJSON<{ output: string; mode: string }>(
+      `/terminals/${id}/output?mode=${mode}`,
+      // The longest the server takes for the last answer, or to say that it can't read it (503),
+      // is about 100 s. Its last try starts within 10.5 s (_TURN_WAIT_S) and makes up to five
+      // reads. In the 45 s after a hang a read may take 30 s (two fit), any other 10 s.
+      mode === 'last' ? { timeoutMs: 120_000 } : undefined,
+    ),
   // Both wait out the server, which can hold text or a key back for up to 90 s
   // after someone typed in the terminal (herdr-app). A page that gives up first
   // can't say whether the text arrived.
@@ -1304,7 +1313,11 @@ export const api = {
   sendKey: (id: string, key: string) =>
     fetchJSON<{ success: boolean }>(`/terminals/${encodeURIComponent(id)}/key?key=${encodeURIComponent(key)}`, { method: 'POST', timeoutMs: 95_000 }),
   getPromptOptions: (id: string) =>
-    fetchJSON<{ answers: string[]; prompt_digest?: string; server_run_id?: string }>(`/terminals/${encodeURIComponent(id)}/answer-options`),
+    fetchJSON<{ answers: string[]; prompt_digest?: string; server_run_id?: string }>(
+      `/terminals/${encodeURIComponent(id)}/answer-options`,
+      // As for the last answer, but one read: 10.5 s and 30 s.
+      { timeoutMs: 45_000 },
+    ),
   answerPrompt: (id: string, action: ({ answer: string } | { key: string }) & { prompt_digest?: string; server_run_id?: string }, statusGeneration: number) =>
     fetchJSON<{ success: boolean }>(`/terminals/${encodeURIComponent(id)}/answer`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ ...action, status_generation: statusGeneration }),

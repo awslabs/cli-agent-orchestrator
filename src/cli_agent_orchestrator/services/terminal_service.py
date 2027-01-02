@@ -50,9 +50,12 @@ from pydantic import ValidationError
 from sqlalchemy.exc import OperationalError, SQLAlchemyError
 
 from cli_agent_orchestrator.backends.base import (
+    HISTORY_UNAVAILABLE,
+    HistoryUnavailableError,
     InputNotSentError,
     TerminalCleanupOutcome,
     TerminalNotFoundError,
+    answer_wanted,
 )
 from cli_agent_orchestrator.backends.registry import get_backend
 
@@ -180,7 +183,7 @@ from cli_agent_orchestrator.providers.kiro_v3_schema import (
 )
 from cli_agent_orchestrator.providers.kiro_workspace import check_kiro_helper_workspace
 from cli_agent_orchestrator.providers.manager import ProviderManager, provider_manager
-from cli_agent_orchestrator.services import ephemeral_service, worktree_service
+from cli_agent_orchestrator.services import ephemeral_service, memory_briefing, worktree_service
 from cli_agent_orchestrator.services.elastic_worker_gateway import (
     elastic_worker_gateway_headers,
 )
@@ -7105,6 +7108,11 @@ async def _confirm_worker_started_or_resubmit(
     return False
 
 
+# How long a first task waits for a terminal whose history can't be read (herdr-app).
+_FIRST_TASK_HISTORY_WAIT_S = 600.0
+_FIRST_TASK_HISTORY_RETRY_S = 5.0
+
+
 def _dispatch_may_have_written(exc: BaseException) -> bool:
     """Whether a failed ``dispatch_input`` call may have typed into the pane.
 
@@ -7234,15 +7242,23 @@ def _schedule_deferred_init(
                     )
                 boundary_samples = DispatchBoundarySamples()
                 first_dispatch_started = True
-                dispatch_boundary = await asyncio.to_thread(
-                    dispatch_input,
-                    terminal_id,
-                    initial_message,
-                    registry=registry,
-                    sender_id=caller_id,
-                    orchestration_type=effective_orchestration_type,
-                    boundary_samples=boundary_samples,
-                )
+                give_up = time.monotonic() + _FIRST_TASK_HISTORY_WAIT_S
+                while True:
+                    try:
+                        dispatch_boundary = await asyncio.to_thread(
+                            dispatch_input,
+                            terminal_id,
+                            initial_message,
+                            registry=registry,
+                            sender_id=caller_id,
+                            orchestration_type=effective_orchestration_type,
+                            boundary_samples=boundary_samples,
+                        )
+                        break
+                    except HistoryUnavailableError:  # nothing typed: the task waits
+                        if time.monotonic() >= give_up:
+                            raise
+                        await asyncio.sleep(_FIRST_TASK_HISTORY_RETRY_S)
                 task_dispatched = True
                 # The pending mark is deliberately NOT released here.
                 #
@@ -8012,6 +8028,7 @@ def get_terminal(terminal_id: str) -> Dict:
             "status": status,
             "status_generation": status_generation,
             "output_generation": output_generation,
+            **history_notice(terminal_id),
             "kept": kept is not None,
             "kept_until": kept["kept_until"] if kept is not None else None,
             "last_active": metadata["last_active"],
@@ -8306,6 +8323,23 @@ def _refuse_if_pane_back_at_shell(
         )
 
 
+def history_unavailable(terminal_id: str, wanted: bool = False) -> bool:
+    """Whether CAO can only read this terminal's screen for now, and types nothing into it."""
+    # Tolerates test doubles that stand in for a backend, as ``_backend_read_cap`` does.
+    ask = getattr(get_backend(), "history_unavailable", lambda *_args: False)
+    return ask(terminal_id, wanted) is True
+
+
+def history_notice(terminal_id: str) -> Dict[str, str]:
+    """``history_unavailable`` in plain words, as a field of an API answer; else empty."""
+    try:
+        if history_unavailable(terminal_id):
+            return {"history_unavailable": f"{HISTORY_UNAVAILABLE}, so messages wait"}
+    except Exception as exc:  # noqa: BLE001 - a notice must never fail a status read
+        logger.debug("history notice of %s: %s", terminal_id, exc)
+    return {}
+
+
 class TerminalRowMissingError(InputNotSentError, ValueError):
     """``dispatch_input`` found no metadata row, or a step before the send raised ``ValueError``.
 
@@ -8450,7 +8484,8 @@ def dispatch_input(
         InputNotSentError: Any other failure before the backend's send call,
             so nothing was typed (reply-delivery-failure D4); the original
             exception is its ``__cause__``. A backend may raise it from the
-            send call too, when it proves nothing was written.
+            send call too, when it proves nothing was written. As
+            ``HistoryUnavailableError``: the same call works later.
         Exception: Any other failure in or after the send call, when some or
             all of the text may have reached the terminal.
     """
@@ -8460,6 +8495,7 @@ def dispatch_input(
     # Set just before the backend's send call: a failure before it typed nothing.
     sending = False
     exiting = False
+    memory_added, briefing = False, ""
     try:
         if redelivery and allow_failed_turn:
             raise ValueError("A redelivery cannot be allowed after a failed turn")
@@ -8475,6 +8511,9 @@ def dispatch_input(
         refusal = terminal_input_refusal(terminal_id, metadata)
         if refusal is not None:
             raise refusal
+        # Before the first effect (the one-time memory block). The backend checks again.
+        if history_unavailable(terminal_id, wanted=True):
+            raise HistoryUnavailableError()
 
         provider = provider_manager.get_provider(terminal_id)
         orchestration_value = _orchestration_value(orchestration_type)
@@ -8601,7 +8640,9 @@ def dispatch_input(
         original_message = message
         # A direct exit command goes out as it is, with no memory block.
         if not exiting:
+            briefing = memory_briefing.peek_briefing_block(terminal_id)
             message = inject_memory_context(message, terminal_id, frozen_memory)
+            memory_added = message != original_message
         if typed_text is not None:
             # The injection only prepends, so what it added is all but the message.
             message = message[: len(message) - len(original_message)] + typed_text
@@ -8784,6 +8825,11 @@ def dispatch_input(
         return dispatch_boundary
 
     except Exception as e:
+        if memory_added and isinstance(e, HistoryUnavailableError):
+            # Nothing was typed, so the next try brings the one-time memory block again.
+            memory_briefing.put_back_briefing_block(terminal_id, briefing)
+            with _memory_injected_lock:
+                _memory_injected_terminals.discard(terminal_id)
         # ERROR, except for a pane-check hold whose episode was already logged
         # at ERROR once (#896): the inbox retries it for as long as the dialog
         # stays open.
@@ -8949,6 +8995,17 @@ def _backend_read_cap(backend: Any) -> Optional[int]:
     return cap
 
 
+def screen_only_output(terminal_id: str) -> str:
+    """The screen under a line that says so, for a person who looks while there is no history."""
+    metadata = get_terminal_metadata(terminal_id)
+    if not metadata:
+        raise ValueError(f"Terminal '{terminal_id}' not found")
+    screen = get_backend().get_history(
+        metadata["tmux_session"], metadata["tmux_window"], visible_only=True
+    )
+    return f"[{HISTORY_UNAVAILABLE}. This is only its screen]\n{screen}"
+
+
 def get_output(terminal_id: str, mode: OutputMode = OutputMode.FULL) -> str:
     """Get terminal output.
 
@@ -8980,10 +9037,14 @@ def get_output(terminal_id: str, mode: OutputMode = OutputMode.FULL) -> str:
     at least 90% of the deepest depth this backend can serve (the marker was
     likely pushed out), or a [NO RESPONSE] prefix when it is sparser than that
     (the agent likely produced no text response).
+
+    While the history can't be read, this raises ``HistoryUnavailableError``: what the screen
+    shows is not the agent's answer. A person who looks gets ``screen_only_output`` instead.
     """
     # Escalation steps used when the provider does not declare extraction_tail_lines.
     _ESCALATION_STEPS = [200, 500, 1000, 5000]
 
+    wanted = answer_wanted.set(answer_wanted.get() or mode == OutputMode.LAST)
     try:
         metadata = get_terminal_metadata(terminal_id)
         if not metadata:
@@ -9181,9 +9242,13 @@ def get_output(terminal_id: str, mode: OutputMode = OutputMode.FULL) -> str:
                     f"({actual_lines} lines in buffer)]\n{full_output}"
                 )
 
+    except HistoryUnavailableError:
+        raise  # the caller tries again; the backend logged it
     except Exception as e:
         logger.error(f"Failed to get output from terminal {terminal_id}: {e}")
         raise
+    finally:
+        answer_wanted.reset(wanted)
 
 
 def read_output_range(terminal_id: str, offset: int, length: int) -> str:
