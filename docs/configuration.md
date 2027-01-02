@@ -580,8 +580,9 @@ Default-off. See [../src/cli_agent_orchestrator/ext_apps/apps.py](../src/cli_age
 
 ### Claude Code's own telemetry (`telemetry`)
 
-`telemetry.enabled` (default `false`, no environment variable) lets `cao-telemetry-receiver` keep the
-metadata of Claude Code's log records in a local file. See [telemetry](telemetry.md).
+`telemetry.enabled` (default `false`, no environment variable) keeps the metadata of the log records of
+the Claude Code agents that CAO launches in a local file. cao-server then starts
+`cao-telemetry-receiver` within about a minute. See [telemetry](telemetry.md).
 
 ### Data Foundation (`data_foundation`)
 

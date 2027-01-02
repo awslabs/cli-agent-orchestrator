@@ -593,6 +593,12 @@ See [Skills](skills.md) for discovery, installation, and catalog behavior.
   `CAO could not save this launch in its database, so it did not start the agent:`
   and the database error, after the usual `Failed to create session:` or
   `Failed to create terminal:`.
+- `GET /terminals/{terminal_id}` and the three `PATCH` routes carry `telemetry`, what
+  arrived of the CLI's own telemetry: `{state, reason, records, gaps, gaps_unknown}`.
+  `state` is always there, the other keys only when they apply. `gaps` is a list of
+  `[first, last]` pairs of missing record numbers. The field is absent when telemetry
+  is off now or was off when the terminal started. For the states, see
+  [See what arrived](telemetry.md#see-what-arrived).
 - Terminal responses carry `delegate_tools`, the terminal's recorded delegation
   ceiling. `POST /sessions/{session_name}/terminals` requires `caller_id` (403
   without it) and checks the requested `allowed_tools` (client string or profile
@@ -861,6 +867,16 @@ node may belong to a newer agent now.
 that exists. A client that acts on a whole branch should refuse a truncated
 result rather than act on part of it. In-process callers use
 `lineage_service.walk_lineage`, which returns the same JSON.
+
+`truncated` `false` does not prove that a branch is whole, for two reasons.
+Retention still removes an ended launch's edge once it is past
+`data_foundation.spawn_edges.retention_days` and no kept edge names it as the
+parent, so old ended launches drop out of a walk down. It keeps every edge
+between a live launch and its root, so a live descendant is still reached.
+And a walk down finds a launch only through that launch's own edge, so it
+cannot reach a launch with no edge, or anything below it: one recorded before
+`spawn_edges` existed, one whose edge insert failed, or one whose edge was
+pruned before this rule shipped.
 
 The walk reads one level at a time, so it is not one snapshot. A launch that
 starts or ends during the call may or may not be in the result. A client that

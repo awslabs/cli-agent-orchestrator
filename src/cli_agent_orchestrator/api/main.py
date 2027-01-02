@@ -369,6 +369,22 @@ async def ephemeral_sweep_daemon() -> None:
             logger.exception("Ephemeral sweep daemon error")
 
 
+async def telemetry_daemon() -> None:
+    """Background task that keeps a telemetry receiver running while telemetry is on (#2197).
+
+    The receiver has its own lifetime: it is never stopped here, and no launch waits for it.
+    """
+    from cli_agent_orchestrator.clients.database import list_terminal_ids
+    from cli_agent_orchestrator.telemetry import launch as telemetry_launch
+
+    while True:
+        try:
+            await asyncio.to_thread(telemetry_launch.look_after, list_terminal_ids)
+        except Exception as exc:
+            logger.warning("Telemetry round failed (%s)", type(exc).__name__)
+        await asyncio.sleep(telemetry_launch.LOOK_AFTER_SECONDS)
+
+
 async def kept_terminal_reaper_daemon(registry: PluginRegistry) -> None:
     """Background task that tears down kept children past their idle window (#1225).
 
@@ -2286,6 +2302,7 @@ async def lifespan(app: FastAPI):
     # the immediate and event-driven status paths missed (issue #131).
     inbox_reconcile_task = asyncio.create_task(inbox_reconciliation_daemon(registry))
     ephemeral_sweep_task = asyncio.create_task(ephemeral_sweep_daemon())
+    telemetry_task = asyncio.create_task(telemetry_daemon())
     # #1225: report an ON or invalid keep setting once, then reap kept children.
     keep_service.log_startup_posture()
     kept_reaper_task = asyncio.create_task(kept_terminal_reaper_daemon(registry))
@@ -2417,6 +2434,9 @@ async def lifespan(app: FastAPI):
         await ephemeral_sweep_task
     except asyncio.CancelledError:
         pass
+
+    telemetry_task.cancel()  # The receiver itself goes on.
+    await asyncio.gather(telemetry_task, return_exceptions=True)
 
     # Same for the kept-terminal reaper (#1225).
     kept_reaper_task.cancel()
