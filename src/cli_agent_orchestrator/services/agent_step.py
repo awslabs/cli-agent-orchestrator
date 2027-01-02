@@ -60,6 +60,7 @@ from cli_agent_orchestrator.utils.terminal import wait_until_status
 
 if TYPE_CHECKING:
     from cli_agent_orchestrator.decisions.types import LaunchPlan
+    from cli_agent_orchestrator.services.step_effects import StepEffects
 
 
 logger = logging.getLogger(__name__)
@@ -481,7 +482,7 @@ _PRODUCES_UNREADABLE = (
 
 
 def _snapshot_produces(
-    produces: list[str], working_directory: Optional[str]
+    produces: list[str], working_directory: Optional[str], effects: "StepEffects | None" = None
 ) -> tuple[str, list[tuple[dict, dict]]]:
     """Read the files a step declares, before it starts (issue #639).
 
@@ -507,15 +508,21 @@ def _snapshot_produces(
         if baseline["exists"] is None:
             raise ValueError(f"{path!r}: {_PRODUCES_UNREADABLE}")
         snapshot.append((check, baseline))
+    if effects is not None:
+        effects.declare(directory, snapshot)
     return directory, snapshot
 
 
-def _failed_produces(directory: str, snapshot: list[tuple[dict, dict]]) -> list[str]:
+def _failed_produces(
+    directory: str, snapshot: list[tuple[dict, dict]], effects: "StepEffects | None" = None
+) -> list[str]:
     """Name each declared file that fails its check, with the reason. Blocking file I/O."""
     failed = []
     for check, baseline in snapshot:
         facts = with_baseline(check, read_facts(check, directory, None, ""), baseline)
         if evaluate_facts(check, facts) == "pass":
+            if effects is not None and not effects.observe(directory, check["path"], facts):
+                failed.append(f"{check['path']!r}: changed target")
             continue
         if facts is None:
             reason = _PRODUCES_UNREADABLE
@@ -563,6 +570,7 @@ async def run_agent_step(
     timeout_excludes_waiting: bool = False,
     max_waiting: Optional[float] = None,
     produces: Optional[list[str]] = None,
+    effects: "StepEffects | None" = None,
 ) -> AgentStepResult:
     """Run one agent step and return its result (success only).
 
@@ -703,6 +711,8 @@ async def run_agent_step(
             new or changed and not empty. The run-step route rejects ``produces``
             with ``use_worktree`` or ``reuse_terminal_id`` because the directory
             is unknown at the first read. The default ``None`` reads no files.
+        effects: Request-local evidence for the journal. Capture the facts that
+            passed this attempt's check, without opening the file again.
 
     Returns:
         ``AgentStepResult`` with status COMPLETED — ONLY on success.
@@ -840,7 +850,7 @@ async def run_agent_step(
     if produces:
         try:
             produces_snapshot = await asyncio.to_thread(
-                _snapshot_produces, produces, working_directory
+                _snapshot_produces, produces, working_directory, effects
             )
         except ValueError as exc:
             raise StepExecutionError(
@@ -1091,7 +1101,7 @@ async def run_agent_step(
     # ``except`` also covers a cancellation while the files are read.
     if produces_snapshot is not None:
         try:
-            failed_produces = await asyncio.to_thread(_failed_produces, *produces_snapshot)
+            failed_produces = await asyncio.to_thread(_failed_produces, *produces_snapshot, effects)
             if failed_produces:
                 # The answer often says why a file is missing, so the failure carries as much
                 # of it as a provider error can. Redacted before the cut, which could halve a

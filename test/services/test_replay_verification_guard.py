@@ -1050,9 +1050,8 @@ class TestThisUnitShipsNoProductionCode:
         (BR-11). If any of them became an open ``str``, "assert by member" would stop meaning
         anything and this is where that shows up."""
         assert len({v.value for v in ReplayVerdict}) == 4
-        # SIX since PR #628's review appended ``OUTCOME_FAILED`` and ``ENVELOPE_LOSSY``.
-        # ``ReplayVerdict`` stayed at four: both new rules reuse ``DECISION_REQUIRED``.
-        assert len({r.value for r in HaltRule}) == 6
+        # Six gate rules and four file evidence rules (#639).
+        assert len({r.value for r in HaltRule}) == 10
         assert len({p.value for p in RecoveryPolicy}) == 3
         # The three row states this file names, pinned against their members so a rename on
         # either side fails loudly.

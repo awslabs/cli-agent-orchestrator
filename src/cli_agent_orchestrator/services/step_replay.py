@@ -89,7 +89,7 @@ SR-1/BR-2), so this module imports neither ``secret_gate`` nor ``build_envelope`
 returns exactly what was persisted.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
 from typing import Optional
 
@@ -150,12 +150,13 @@ class ReplayDecision:
     edit available in this subsystem. Freezing costs nothing, because :func:`decide`
     constructs each instance once and never revises it.
 
-    THE TWO OPTIONAL FIELDS ARE EACH CONDITIONAL ON EXACTLY ONE VERDICT (BR-6), and
+    THE OPTIONAL FIELDS ARE EACH CONDITIONAL ON EXACTLY ONE VERDICT (BR-6), and
     :func:`decide` is the only construction site, which is what enforces it:
 
     * ``envelope`` is set **iff** ``verdict is REPLAY``. A populated envelope on any other
       verdict is a defect — it would offer a caller a result it was told not to use.
-    * ``rule`` is set **iff** ``verdict is DECISION_REQUIRED`` (INV-5). ``HaltRule``'s six
+    * ``effects_json`` binds replay verification to the same row as the envelope, if recorded.
+    * ``rule`` is set **iff** ``verdict is DECISION_REQUIRED`` (INV-5). The gate's six
       members map one-to-one onto the six halting rules, and
       ``RecoveryDecisionRequired(*, step_id, rule, reason)`` requires one — without this field
       the only path from gate to raiser would be parsing the prose ``reason``, i.e. reading
@@ -182,6 +183,7 @@ class ReplayDecision:
     envelope: Optional[StepResultEnvelope]
     reason: str
     rule: Optional[HaltRule]
+    effects_json: Optional[str] = field(default=None, repr=False)
 
 
 def decide(
@@ -458,6 +460,7 @@ def decide(
     return ReplayDecision(
         verdict=ReplayVerdict.REPLAY,
         envelope=envelope,
+        effects_json=row.effects_json,
         reason=(
             f"{where}: the call fingerprints match under the current scheme and a stored "
             f"result envelope is available, so the recorded result stands"

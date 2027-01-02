@@ -231,7 +231,7 @@ class TestHaltRule:
     looks structured. Member names are SEMANTIC because rule numbers are a presentation of
     the decision order and an edit renumbers them."""
 
-    def test_exactly_six_members_with_the_expected_values(self):
+    def test_exactly_ten_members_with_the_expected_values(self):
         """WIDENED BY PR #628's REVIEW, from four to six. The last two closed two paths on
         which the gate replayed a stored result that is not a faithful substitute for the
         original call: a FAILED outcome, and an envelope reporting its own lossiness.
@@ -247,6 +247,10 @@ class TestHaltRule:
             "POLICY_MANUAL": "policy_manual",
             "OUTCOME_FAILED": "outcome_failed",
             "ENVELOPE_LOSSY": "envelope_lossy",
+            "PRODUCES_MISSING": "produces_missing",
+            "PRODUCES_CHANGED": "produces_changed",
+            "PRODUCES_UNREADABLE": "produces_unreadable",
+            "PRODUCES_UNVERIFIABLE": "produces_unverifiable",
         }
 
     def test_a_value_outside_the_closed_set_is_rejected(self):

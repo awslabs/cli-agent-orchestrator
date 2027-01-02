@@ -160,6 +160,7 @@ from cli_agent_orchestrator.models.terminal import (
     TerminalLimitError,
 )
 from cli_agent_orchestrator.models.workflow import RecoveryPolicy
+from cli_agent_orchestrator.models.workflow_runtime import ProducedFile
 from cli_agent_orchestrator.plugins import PluginRegistry
 from cli_agent_orchestrator.providers.base import OutputExtractionError
 from cli_agent_orchestrator.providers.kiro_capabilities import (
@@ -246,6 +247,7 @@ from cli_agent_orchestrator.services.settings_service import (
     SettingsUnreadableError,
 )
 from cli_agent_orchestrator.services.status_monitor import status_monitor
+from cli_agent_orchestrator.services.step_effects import StepEffects, observed_files, verify_replay
 from cli_agent_orchestrator.services.step_output_store import _validate_key_part
 from cli_agent_orchestrator.services.terminal_service import (
     TERMINAL_RANGE_MAX_LENGTH,
@@ -980,7 +982,8 @@ class RunStepRequest(BaseModel):
         description=(
             "Files this step has to write, relative to its working directory. The step "
             "fails with kind 'produces_failed' unless each one is new or changed since the "
-            "step began, not empty and at most 64 MiB. Rejected with 422 together with "
+            "step began, not empty and at most 64 MiB. Script replay checks the saved "
+            "file evidence and halts with 409 on a mismatch. Rejected with 422 together with "
             "use_worktree or reuse_terminal_id."
         ),
     )
@@ -1379,6 +1382,9 @@ class StepInspection(BaseModel):
     reprompted: Optional[int] = None
     call_fingerprint: Optional[str] = None
     result: Optional[StepResultView] = None
+    produces: list[ProducedFile] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 class StepScreenView(BaseModel):
@@ -7368,6 +7374,7 @@ async def run_step(
     )
     from cli_agent_orchestrator.services.step_fingerprint import StepCallFields, compute
     from cli_agent_orchestrator.services.workflow_errors import (
+        HaltRule,
         RecoveryDecisionRequired,
         ReplayDivergenceError,
     )
@@ -7387,7 +7394,9 @@ async def run_step(
     # step's call fingerprint (computed inside ``run_agent_step``, in the one window
     # BR-5 permits) and writes the durable RUNNING row — on BOTH the create and the
     # reuse path, which is why it is no longer named for terminal creation (BR-3/BR-4).
-    on_step_terminal_ready = make_step_terminal_recorder(body.env_vars)
+    # Keep the evidence on this request, never on a run or step shared by concurrent attempts.
+    effects = StepEffects(version=1) if body.produces else None
+    on_step_terminal_ready = make_step_terminal_recorder(body.env_vars, effects)
     # Its companion: the recorder above seeds a step RUNNING when its terminal
     # appears, but nothing transitions it — so a completed script run would report
     # every step frozen at running/attempts=0/output=null. ``on_step_settled``
@@ -7397,7 +7406,7 @@ async def run_step(
     # output and error. No-op for YAML/handoff callers (same guard as the recorder).
     # Settling is best-effort: it must never turn a successful step into an HTTP
     # error, so ``_settle_step`` swallows + logs any bookkeeping failure.
-    on_step_settled = record_step_completion(body.env_vars)
+    on_step_settled = record_step_completion(body.env_vars, effects)
     # The terminal THIS request's step runs in, from its own ready hook. Rule 2 of
     # step_replay runs a ``running`` step again when its recovery policy permits
     # re-execution, so two requests can share one ``StepRunState``. A settle names
@@ -7615,6 +7624,25 @@ async def run_step(
                         f"step '{decide_step_id}': the replay gate returned REPLAY "
                         f"with no result envelope"
                     )
+                if body.produces and decision.effects_json is not None:
+                    try:
+                        await asyncio.to_thread(
+                            verify_replay,
+                            decide_run_id,
+                            decide_step_id,
+                            body.produces,
+                            effective_working_directory,
+                            decision.effects_json,
+                        )
+                        # A cancel or another drive can revoke this generation during the reads.
+                        if fence_generation is not None:
+                            workflow_service.check_generation(decide_run_id, fence_generation)
+                    except (sqlite3.Error, KeyError):
+                        raise RecoveryDecisionRequired(
+                            step_id=decide_step_id,
+                            rule=HaltRule.PRODUCES_UNVERIFIABLE,
+                            reason="the file evidence could not be read from the journal",
+                        ) from None
                 # Make the replayed step visible in the run's step list before answering
                 # (F4). In memory only — no terminal, no journal write, so BR-4 holds. Before
                 # the return rather than after it for the obvious reason, and best-effort so a
@@ -7793,6 +7821,7 @@ async def run_step(
                 timeout_excludes_waiting=body.timeout_excludes_waiting,
                 max_waiting=body.max_waiting,
                 produces=body.produces,
+                effects=effects if on_step_terminal_ready is not None else None,
                 # BR-10: the ALREADY-RESOLVED directory rides the existing parameter, so
                 # ``run_agent_step``'s own ``working_directory is None and caller_id is
                 # not None`` guard simply does not fire and the resolution never runs
@@ -7869,6 +7898,8 @@ async def run_step(
             kept_until=keep_outcome.kept_until if keep_outcome.kept else None,
             keep_note=keep_outcome.note,
         )
+    except StaleGenerationError as e:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
     except ReplayDivergenceError as e:
         # FR-3's surfacing (BR-6/BR-7, TD-3/TD-4). 409 rather than 502/504 because
         # neither is a worker outcome — NOTHING RAN. ``kind`` is authoritative and
@@ -7896,7 +7927,7 @@ async def run_step(
         # chain three units long: unit 1 built ``HaltRule``, unit 7 put it on
         # ``ReplayDecision`` so the condition could travel, unit 12 consumes it to
         # resolve the halt — and this is where it reaches a HUMAN. Omitting it would
-        # leave an operator guessing which of six conditions halted their run.
+        # leave an operator guessing which condition halted their run.
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail={
@@ -9689,6 +9720,7 @@ async def get_workflow_run_endpoint(
                 reprompted=srow.reprompted if srow else None,
                 call_fingerprint=srow.call_fingerprint if srow else None,
                 result=_step_result_view(srow.result_json) if srow else None,
+                produces=observed_files(srow),
             )
         )
         seen.add(st.id)
@@ -9707,6 +9739,7 @@ async def get_workflow_run_endpoint(
                 reprompted=srow.reprompted,
                 call_fingerprint=srow.call_fingerprint,
                 result=_step_result_view(srow.result_json),
+                produces=observed_files(srow),
             )
         )
 
@@ -10922,6 +10955,7 @@ async def get_workflow_run_result_endpoint(
             # a cold read distinguishes a provider refusal from a crash or a
             # timeout exactly as the live run and the failure envelope do.
             error_kind=getattr(s, "error_kind", None),
+            produces=observed_files(s),
         )
         for s in steps
     ]

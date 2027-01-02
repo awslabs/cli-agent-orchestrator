@@ -512,6 +512,16 @@ def test_status_renders_structured_error_kind(runner):
     assert "s1: failed [provider_error] (attempts=2)" in result.output
 
 
+@pytest.mark.parametrize("command", ["status", "result"])
+def test_report_files_as_seen_at_completion(runner, command):
+    step = {"id": "draft", "state": "completed", "produces": [{"path": "plan.md", "size": 123}]}
+    with patch("cli_agent_orchestrator.cli.commands.workflow.api_http") as http:
+        http.get.return_value = _resp(200, _snap("completed", steps=[step]))
+        reply = runner.invoke(workflow, [command, "run1"])
+    assert reply.exit_code == 0
+    assert "file at completion 'plan.md' (123 bytes)" in reply.output
+
+
 def test_status_unknown_404(runner):
     with patch("cli_agent_orchestrator.cli.commands.workflow.api_http") as mock_req:
         mock_req.get.return_value = _resp(404, {"detail": "unknown run 'ghost'"})

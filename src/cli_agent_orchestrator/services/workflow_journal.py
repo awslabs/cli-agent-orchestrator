@@ -38,10 +38,13 @@ from __future__ import annotations
 import logging
 import sqlite3
 from dataclasses import dataclass
-from typing import Dict, List, Mapping, Optional, Sequence, Set, Tuple
+from typing import TYPE_CHECKING, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
 from cli_agent_orchestrator.services.workflow_errors import ReplayDivergenceError
 from cli_agent_orchestrator.utils.sqlite_connection import closing_transaction
+
+if TYPE_CHECKING:
+    from cli_agent_orchestrator.services.step_effects import StepEffects
 
 logger = logging.getLogger(__name__)
 
@@ -113,6 +116,7 @@ _REQUIRED_STEP_COLUMNS = frozenset(
         "reprompted",
         "error_kind",
         "result_json",
+        "effects_json",
     }
 )
 
@@ -185,6 +189,7 @@ class StepRow:
     # agree. #504 is published on main, so its order is preserved and ``result_json``
     # takes the new last slot — which also honours this field's own append-only rule.
     result_json: Optional[str] = None
+    effects_json: Optional[str] = None
 
 
 @dataclass
@@ -998,7 +1003,7 @@ def get_steps(run_id: str) -> List[StepRow]:
     with closing_transaction(_connect()) as conn:
         rows = conn.execute(
             "SELECT run_id, step_id, state, attempts, output_json, error, updated_at, "
-            "call_fingerprint, terminal_id, reprompted, error_kind, result_json "
+            "call_fingerprint, terminal_id, reprompted, error_kind, result_json, effects_json "
             "FROM workflow_run_step WHERE run_id = ?",
             (run_id,),
         ).fetchall()
@@ -1016,6 +1021,7 @@ def get_steps(run_id: str) -> List[StepRow]:
             reprompted=r[9],
             error_kind=r[10],
             result_json=r[11],
+            effects_json=r[12],
         )
         for r in rows
     ]
@@ -1039,7 +1045,7 @@ def get_step(run_id: str, step_id: str) -> Optional[StepRow]:
     with closing_transaction(_connect()) as conn:
         row = conn.execute(
             "SELECT run_id, step_id, state, attempts, output_json, error, updated_at, "
-            "call_fingerprint, terminal_id, reprompted, error_kind, result_json "
+            "call_fingerprint, terminal_id, reprompted, error_kind, result_json, effects_json "
             "FROM workflow_run_step WHERE run_id = ? AND step_id = ?",
             (run_id, step_id),
         ).fetchone()
@@ -1058,6 +1064,7 @@ def get_step(run_id: str, step_id: str) -> Optional[StepRow]:
         reprompted=row[9],
         error_kind=row[10],
         result_json=row[11],
+        effects_json=row[12],
     )
 
 
@@ -1186,12 +1193,34 @@ def append_step(
 # nothing in production calls either function until ``settlement-rewire``
 # (unit 8) rewires ``record_step_completion``.
 # ---------------------------------------------------------------------------
+def get_effects(run_id: str) -> dict[str, tuple[str, str, int]]:
+    """Read only writer claims, without loading every step's output or envelope."""
+    with closing_transaction(_connect()) as conn:
+        rows = conn.execute(
+            "SELECT step_id, state, effects_json, attempts FROM workflow_run_step "
+            "WHERE run_id = ? AND effects_json IS NOT NULL",
+            (run_id,),
+        )
+        return {step: (state, raw, attempts) for step, state, raw, attempts in rows}
+
+
+def _settled_count(conn: sqlite3.Connection, run_id: str) -> int:
+    # The SQL-owned attempts counter increments exactly once per settlement.
+    # Serialize the count and upsert together. No lock spans a file read.
+    conn.execute("BEGIN IMMEDIATE")
+    count = conn.execute(
+        "SELECT COALESCE(SUM(attempts), 0) FROM workflow_run_step WHERE run_id = ?", (run_id,)
+    ).fetchone()[0]
+    return int(count)
+
+
 def begin_step(
     run_id: str,
     step_id: str,
     updated_at: str,
     call_fingerprint: str,
     terminal_id: Optional[str] = None,
+    effects: StepEffects | None = None,
 ) -> None:
     """Write the durable RUNNING row for a script call, carrying its fingerprint (A).
 
@@ -1237,11 +1266,21 @@ def begin_step(
     journal failure degrades resumability and never fails a running step (INV-4).
     """
     with closing_transaction(_connect()) as conn:
+        if effects is not None:
+            position = _settled_count(conn, run_id)
+            old = conn.execute(
+                "SELECT state, effects_json FROM workflow_run_step WHERE run_id=? AND step_id=?",
+                (run_id, step_id),
+            ).fetchone()
+            effects.first = position
+            if old:
+                effects.retain_writer(old[1])
+            effects.started = None if old and old[0] == "running" else position
         conn.execute(
             "INSERT INTO workflow_run_step "
             "(run_id, step_id, state, attempts, output_json, error, updated_at, "
-            " call_fingerprint, terminal_id) "
-            "VALUES (?, ?, 'running', 0, NULL, NULL, ?, ?, ?) "
+            " call_fingerprint, terminal_id, effects_json) "
+            "VALUES (?, ?, 'running', 0, NULL, NULL, ?, ?, ?, ?) "
             "ON CONFLICT(run_id, step_id) DO UPDATE SET "
             "state = excluded.state, "
             "updated_at = excluded.updated_at, "
@@ -1249,8 +1288,15 @@ def begin_step(
             "WHEN workflow_run_step.state != 'completed' "
             "THEN excluded.call_fingerprint "
             "ELSE workflow_run_step.call_fingerprint END, "
-            "terminal_id = excluded.terminal_id",
-            (run_id, step_id, updated_at, call_fingerprint, terminal_id),
+            "terminal_id = excluded.terminal_id, effects_json = excluded.effects_json",
+            (
+                run_id,
+                step_id,
+                updated_at,
+                call_fingerprint,
+                terminal_id,
+                effects.model_dump_json() if effects else None,
+            ),
         )
 
 
@@ -1264,6 +1310,7 @@ def settle_step(
     error: Optional[str],
     error_kind: Optional[str] = None,
     terminal_id: Optional[str] = None,
+    effects: StepEffects | None = None,
 ) -> bool:
     """Settle a script call's row — state, count, envelope, output, error — atomically (B).
 
@@ -1293,8 +1340,9 @@ def settle_step(
     one statement but appears nowhere in ``src/`` and needs SQLite 3.35+, which
     is not verified at the project's CI floor (TD-2).
 
-    **The scope of that detection, stated precisely rather than overclaimed.**
-    The ``SELECT`` and the upsert share one connection and one ``with`` block,
+    For a step with file effects, ``BEGIN IMMEDIATE`` binds the attempt count
+    and the upsert to the same transaction. The count orders file observations.
+    For other steps the ``SELECT`` and the upsert share one connection and one ``with`` block,
     but NOT one transaction: with the stdlib's legacy transaction control
     (``isolation_level=""``) an implicit ``BEGIN`` fires at the first DML
     statement, so a plain ``SELECT`` runs in autocommit and opens no read
@@ -1311,8 +1359,7 @@ def settle_step(
     the value feeds a diagnostic warning, not a control-flow decision, so the
     worst case is one missing log line in a race between two processes settling
     the SAME step. Making it exact would need an explicit ``BEGIN IMMEDIATE``
-    around both statements, which no other helper in this module takes and which
-    would widen the write lock across a read for a log line.
+    around both statements, widening the write lock for a log line.
 
     **It is an UPSERT, not an UPDATE** (BR-4). The no-prior-row case is live
     today — ``script_runner.record_step_completion`` already defends against a
@@ -1352,18 +1399,31 @@ def settle_step(
     Raises ``sqlite3.Error`` on a DB failure and swallows nothing (BR-3).
     """
     with closing_transaction(_connect()) as conn:
-        existed = (
-            conn.execute(
-                "SELECT 1 FROM workflow_run_step WHERE run_id = ? AND step_id = ?",
-                (run_id, step_id),
-            ).fetchone()
-            is not None
-        )
+        finished = _settled_count(conn, run_id) + 1 if effects else None
+        current = conn.execute(
+            "SELECT state, terminal_id, attempts, effects_json FROM workflow_run_step "
+            "WHERE run_id = ? AND step_id = ?",
+            (run_id, step_id),
+        ).fetchone()
+        if effects:
+            effects.attempt = current[2] + 1 if current else 1
+            effects.failed = state == "failed"
+            # A preflight or launch failure settles without begin_step. Preserve
+            # the writer's original position for its next authorized attempt.
+            if effects.failed and terminal_id is None and current:
+                effects.started = None
+                effects.retain_writer(current[3])
+            if (
+                current
+                and current[:2] == ("running", terminal_id)
+                and state in ("completed", "completed_unvalidated")
+            ):
+                effects.settled = finished
         conn.execute(
             "INSERT INTO workflow_run_step "
             "(run_id, step_id, state, attempts, output_json, error, error_kind, "
-            " updated_at, result_json, terminal_id) "
-            "VALUES (?, ?, ?, 1, ?, ?, ?, ?, ?, ?) "
+            " updated_at, result_json, terminal_id, effects_json) "
+            "VALUES (?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?) "
             "ON CONFLICT(run_id, step_id) DO UPDATE SET "
             "state = excluded.state, "
             "attempts = workflow_run_step.attempts + 1, "
@@ -1372,6 +1432,7 @@ def settle_step(
             "error_kind = excluded.error_kind, "
             "updated_at = excluded.updated_at, "
             "result_json = excluded.result_json, "
+            "effects_json = excluded.effects_json, "
             "terminal_id = excluded.terminal_id",
             (
                 run_id,
@@ -1383,9 +1444,10 @@ def settle_step(
                 updated_at,
                 result_json,
                 terminal_id,
+                effects.model_dump_json() if effects and effects.files else None,
             ),
         )
-    return existed
+    return current is not None
 
 
 def lookup_replay(run_id: str, step_id: str, call_fingerprint: str) -> Optional[StepRow]:

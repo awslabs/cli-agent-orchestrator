@@ -41,6 +41,7 @@ mirroring ``test_script_journal_extension.py``'s fixture pattern.
 from __future__ import annotations
 
 import ast
+import hashlib
 import inspect
 import sqlite3
 from pathlib import Path
@@ -54,6 +55,8 @@ from cli_agent_orchestrator.clients.database import (
 )
 from cli_agent_orchestrator.models.workflow_runtime import StepState
 from cli_agent_orchestrator.services import workflow_journal
+from cli_agent_orchestrator.services.step_effects import StepEffects, verify_replay
+from cli_agent_orchestrator.services.workflow_errors import HaltRule, RecoveryDecisionRequired
 from cli_agent_orchestrator.services.workflow_journal import begin_step, settle_step
 
 FP_A = "a" * 64
@@ -128,6 +131,61 @@ def _settle(
         output_json=output_json,
         error=error,
     )
+
+
+@pytest.mark.parametrize("finisher", ["first", "second", "late-first"])
+def test_overlapping_attempts_cannot_establish_file_order(tmp_path: Path, finisher: str):
+    """Neither a late first terminal nor a successful retry proves the order of writes."""
+    _seed_run()
+    directory = str(tmp_path)
+    attempts = {}
+    for terminal in ("first", "second"):
+        effects = StepEffects(version=1)
+        effects.declare(directory, [({"path": "plan.md"}, {"sha256": None})])
+        begin_step("r1", "s1", TS, FP_A, terminal_id=terminal, effects=effects)
+        attempts[terminal] = effects
+
+    data = b"plan"
+    (tmp_path / "plan.md").write_bytes(data)
+
+    def settle(terminal: str):
+        finished = attempts[terminal]
+        assert finished.observe(
+            directory, "plan.md", {"size": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+        )
+        assert settle_step(
+            "r1",
+            "s1",
+            "completed",
+            TS,
+            '{"ok": true}',
+            None,
+            None,
+            terminal_id=terminal,
+            effects=finished,
+        )
+
+    if finisher == "late-first":
+        settle("second")
+        settle("first")
+    else:
+        settle(finisher)
+    raw = workflow_journal.get_step("r1", "s1").effects_json
+    saved = StepEffects.parse(raw)
+    assert saved is not None
+    if finisher != "second":
+        assert saved.started == 0 and saved.settled is None
+    else:
+        assert saved.started is None and saved.settled == 1
+
+    with pytest.raises(RecoveryDecisionRequired) as halt:
+        verify_replay("r1", "s1", ["plan.md"], directory, raw)
+    assert halt.value.rule == HaltRule.PRODUCES_UNVERIFIABLE
+
+    workflow_journal.apply_decisions("r1", {"s1": "skip"})
+    with pytest.raises(RecoveryDecisionRequired) as skipped:
+        verify_replay("r1", "s1", ["plan.md"], directory, raw)
+    assert skipped.value.rule == HaltRule.PRODUCES_UNVERIFIABLE
 
 
 # ---------------------------------------------------------------------------
@@ -539,7 +597,9 @@ def test_settle_step_signature_has_no_attempts_parameter_and_returns_bool():
         "error",
         "error_kind",
         "terminal_id",
+        "effects",
     ]
+    assert sig.parameters["effects"].default is None
     assert "attempts" not in sig.parameters
     assert sig.parameters["error_kind"].default is None
     assert sig.parameters["terminal_id"].default is None
@@ -552,7 +612,9 @@ def test_settle_step_signature_has_no_attempts_parameter_and_returns_bool():
         "updated_at",
         "call_fingerprint",
         "terminal_id",
+        "effects",
     ]
+    assert begin_sig.parameters["effects"].default is None
     assert begin_sig.parameters["terminal_id"].default is None
     assert begin_sig.return_annotation in (None, "None")
 

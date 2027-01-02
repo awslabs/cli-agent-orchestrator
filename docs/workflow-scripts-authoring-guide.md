@@ -264,7 +264,11 @@ one on every attempt.
   Give 1 to 16 paths. `produces` cannot be combined with `use_worktree=True` (HTTP 422).
 - **Failure** is an HTTP 502 with `kind="produces_failed"`. The message names each file
   that failed and says whether it is missing, empty, unchanged or unreadable (for example
-  a folder, or more than 64 MiB). Then it quotes the agent's answer, or the last 512
+  a folder, or more than 64 MiB). If the content passes these checks but the resolved
+  path changed, a Python script step reports `changed target`. For example, the
+  agent might replace `plan.md` with a symlink to `draft.md` in the same directory.
+  Write to the original target or declare `draft.md` before the step starts.
+  The message quotes the agent's answer, or the last 512
   characters of a long one, because that often says why. Secrets that CAO recognizes are
   redacted. An empty answer, for example an empty turn of Codex CLI, adds no quote. If CAO
   found no answer on the agent's screen, a line that begins with `[NO RESPONSE` or
@@ -297,9 +301,41 @@ one on every attempt.
   changed it: give parallel steps different files. The files are read one by one,
   so background writers have to finish before the agent answers. The reads are not part of
   `timeout`. They share the 30 seconds that the client adds to its own time limit, if any.
-- **A replay needs the same list.** A replayed step returns its stored result and does not
-  read the files again. The order of the list does not matter. With another list a
-  completed step diverges, as it does with another prompt.
+- **A replay needs the same list.** Order does not matter. Changing the list causes
+  divergence, just like changing the prompt.
+- **Before replay**, the server checks the size and SHA-256 of each file against the
+  evidence saved when the step completed. If `draft` writes `plan.md` and `notes.md` and
+  `edit` then changes `plan.md`, replay checks the edited plan and the original notes.
+  Each step that changes a declared file must list it in `produces`. If a script or
+  an undeclared writer edits the file later, CAO still checks the last declared version.
+  For an intentional edit, inspect the file and choose `skip` for the writer named in
+  the response to keep the edit for this resume. Restoring the recorded version would
+  discard the edit.
+  CAO does not restore earlier versions. Overlapping writes or a gap between one step's
+  final content and the next step's starting content require a decision.
+- **If replay stops with HTTP 409** (`decision_required`), check the returned `rule`
+  and `step_id`. This also applies to `idempotent` steps. The file index starts at
+  zero in the current call. Use `cao workflow status <run-id>` or
+  `cao workflow result <run-id>` to see the paths and byte counts saved at completion.
+  Neither command reads the files again.
+
+  | Rule | How to resume |
+  | --- | --- |
+  | `produces_missing` or `produces_changed` | Restore the expected content, or [authorize a rerun](#resolving-a-halt). Before rerunning `edit` alone, restore the draft it needs. To accept missing or changed content, choose `skip` for the named writer. |
+  | `produces_unreadable` | Check the working directory, path, permissions and file size. Make sure the target is readable and inside the directory, then resume. |
+  | `produces_unverifiable` | If a symlink now points elsewhere, restore its original target. If someone changed the file after one writer finished and before the next started, inspect the change. You can accept that gap with `skip` for the named writer. If attempts overlapped or an older server left stale evidence, stop any remaining writers, restore the inputs and authorize a rerun. |
+
+  A `skip` accepts the stored result once and leaves the files in place. It cannot
+  waive another writer's checks or establish write order. If a retry fails before it
+  can inspect the files, the last recorded targets still apply. Restore a redirected
+  symlink before skipping that failure, or rerun the step to verify the new target.
+  Even a successful retry can
+  leave the order unknown if the previous attempt was still marked `running` when
+  the retry began. Skipping a failed attempt does not undo a previous write. If
+  `draft` rewrote the plan after `edit` finished, rerun `edit` even if the latest
+  attempt at `draft` failed before it started.
+- **Runs saved without file evidence** keep their previous replay behavior. CAO
+  cannot reconstruct their earlier content. Check files manually before resuming them.
 - **After an upgrade, restart `cao-server`.** A server from before this option ignores it
   without an error and stores the step without a check. When you resume such a run, a
   completed step diverges although the script is the same. Prepare the files as for any
@@ -347,6 +383,12 @@ dispatched and never settled and no declared policy permits re-execution; its
 stored result is unreadable; its recorded provenance cannot be verified under
 the current scheme; or its author declared `recovery="manual"` and asked to see
 it.
+
+A [declared file](#declaring-the-files-a-step-writes) can also halt replay when
+it is missing (`produces_missing`), changed (`produces_changed`), unreadable
+(`produces_unreadable`), or its evidence or write order cannot be verified
+(`produces_unverifiable`). Use the returned `step_id` for the decision. It can
+name a different step that wrote the same file.
 
 Inside your script a halt arrives as a `ShimHTTPError` with `.status == 409`,
 whose `.body` names `kind: "decision_required"`, the `step_id`, and which

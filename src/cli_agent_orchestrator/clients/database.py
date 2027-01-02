@@ -3479,6 +3479,11 @@ def _migrate_workflow_run_step() -> None:
                     "ALTER TABLE workflow_run_step ADD COLUMN result_json TEXT DEFAULT NULL"
                 )
                 logger.info("Migration: added result_json column to workflow_run_step")
+            if "effects_json" not in columns:
+                conn.execute(
+                    "ALTER TABLE workflow_run_step ADD COLUMN effects_json TEXT DEFAULT NULL"
+                )
+                logger.info("Migration: added effects_json column to workflow_run_step")
     except Exception as e:  # noqa: BLE001 — derived/recoverable; logged at debug (B4-RD-4)
         logger.debug(f"workflow_run_step migration skipped: {e}")
 

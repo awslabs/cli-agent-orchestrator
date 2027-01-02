@@ -2327,8 +2327,8 @@ def test_failure_envelope_adds_no_persisted_column(client, read_surface_db):
     result is assembled (the envelope never writes a column).
 
     The expected set below gained ``terminal_id``/``reprompted``/``error_kind`` from
-    #504's U1 additive columns and ``result_json`` from #583's ``result-envelope`` —
-    all four created by ``_migrate_workflow_run_step`` at init_db time, NOT by envelope
+    #504's U1 additive columns, ``result_json`` from #583 and ``effects_json`` from #639,
+    all five created by ``_migrate_workflow_run_step`` at init_db time, NOT by envelope
     assembly. The assertion still carries its full force, because what it guards is
     that assembling an envelope adds no column: the set is captured AFTER the result
     call and must equal the migrated schema exactly, so an envelope-driven write would
@@ -2365,6 +2365,7 @@ def test_failure_envelope_adds_no_persisted_column(client, read_surface_db):
         "reprompted",
         "error_kind",
         "result_json",  # issue #583, result-envelope (BR-7) — not U9's
+        "effects_json",
     }
 
 

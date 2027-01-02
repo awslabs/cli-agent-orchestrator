@@ -74,7 +74,7 @@ class HaltRule(str, Enum):
     Adding a member later is easy. RENAMING one is not, once a code has been logged or
     persisted — which is the argument for semantic names.
 
-    THE LAST TWO MEMBERS WERE ADDED BY PR #628's REVIEW, and each closes a path on which the
+    TWO MEMBERS WERE ADDED BY PR #628's REVIEW, and each closes a path on which the
     gate answered ``REPLAY`` for a stored result that is not a faithful substitute for the
     original call. Neither reuses an existing member, because a persisted code that later
     means something adjacent is exactly the defect the paragraph above forbids:
@@ -88,7 +88,7 @@ class HaltRule(str, Enum):
 
     Anything iterating this set is a place that must be widened in the SAME change: four
     test modules assert the member count or the full name->value map, and
-    ``step_replay.decide`` is asserted to PRODUCE every member.
+    the file checks in ``step_effects`` run only after ``step_replay.decide`` admits replay.
 
     Form echoes ``RecoveryPolicy`` (unit 2) so a consumer can compare, serialise and persist
     a member without a custom encoder.
@@ -100,6 +100,10 @@ class HaltRule(str, Enum):
     POLICY_MANUAL = "policy_manual"  # rule 7 — fingerprints match, policy is manual (FR-7)
     OUTCOME_FAILED = "outcome_failed"  # rule 8 — the settled row records a FAILED outcome
     ENVELOPE_LOSSY = "envelope_lossy"  # rule 9 — the stored envelope truncated/redacted itself
+    PRODUCES_MISSING = "produces_missing"
+    PRODUCES_CHANGED = "produces_changed"
+    PRODUCES_UNREADABLE = "produces_unreadable"
+    PRODUCES_UNVERIFIABLE = "produces_unverifiable"
 
 
 class ReplayDivergenceError(Exception):

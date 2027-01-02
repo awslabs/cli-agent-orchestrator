@@ -978,11 +978,26 @@ and `RunStepRequest` (`POST /terminals/run-step`).
 directory. The files are read before the terminal is created and again after the
 answer. Then the step fails with `502` and `kind: "produces_failed"` unless each file is
 a regular file of at most 64 MiB in that directory, is not empty, and is new or has
-changed content. The message quotes the end of the answer, if one was found. A refused
+changed content. For Python script steps, each file that passes these checks must
+also resolve to the same path as at the start of the attempt. Redirecting a symlink
+to a new file in the same directory fails this last check with `502`,
+`produces_failed` and the reason `changed target`.
+The message quotes the end of the answer, if one was found. A refused
 path, an unknown or refused working directory, or a file that cannot be read before the
 step gives the same error with `terminal_id: null`, and no agent starts. An empty list,
 more than 16 paths, or `produces` with `use_worktree` or `reuse_terminal_id` returns
-`422`. See
+`422`.
+
+Python script steps save file evidence with their result. The run and result endpoints
+report `steps[].produces` as a list of redacted relative `path` and `size` in bytes at
+completion, when available. Replay checks each file against its last recorded writer.
+A mismatch returns `409` with `detail.kind = "decision_required"`, a `step_id` and one
+of four `rule` values. These are `produces_missing`, `produces_changed`,
+`produces_unreadable` and `produces_unverifiable` (inconsistent evidence or uncertain
+write order). Use the returned `step_id` for the decision. It can name another
+step. For example, if `edit` last wrote a file declared by `draft`, replaying
+`draft` can return `step_id: "edit"` when the file has changed.
+The server starts no worker. See
 [Declaring the files a step writes](workflow-scripts-authoring-guide.md#declaring-the-files-a-step-writes).
 
 ### Durable handoff results
