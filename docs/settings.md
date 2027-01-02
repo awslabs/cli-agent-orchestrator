@@ -41,9 +41,9 @@ same-key replacements in append mode with version-pinned undo hints. Env overrid
 [Automatic supersede and undo](memory.md#automatic-supersede-and-undo).
 
 `memory.state.replace` defaults to `false`. Set it to `true` to show only the
-newest text of a native `state` note and to get an undo call with each save. The
-older texts stay in the note's file. Restart MCP to expose `memory_restore`. See
-[memory_store](memory.md#memory_store).
+newest text of a native `state` note and to get an undo call with each save that
+changes the text. The older texts stay in the note's file. Restart MCP to expose
+`memory_restore`. See [memory_store](memory.md#memory_store).
 
 `memory.entities.enabled` defaults to `false`; set it with
 `cao config set memory.entities.enabled true` (or `CAO_MEMORY_ENTITIES_ENABLED`).

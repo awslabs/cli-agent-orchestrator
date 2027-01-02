@@ -51,7 +51,7 @@ See [usage receipts](../memory.md#usage-receipts).
 
 Use MCP `memory_store` and `memory_recall`, or the local `cao memory store` command. `memory.injection.mode=v2` enables task-ranked startup notes. In v2, eligible global `kind=ruling` notes listed in `memory.injection.note_rulings` are pinned after `memory.injection.pinned_rules` in the same six-rule slot. The approval list defaults to empty.
 
-Set `memory.state.replace=true` to show only the newest text of a native `state` note. The older texts stay in the note's file as dated entries, and the store reply carries a `memory_restore` call.
+Set `memory.state.replace=true` to show only the newest text of a native `state` note. The older texts stay in the note's file as dated entries, and a store reply carries a `memory_restore` call when the text changed.
 
 Use the `memory.store_scope_feedback.enabled` setting (default `false`) for opt-in
 store replies showing the note's audience and a non-blocking project-scope hint.

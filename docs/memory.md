@@ -410,22 +410,27 @@ has no `similar`.
 With remote memory, the setting of the memory owner counts.
 
 `cao config set memory.state.replace true` makes a native `state` note show only its newest
-text. A save still adds a dated entry to the note's file, and no entry is deleted: recall,
-search, startup context and the main export leave the older entries out, and
-`memory_get(include_history=true)` returns them all. The setting changes only what is
-shown, so turning it off makes the older entries searchable again. CAO never compacts a
-state note, whether the setting is on or off.
+text. A save still adds a dated entry to the note's file, and no save deletes an entry:
+recall, search and the main export leave the older entries out, and
+`memory_get(include_history=true)` returns them all. (`cao memory import --conflict replace`
+replaces the whole note, as its name says.) State notes are not in the startup context,
+whether the setting is on or off. The setting changes only what is shown, so turning it
+off makes the older entries searchable again. Links and entities follow at the note's
+next save, or for all notes with `cao memory repair --apply`. CAO never compacts a state
+note, whether the setting is on or off.
 
 With the setting on:
 
-- The reply has a one-line `replacement` message with the undo call. Undo works in both
+- When the text changed, the reply has a one-line `replacement` message with the undo call. Undo works in both
   compile modes, also without `memory.supersede.auto`.
 - A save with `kind="state"` to a note of another kind, or without a kind, adds an entry
   and the note keeps its kind. The reply says so.
 - Saving the same text again adds no entry and gives no undo call. The newest entry gets
   the date of the save, so the 14 days of a session note start again.
-- A line inside your text that looks like an entry heading (`## 2026-01-01T00:00:00Z`)
-  gets a second space after the `##`, so that it can't split the text.
+- A line of your text that is exactly an entry heading (`## 2026-01-01T00:00:00Z`, with
+  nothing before or after it) gets a second space after the `##`, so that it can't split
+  the text. Inline code and other lines stay as they are. With the setting off, such a
+  date inside a line can still split the text, as in every other note.
 
 The file grows with each new text, and the older texts can be read by anyone who opens it.
 If a state note becomes another kind, all its entries are found again and it can be

@@ -2236,8 +2236,10 @@ class MemoryService:
                 "error_kind": "metadata_unavailable",
                 "error": "cannot restore without version metadata or a valid topic header",
             }
-        restored_body = re.sub(r"^_Originally recorded: [^\n]+_\n?", "", sections[index][1]).strip()
-        if index < len(sections) - 1 and sections[-1][1] == restored_body:
+        previous = sections[index][1]
+        if not is_state:  # a state note gets back exactly what it showed
+            previous = re.sub(r"^_Originally recorded: [^\n]+_\n?", "", previous).strip()
+        if index < len(sections) - 1 and sections[-1][1] == previous:
             prior_index = len(sections) - 2
             while prior_index >= 0 and (
                 self._strip_existing_see_also(sections[prior_index][1]).strip()
@@ -2282,8 +2284,6 @@ class MemoryService:
                 "error_kind": "nothing_to_restore",
                 "error": f"memory has no superseded version to restore: {canonical}",
             }
-        _, previous = sections[index]
-        previous = re.sub(r"^_Originally recorded: [^\n]+_\n?", "", previous).strip()
         try:
             await self.store(
                 previous,

@@ -9,7 +9,10 @@ from datetime import datetime
 from cli_agent_orchestrator.services.memory_kind import read_kind
 
 _ENTRY_HEADING = re.compile(r"^## (\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ)$", re.MULTILINE)
-_DATE_HEADING_IN_TEXT = re.compile(r"## (?=\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ)")
+# A file is read back with "\n" for every line end, so "\r" ends a line here too.
+_DATE_HEADING_LINE = re.compile(
+    r"(?:^|(?<=\r))## (?=\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ(?:\r|$))", re.MULTILINE
+)
 HEADING_LENGTH = len("## 2026-01-01T00:00:00Z")
 
 
@@ -35,5 +38,5 @@ def current_wiki(text: str) -> str:
 
 
 def keep_whole(content: str) -> str:
-    """Put a second space after the ``##`` of a dated heading, so no reader splits the text there."""
-    return _DATE_HEADING_IN_TEXT.sub("##  ", content)
+    """Put a second space into a line that is exactly an entry heading, so it can't split the text."""
+    return _DATE_HEADING_LINE.sub("##  ", content)

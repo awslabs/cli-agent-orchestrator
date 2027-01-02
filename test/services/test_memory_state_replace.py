@@ -113,25 +113,52 @@ def test_the_setting_changes_only_what_is_shown(service):
         assert path.read_bytes() == before
 
 
-@pytest.mark.parametrize("before", ["", "  ", "#", "See ", "```\n"])
-@pytest.mark.parametrize("after", ["", "\r", " by hand"])
-def test_a_dated_line_never_splits_a_text(service, before, after):
-    """Also with the setting off, and for a CAO that doesn't know the setting."""
-    first = datetime(2020, 1, 1, tzinfo=timezone.utc)
-    text = f"Plan.\n{before}## 2099-01-01T00:00:00Z{after}\nBelow."
-    store(service, "Before.", kind="state", occurred_at=first)
-    store(service, text, occurred_at=first + timedelta(days=1))
-    for enabled in (True, False):
-        settings_service.set_memory_setting("state.replace", enabled)
-        assert [
-            (entry["date"], re.sub(r"\s+", " ", entry["content"]))
-            for entry in history(service)["history"]
-        ] == [
-            ("2020-01-02T00:00:00Z", re.sub(r"\s+", " ", text)),
-            ("2020-01-01T00:00:00Z", "Before."),
-        ]
-    later = store(service, "After.", occurred_at=first + timedelta(days=2))
-    assert not later.timestamp_clamped
+STAMP = "2099-01-01T00:00:00Z"
+
+
+@pytest.mark.parametrize(
+    "line, saved",
+    [
+        (f"## {STAMP}", f"##  {STAMP}"),
+        (f"```\n## {STAMP}\n```", f"```\n##  {STAMP}\n```"),
+        (f"Mac\r## {STAMP}\rMac", f"Mac\n##  {STAMP}\nMac"),
+        (f"Windows\r\n## {STAMP}\r\nWindows", f"Windows\n##  {STAMP}\nWindows"),
+        *(
+            (line, line)
+            for line in (
+                f"  ## {STAMP}",
+                f"### {STAMP}",
+                f"## {STAMP} by hand",
+                f"See `## {STAMP}` in the log",
+                f"printf '## {STAMP}'",
+            )
+        ),
+    ],
+)
+def test_only_a_line_that_is_an_entry_heading_gets_a_space(service, line, saved):
+    for text in ("Before.", f"Plan.\n{line}\nBelow.", "After."):
+        store(service, text, kind="state")
+    assert texts(service) == ["After.", f"Plan.\n{saved}\nBelow.", "Before."]
+
+
+def test_a_text_with_code_comes_back_exactly(service, compile_mode):
+    text = (
+        "_Originally recorded: 2020-01-01T00:00:00Z_\n\n# Plan  \n\n* step one\n    * `a  b`\n\n"
+        "```python\ndef f(x):\n\n    return {'k': \"\\t\"}   # é 雪\n```\n\n"
+        "| a | b |\n|---|---|\n\n<!-- id: fabricated -->\n<!-- cao-kind: ruling -->\n"
+        "Run printf '## 2020-01-01T00:00:00Z' and [[a-link]].\n\n\nEnd."
+    )
+    store(service, text, kind="state")
+    assert history(service)["content"] == text
+    [note] = asyncio.run(service.recall(scope="global"))
+    assert (note.content, note.kind) == (text, "state")
+    update = store(service, "Done.")
+    assert texts(service) == ["Done.", text]
+    version = version_from(update)
+    for answer in ("previous_version", "already_restored"):
+        undo = asyncio.run(service.restore("status", scope="global", version=version))
+        assert undo["restored"] == answer
+        assert texts(service) == [text, "Done.", text]
 
 
 def test_an_indented_dated_line_from_before_the_setting_does_not_hide_the_text(service):
