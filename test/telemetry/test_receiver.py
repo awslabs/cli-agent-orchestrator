@@ -533,13 +533,20 @@ def test_a_receiver_of_another_version_is_not_ready_and_said(home, monkeypatch, 
     path, why = home / "telemetry/receiver.lock", intake.OTHER_VERSION
     path.touch(0o600)
     path.write_text(f"{os.getpid()} 4318{protocol}")
+    monkeypatch.setattr(launch, "_noted", set())
+    monkeypatch.setattr(launch, "_problem", None)
     monkeypatch.setattr(subprocess, "Popen", None)  # None is started beside it, and none killed.
     with path.open() as file:
         fcntl.flock(file, fcntl.LOCK_EX)
         assert intake.receiver_port() is None
         assert intake.not_ready() == launch.start_receiver() == why
-        # The old one deletes a record that it can't read.
-        assert launch.coverage_of("00000000") == {"state": "intake_unavailable", "reason": why}
+        # The old one deletes a record that it can't read. An agent without one never had telemetry.
+        launch._register(AGENT, "claude_code", until=None)
+        (intake.launches_dir() / f"{AGENT}.json").unlink()
+        assert launch.coverage_of(AGENT) == {"state": "intake_unavailable", "reason": why}
+        assert launch.coverage_of("00000000") is None
+        launch.look_after(set)  # The terminal is gone.
+        assert launch.coverage_of(AGENT) is None
         assert receiver.main(["--connect-claude"]) == 1
     assert why in capsys.readouterr().err
 

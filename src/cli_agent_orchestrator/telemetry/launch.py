@@ -35,16 +35,14 @@ LOOK_AFTER_SECONDS = 60.0
 PREPARE_SECONDS = 2.0
 MAX_SETTINGS_BYTES = 4 << 20
 MAX_LOG_BYTES = 256 << 10
-# A name that decides whether, where or how Claude Code exports telemetry.
-_ROUTE_NAME = re.compile(
-    r"(OTEL_|CLAUDE_CODE_OTEL_|(CLAUDE_CODE_)?(ENABLE|ENHANCED)_\w*TELEMETRY|\w*BETA_TRACING)\w*"
-)
+_WORD = re.compile(r"\w+")
 _ROUTE_KEYS = ("otelHeadersHelper", "policyHelper")
 _PROXY_NAME = re.compile(r"(https?|all|no)_proxy", re.IGNORECASE)
 SHELLS = ("bash", "zsh", "sh", "dash")
 OTHER_SHELL = "the agent's shell is not bash, zsh or sh, or CAO can't tell which one it is"
 OTHER_ROUTE = "the agent's shell uses a proxy or another home, or CAO can't check it"
 TOO_SLOW = "the setup took too long"
+ENDED = "the receiver that cao-server started ended with an error, see telemetry/receiver.log"
 # Status 7 if HOME is the argument, no proxy is in the way (see ``intake.proxies_in_the_way``) and
 # Claude Code's names are unset. Not 0: an ``awk`` that isn't one must not give the key.
 # ENVIRON and not ``env``: a value can hold a line break. No exclamation mark: bash would expand it.
@@ -60,6 +58,8 @@ _problem: Optional[str] = None  # Why the receiver can't be started, said once.
 # How the latest attempt for each terminal writes. An older one that comes back late must not write.
 _latest: WeakValueDictionary[str, Callable[..., None]] = WeakValueDictionary()
 _writing = threading.Lock()
+# Terminals with a record from this process. Another version of the receiver can delete the record.
+_noted: set[str] = set()
 
 
 # ------------------------------------------------------------------ the receiver, in the background
@@ -68,13 +68,15 @@ _writing = threading.Lock()
 def start_receiver() -> Optional[str]:
     """Start the receiver detached unless one runs. Returns why it can't, or None. Never waits.
 
+    If the last one from here ended with an error, it starts a new one and returns that.
     Two starts at once are fine: the lock lets one process live and the other one exits.
     """
     global _child
     problem = intake.not_ready()
     if problem != intake.NOT_RUNNING:
         return problem
-    if _child is not None and _child.poll() is None:
+    ended = _child.poll() if _child is not None else 0
+    if ended is None:
         return None
     try:
         found = importlib.util.find_spec("opentelemetry.proto.collector.logs.v1")
@@ -102,7 +104,7 @@ def start_receiver() -> Optional[str]:
         )
     finally:
         os.close(fd)
-    return None
+    return ENDED if ended else None
 
 
 def look_after(live_terminals: Callable[[], Container[str]]) -> None:
@@ -125,7 +127,9 @@ def look_after(live_terminals: Callable[[], Container[str]]) -> None:
         logger.warning("Telemetry is on, but nothing is recorded: %s%s", problem, detail)
     _problem = problem
     known = [name for name, launch in intake.launches() if launch.get("until") is None]
-    live = live_terminals() if known else ()
+    noted = list(_noted)
+    live = live_terminals() if known or noted else ()
+    _noted.difference_update(name for name in noted if name not in live)
     for terminal_id in known:
         # A row can go although the pane could not be closed, so only the backend's proof counts.
         if terminal_id not in live and (
@@ -147,6 +151,7 @@ def _register(terminal_id: str, provider: str, **facts: Any) -> None:
     intake.prepare()
     launch = {"provider": provider, "started": time.time(), **facts}
     intake.write_json(intake.launches_dir() / f"{terminal_id}.json", launch)
+    _noted.add(terminal_id)
 
 
 def note_unsupported(terminal_id: str, provider: str, agent_profile: Optional[str]) -> None:
@@ -208,6 +213,19 @@ def _settings_files(cwd: str) -> Iterator[tuple[str, Path]]:
         yield "the local settings", folder / ".claude" / "settings.local.json"
 
 
+def _names_route(name: str) -> bool:
+    """Whether the name decides if, where or how Claude Code exports telemetry.
+
+    A project's settings can hold any name, so this takes linear time.
+    """
+    if not _WORD.fullmatch(name):
+        return False
+    if name.startswith(("OTEL_", "CLAUDE_CODE_OTEL_")) or "BETA_TRACING" in name:
+        return True
+    switch, _, rest = name.removeprefix("CLAUDE_CODE_").partition("_")
+    return switch in ("ENABLE", "ENHANCED") and "TELEMETRY" in rest
+
+
 def existing_route(cwd: Optional[str]) -> Optional[str]:
     """Why CAO must leave Claude Code's telemetry as it is, or None.
 
@@ -228,7 +246,7 @@ def existing_route(cwd: Optional[str]) -> Optional[str]:
             raw = path.read_bytes()
             data = plistlib.loads(raw) if path.suffix == ".plist" else json.loads(raw)
             names = data.get("env", {}).keys()
-            route = any(_ROUTE_NAME.fullmatch(name) for name in names)
+            route = any(_names_route(name) for name in names)
             proxy = any(_PROXY_NAME.fullmatch(name) for name in names)
         except (FileNotFoundError, NotADirectoryError):
             continue
@@ -355,8 +373,8 @@ def coverage_of(terminal_id: str) -> Optional[dict[str, Any]]:
         launch = intake.read_json(intake.launches_dir() / f"{terminal_id}.json")
         problem = intake.not_ready()
         if launch is None:  # Another version deletes what it can't read.
-            lost = {"state": "intake_unavailable", "reason": problem}
-            return lost if problem == intake.OTHER_VERSION else None
+            lost = terminal_id in _noted and problem == intake.OTHER_VERSION
+            return {"state": "intake_unavailable", "reason": problem} if lost else None
         seen = intake.read_json(intake.launches_dir() / f"{terminal_id}.seen.json") or {}
         return coverage.judge(launch, seen, problem)
     except Exception as exc:

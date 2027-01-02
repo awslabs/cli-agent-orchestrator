@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import re
 import shlex
 import shutil
 import socket
@@ -9,6 +10,7 @@ import subprocess
 import sys
 import threading
 import time
+from itertools import product
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -323,6 +325,35 @@ async def test_an_existing_or_unclear_route_is_kept(running, where, text, reason
     )
 
 
+def test_a_route_name_is_found_as_by_the_old_pattern():
+    old = re.compile(
+        r"(OTEL_|CLAUDE_CODE_OTEL_|(CLAUDE_CODE_)?(ENABLE|ENHANCED)_\w*TELEMETRY|\w*BETA_TRACING)\w*"
+    )
+    parts = "OTEL CLAUDE_CODE ENABLE ENHANCED TELEMETRY BETA_TRACING X é - \n".split(" ")
+    names = [
+        sep.join(some) + end
+        for length in range(5)
+        for some in product(parts, repeat=length)
+        for sep in ("", "_")
+        for end in ("", "_")
+    ]
+    names += ["otel_x", "Enable_TELEMETRY", "ENABLE_TELEMETR", "OTEL_x\n", "ENABLE_ TELEMETRY"]
+    found = [name for name in names if telemetry._names_route(name)]
+    assert found == [name for name in names if old.fullmatch(name)]
+    assert 0 < len(found) < len(names)
+
+
+@pytest.mark.parametrize("start", ["", "ENABLE_", "CLAUDE_CODE_ENHANCED_"])
+@pytest.mark.parametrize("word", ["BETA_TRACING", "TELEMETRY"])
+def test_a_crafted_name_in_a_project_costs_no_time(running, start, word):
+    name = start + word * (telemetry.MAX_SETTINGS_BYTES // len(word) - 10) + "-"
+    path = running / "user/work/.claude/settings.json"
+    path.write_text(json.dumps({"env": {name: "1"}}))
+    begin = time.process_time()
+    assert telemetry.existing_route(str(Path.home() / "work")) is None
+    assert time.process_time() - begin < 2  # The time of the old pattern grew with the square.
+
+
 @pytest.mark.asyncio
 async def test_a_policy_folder_that_can_not_be_listed_is_unclear(running):
     (running / "managed-settings.d").symlink_to("managed-settings.d")
@@ -431,6 +462,20 @@ def test_a_missing_extra_is_said_once(on, caplog):
         telemetry.look_after(set)
     assert caplog.text.count("pip install 'cli-agent-orchestrator[otel]'") == 1
     assert intake.receiver_port() is None and telemetry._problem == intake.NO_EXTRA
+
+
+@pytest.mark.asyncio
+async def test_a_receiver_that_ends_at_once_is_said_once(on, monkeypatch, caplog):
+    pytest.importorskip("opentelemetry.proto")
+    monkeypatch.setattr(telemetry.sys, "executable", shutil.which("false"))
+    children = []
+    for _ in range(3):  # Each round starts a new one.
+        telemetry.look_after(set)
+        children.append(telemetry._child)
+        children[-1].wait()
+    assert len(set(children)) == 3 and caplog.text.count(telemetry.ENDED) == 1
+    await launch(on)
+    assert said() == ("intake_unavailable", telemetry.ENDED)
 
 
 def test_a_round_ends_the_launches_whose_pane_is_proven_gone(running, monkeypatch):

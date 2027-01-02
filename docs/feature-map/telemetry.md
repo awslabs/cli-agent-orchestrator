@@ -41,15 +41,16 @@ fake claude ready
 ## What usually lies
 
 - **The port can answer before the receiver is ready.** Another program can take the saved port.
-  CAO checks the lock holder (`telemetry/intake.py:142`). Free the port, or follow the steps for
-  changing it in [the receiver guide](../telemetry.md#the-receiver).
+  CAO checks the lock holder (`_receiver` in `telemetry/intake.py`). Free the port, or follow
+  the steps for changing it in [the receiver guide](../telemetry.md#the-receiver).
 - **The launch says `kept_elsewhere`.** CAO preserves a telemetry or proxy route from user, project
-  or managed settings (`telemetry/launch.py:211`). Review those settings and check the shell's
-  loopback exception using [the telemetry guide](../telemetry.md#when-cao-leaves-an-agent-alone).
+  or managed settings (`existing_route` in `telemetry/launch.py`). Review those
+  settings and check the shell's loopback exception using [the telemetry guide](../telemetry.md#when-cao-leaves-an-agent-alone).
 - **Coverage can show uncertainty after `/clear`.** CAO joins the two IDs when one export and scope
-  contain the consecutive boundary records in rising time order (`telemetry/coverage.py:79`). Check
-  the sequence numbers in the stored records before counting missing records.
+  contain the consecutive boundary records in rising time order (`add_batch` in
+  `telemetry/coverage.py`). Check the sequence numbers in the stored records before counting
+  missing records.
 - **No record arrives and Claude Code says nothing.** CAO shows `silent` after two minutes or
   once the launch ends if that happens sooner
-  (`telemetry/coverage.py:127`). An unseen managed policy could prevent export (unverified with the
-  real CLI). Check Claude Code's effective settings and `telemetry/receiver.log`.
+  (`judge` in `telemetry/coverage.py`). An unseen managed policy could prevent export (unverified with
+  the real CLI). Check Claude Code's effective settings and `telemetry/receiver.log`.

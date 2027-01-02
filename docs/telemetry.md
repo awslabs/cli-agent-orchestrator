@@ -103,7 +103,8 @@ Each line is one standard OTLP JSON log export (`resourceLogs`). Claude Code's o
 they are; see [its list of events](https://code.claude.com/docs/en/monitoring-usage). CAO adds
 names under `cao.`: `cao.provider`, `cao.received_unix_nano`, and `cao.terminal.id` for an agent of CAO
 or `cao.manual.id` for a Claude Code started by hand. `cao.agent.profile` is there only if the name of
-the profile has at most 64 letters, digits, dots, dashes and underscores, and no long number.
+the profile starts with a letter or digit, has at most 64 characters, all of them letters (`A-Z`,
+`a-z`), digits, dots, dashes or underscores, and has no run of 6 or more digits.
 
 Prompts, answers, tool input and output, paths, email addresses, account ids and error texts are not
 stored. CAO keeps only fields on a fixed list, and checks each value:
@@ -145,10 +146,11 @@ stored. CAO keeps only fields on a fixed list, and checks each value:
 
 One receiver runs per CAO home, as a process of its own. cao-server starts it, looks about every
 minute whether it still runs, and never stops it, so a restart of cao-server loses no records. Its
-messages are in `telemetry/receiver.log`. After an update of CAO, stop it with `kill <number>`; the
-number is the first one in `telemetry/receiver.lock`. cao-server starts the new version within about a
-minute. If the two versions don't fit, new agents start without telemetry until then, and their state
-says "another version of the receiver is running, restart it".
+messages are in `telemetry/receiver.log`. If that file is larger than 256 KiB when cao-server starts a
+receiver, cao-server empties it first, so older messages are lost. After an update of CAO, stop the
+receiver with `kill <number>`; the number is the first one in `telemetry/receiver.lock`. cao-server
+starts the new version within about a minute. If the two versions don't fit, new agents start without
+telemetry until then, and their state says "another version of the receiver is running, restart it".
 
 It listens only on `127.0.0.1`, on a port that is chosen once and
 kept in `telemetry/port`, so a restart does not disturb a running Claude Code. If another program
