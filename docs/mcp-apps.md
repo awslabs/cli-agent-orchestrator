@@ -328,7 +328,7 @@ Which kinds survive a restart:
 |---|---|---|
 | `launch` (session or terminal started) | yes | `session.created`, `terminal.created` |
 | `completion` (session or terminal ended) | yes | `session.ended`, `terminal.ended` |
-| `handoff` / `a2a_delegation` (a message sent through the inbox and pasted) | yes, inbox messages only | `message.delivered` or `message.read`, with sender, receiver and type from its `message.queued` row |
+| `handoff` / `a2a_delegation` (a message sent through the inbox) | yes, inbox messages only | `message.delivered` or `message.read`, with sender, receiver and type from its `message.queued` row |
 | `other`: UI cards (`agent_ui`) and refused components | no, live only | not recorded |
 | `file_mod`, `error` | no | not recorded |
 | Status changes | no, live only | not recorded |
