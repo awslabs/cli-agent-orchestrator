@@ -7,10 +7,10 @@ import builtins
 import json
 import random
 import re
-import time
 import unicodedata
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from test.security.redos_analysis import CountingStr, count_steps
 from test.services.test_memory_vault_exact_key import (  # noqa: F401
     LONG_NAME,
     engine,
@@ -787,6 +787,70 @@ def test_random_comments_are_removed_as_before():
         assert _without_comments(text) == re.sub(r"<!--.*?-->", "", text, flags=re.S)
 
 
+class _Work:
+    """Counts the steps of every pattern and ``str.find``, so machine speed doesn't matter."""
+
+    def __init__(self) -> None:
+        self.steps = 0
+
+    def add(self, steps: int) -> None:
+        self.steps += steps
+
+
+class _CountedPattern:
+    """A compiled pattern that adds the steps of each use to ``work``."""
+
+    def __init__(self, real: re.Pattern[str], work: _Work) -> None:
+        self._real, self._work = real, work
+
+    def __getattr__(self, name: str) -> Any:
+        mode = {"split": "finditer", "sub": "finditer"}.get(name, name)
+
+        def use(*args: Any, **kwargs: Any) -> Any:
+            text, start = (args[1], 0) if name == "sub" else (*args, 0)[:2]
+            self._work.add(count_steps(self._real, text[start:], mode, budget=10**7))
+            return getattr(self._real, name)(*args, **kwargs)
+
+        return use
+
+
+class _CountedRe:
+    """The ``re`` module for patterns that are written where they are used."""
+
+    def __init__(self, work: _Work) -> None:
+        self._work = work
+
+    def __getattr__(self, name: str) -> Any:
+        def use(pattern: str, *args: Any, flags: int = 0, **kwargs: Any) -> Any:
+            counted = _CountedPattern(re.compile(pattern, flags), self._work)
+            return getattr(counted, name)(*args, **kwargs)
+
+        return use
+
+
+def _steps(piece: str, size: int, memory_type: str) -> int:
+    """The work of one card for a note of ``size`` characters."""
+    from cli_agent_orchestrator.services import memory_card
+
+    work = _Work()
+    note = _note(memory_type=memory_type)
+    note.content = CountingStr((piece * size)[:size], work)
+    with pytest.MonkeyPatch.context() as patch:
+        for name, value in list(vars(memory_card).items()):
+            if isinstance(value, re.Pattern):
+                patch.setattr(memory_card, name, _CountedPattern(value, work))
+        patch.setattr(memory_card, "re", _CountedRe(work))
+        memory_card.memory_cards([note], [False])
+    return work.steps
+
+
+def _growth(piece: str, memory_type: str) -> float:
+    """How much more work a note of four times the size is: 4 if linear, 16 if quadratic."""
+    small = _steps(piece, 500, memory_type)
+    assert small >= 500  # every character was looked at, so the count is real
+    return _steps(piece, 2000, memory_type) / small
+
+
 @pytest.mark.parametrize("memory_type", ["feedback", "reference"])
 @pytest.mark.parametrize(
     "piece",
@@ -806,12 +870,16 @@ def test_random_comments_are_removed_as_before():
     + ["1", "1. ", "2026-", "never ", "if a, ", "### Entry ", "a", "\n", "\u200b"],
 )
 def test_a_large_note_takes_no_longer_than_its_size(memory_type, piece):
-    note = _note((piece * 200_000)[:200_000], memory_type=memory_type)
+    assert _growth(piece, memory_type) < 6
 
-    started = time.monotonic()
-    _cards([note])
 
-    assert time.monotonic() - started < 5  # well under a second here
+def test_the_growth_check_catches_a_quadratic_pattern(monkeypatch):
+    from cli_agent_orchestrator.services import memory_card
+
+    # Each "applies when" looks for an end that never comes.
+    monkeypatch.setattr(memory_card, "_APPLIES", re.compile(r"applies when: .*end"))
+
+    assert _growth("applies when: ", "feedback") > 10
 
 
 LABELS = {"status", "kind", "open_with", "related", "whole"}

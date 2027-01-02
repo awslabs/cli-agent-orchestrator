@@ -18,7 +18,7 @@ from cli_agent_orchestrator.models.memory import Memory
 #: an agent to a note whose card has ``content``: ``memory_get`` may open another note there.
 NEXT_STEP = (
     "Cards are summaries. Open a note with memory_get(key=<key>, scope=<scope>) "
-    "before you rely on it, unless whole is true or the card has content. "
+    "plus any open_with before you rely on it, unless whole is true or the card has content. "
     'If a note doesn\'t answer, open the next card, or recall with detail="full".'
 )
 

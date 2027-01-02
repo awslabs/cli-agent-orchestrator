@@ -294,6 +294,25 @@ class TestConfigSet:
         assert "ranking.default_sort must be one of" in result.output
         assert not _isolated_settings["settings"].exists()
 
+    def test_set_memory_recall_default_detail_round_trips(self, runner, _isolated_settings):
+        settings = _isolated_settings["settings"]
+        settings.write_text('{"memory": {"recall": {"v2_fields": true}}}')
+
+        result = runner.invoke(config, ["set", "memory.recall.default_detail", "card"])
+        assert result.exit_code == 0, result.output
+        assert json.loads(settings.read_text())["memory"]["recall"] == {
+            "v2_fields": True,
+            "default_detail": "card",
+        }
+        get_result = runner.invoke(config, ["get", "memory.recall.default_detail"])
+        assert json.loads(get_result.output) == "card"
+
+        before = settings.read_bytes()
+        refused = runner.invoke(config, ["set", "memory.recall.default_detail", "snippet"])
+        assert refused.exit_code == 1
+        assert "recall.default_detail must be full or card, got 'snippet'" in refused.output
+        assert settings.read_bytes() == before
+
     def test_set_network_key_succeeds_persists_and_warns(self, runner, _isolated_settings):
         """network.* is schema-only (no runtime effect yet) — set() still
         succeeds and persists, but must warn the operator on stderr."""

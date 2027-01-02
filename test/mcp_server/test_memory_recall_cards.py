@@ -502,8 +502,11 @@ def test_on_a_reply_without_cards_has_its_own_detail_in_the_receipt(
     assert [receipt["detail"] for receipt in receipts] == [detail or "full"]
 
 
-def test_no_text_tells_an_agent_to_open_a_note_whose_text_is_on_the_card(recall, on_server):
-    """For such a card ``memory_get`` finds nothing, or opens another note."""
+def test_every_text_says_when_and_how_to_open_a_note(recall, on_server):
+    """Not if the text is on the card: ``memory_get`` finds nothing, or opens another note.
+
+    With ``open_with``, or ``memory_get`` leaves out an older entry or the end of a long note.
+    """
     advice = "memory_get(key="
     skill = Path(cli_agent_orchestrator.__file__).parent / "skills/cao-memory/SKILL.md"
     texts = {
@@ -518,7 +521,7 @@ def test_no_text_tells_an_agent_to_open_a_note_whose_text_is_on_the_card(recall,
             for part in re.split(r"\. |\n", text)
             if advice in part and (name == "next" or "card" in part)
         ]
-        assert re.search(r"unless .*\bwhole\b.*\bcontent\b", sentence), name
+        assert re.search(r"\bopen_with\b.* unless .*\bwhole\b.*\bcontent\b", sentence), name
 
 
 def test_on_an_empty_reply_has_no_next_line(recall, on_server, monkeypatch):
@@ -648,6 +651,47 @@ def test_the_setting(monkeypatch, caplog, env, saved, value, warns):
     assert ("memory.recall.default_detail" in caplog.text) is warns
     assert ConfigService.get("memory.recall.default_detail") == value
     assert ConfigService.get_config().memory.recall.default_detail == value
+
+
+def test_config_set_writes_the_setting_and_keeps_the_others(monkeypatch, tmp_path):
+    from cli_agent_orchestrator.services.config_service import ConfigService
+
+    path = tmp_path / "settings.json"
+    path.write_text('{"memory": {"enabled": true, "recall": {"v2_fields": true}}}')
+    monkeypatch.setattr(settings_service, "SETTINGS_FILE", path)
+    monkeypatch.delenv(ENV, raising=False)
+
+    for value in ("card", "full"):
+        ConfigService.set("memory.recall.default_detail", value)
+
+        assert json.loads(path.read_text())["memory"] == {
+            "enabled": True,
+            "recall": {"v2_fields": True, "default_detail": value},
+        }
+        assert settings_service.memory_recall_default_detail() == value
+        assert ConfigService.get("memory.recall.default_detail") == value
+
+    ConfigService.set("memory.recall.default_detail", "card")
+    ConfigService.set("memory.recall.v2_fields", False)
+    assert json.loads(path.read_text())["memory"]["recall"] == {
+        "v2_fields": False,
+        "default_detail": "card",
+    }
+
+
+@pytest.mark.parametrize("value", ["snippet", "Card", "", True, 1, None, ["card"], {"card": 1}])
+def test_config_set_refuses_another_value(monkeypatch, tmp_path, value):
+    from cli_agent_orchestrator.services.config_service import ConfigService
+
+    path = tmp_path / "settings.json"
+    path.write_text('{"memory": {"recall": {"default_detail": "card"}}}')
+    before = path.read_bytes()
+    monkeypatch.setattr(settings_service, "SETTINGS_FILE", path)
+
+    with pytest.raises(ValueError, match="recall.default_detail must be full or card"):
+        ConfigService.set("memory.recall.default_detail", value)
+
+    assert path.read_bytes() == before
 
 
 def test_unreadable_settings_mean_full(monkeypatch, caplog):

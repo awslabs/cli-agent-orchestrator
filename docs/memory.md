@@ -587,7 +587,7 @@ says how to open a note. An empty reply has no `next`.
 {"success": true,
  "cards": [{"key": "resource-gate", "scope": "global", "type": "feedback",
             "date": "2026-12-02", "gist": "Run the gate before each worker."}],
- "next": "Cards are summaries. Open a note with memory_get(key=<key>, scope=<scope>) before you rely on it, unless whole is true or the card has content. If a note doesn't answer, open the next card, or recall with detail=\"full\"."}
+ "next": "Cards are summaries. Open a note with memory_get(key=<key>, scope=<scope>) plus any open_with before you rely on it, unless whole is true or the card has content. If a note doesn't answer, open the next card, or recall with detail=\"full\"."}
 ```
 
 - A card always has `key`, `scope`, `type` and `date` (the latest edit). When
@@ -604,8 +604,9 @@ says how to open a note. An empty reply has no `next`.
 - Restart an agent after changing the setting: its MCP server reads it at startup.
   Restart it after changing its profile too. CAO reads the profile at each recall,
   but a running agent keeps the tools it started with.
-- Set it in `settings.json`. `CAO_MEMORY_RECALL_DEFAULT_DETAIL` doesn't reach every
-  agent: Codex, for one, starts its MCP server with a fixed list of variables.
+- Set it with `cao config set memory.recall.default_detail card`, or `full` to go
+  back. `CAO_MEMORY_RECALL_DEFAULT_DETAIL` doesn't reach every agent: Codex, for
+  one, starts its MCP server with a fixed list of variables.
 - If `memory_get` would open another note or find no note, the card carries
   the recalled text in `content`. For example, two project folders can hold a
   note with the same key. Read the card's `content` in that case. A valid

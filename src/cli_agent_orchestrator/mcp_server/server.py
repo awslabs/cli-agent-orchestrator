@@ -2588,7 +2588,8 @@ def _register_memory_recall(function):
         description = (
             f"{inspect.getdoc(function)}\n\n{_RECALL_DETAIL_HELP}\n\n"
             "For a reply with `cards`, open the note you need with memory_get(key=..., scope=...) "
-            "before you rely on it, unless `whole` is true or the card has `content`."
+            "plus any `open_with` arguments before you rely on it, unless `whole` is true "
+            "or the card has `content`."
         )
     return mcp.tool(description=description)(function)
 
