@@ -737,7 +737,11 @@ class SpawnEdgeModel(Base):
 
 
 class SpawnEdgeInput(NamedTuple):
-    """The resolved lineage for one launch; ``_add_launch_record`` adds the ids."""
+    """The resolved lineage for one launch; ``_add_launch_record`` adds the ids.
+
+    ``parent_launch_uid`` is for the ``terminal.created`` event only. The edge row
+    names the parent's launch by ``parent_launch_id``.
+    """
 
     primitive: str
     parent_source: str
@@ -748,6 +752,7 @@ class SpawnEdgeInput(NamedTuple):
     trace_id: str
     span_id: str
     parent_span_id: Optional[str]
+    parent_launch_uid: Optional[str] = None
 
 
 class LaunchInput(NamedTuple):
@@ -767,14 +772,15 @@ class SpawnParentInfo(NamedTuple):
     launch_id: Optional[int]
     trace_id: Optional[str]
     span_id: Optional[str]
+    launch_uid: Optional[str] = None
 
 
 def get_spawn_parent_info(terminal_id: str) -> SpawnParentInfo:
     """Read the parent's terminal row and its CURRENT launch and edge. May raise.
 
     Current is what :func:`_current_open_launch_ids` says. When that launch has
-    ended, ``launch_id``/``trace_id``/``span_id`` stay ``None`` rather than naming
-    an older launch of a reused terminal id.
+    ended, the launch and edge fields stay ``None`` rather than naming an older
+    launch of a reused terminal id.
     """
     with SessionLocal() as db:
         terminal_exists = (
@@ -788,11 +794,17 @@ def get_spawn_parent_info(terminal_id: str) -> SpawnParentInfo:
             if launch_id is not None
             else None
         )
+        launch = (
+            db.query(LaunchRecordModel.launch_uid).filter(LaunchRecordModel.id == launch_id).first()
+            if launch_id is not None
+            else None
+        )
     return SpawnParentInfo(
         terminal_exists=terminal_exists,
         launch_id=launch_id,
         trace_id=edge[0] if edge else None,
         span_id=edge[1] if edge else None,
+        launch_uid=launch[0] if launch else None,
     )
 
 
@@ -980,6 +992,8 @@ def _add_launch_record(
     db.flush()
     record_id = cast(int, record.id)
     if spawn_edge is not None:
+        edge_values = spawn_edge._asdict()
+        del edge_values["parent_launch_uid"]
         try:
             with db.begin_nested():
                 db.add(
@@ -988,7 +1002,7 @@ def _add_launch_record(
                         terminal_id=record.terminal_id,
                         session_name=record.session_name,
                         created_at=record.created_at,
-                        **spawn_edge._asdict(),
+                        **edge_values,
                     )
                 )
         except Exception as edge_error:
@@ -5254,7 +5268,7 @@ def delete_terminal(terminal_id: str, *, end_reason: str, launch_uid: Optional[s
             "terminal.ended",
             subject_type="terminal",
             subject_id=terminal_id,
-            payload={"reason": end_reason},
+            payload={"reason": end_reason, "launch_uid": removed[terminal_id]},
         )
     return bool(removed)
 
@@ -5287,7 +5301,7 @@ def delete_terminals_by_session(tmux_session: str, *, end_reason: str) -> int:
                 "terminal.ended",
                 subject_type="terminal",
                 subject_id=terminal_id,
-                payload={"reason": end_reason},
+                payload={"reason": end_reason, "launch_uid": removed[terminal_id]},
             )
         maybe_emit_session_ended(tmux_session, existed=True)
         _finalize_launch_records_best_effort(removed, end_reason)
@@ -5361,7 +5375,7 @@ def delete_terminals_by_ids(terminal_ids: List[str], *, end_reason: str) -> int:
                 "terminal.ended",
                 subject_type="terminal",
                 subject_id=terminal_id,
-                payload={"reason": end_reason},
+                payload={"reason": end_reason, "launch_uid": removed[terminal_id]},
             )
         for session_name in session_names:
             maybe_emit_session_ended(session_name, existed=True)

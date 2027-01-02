@@ -405,7 +405,7 @@ The follow-up needs:
 
 - There is no `events` table, `EventSink`, ring refill, or `data_foundation.events.*` setting.
 - The AG-UI ring (`event_log_service`) and `cao_fetch_history` work as on `main`.
-- PR1 adds the resolved parent to #1658's `terminal.created` payload as an optional `parent` object: `version` (1), `terminal_id`, `launch_id`, `run_id`, `primitive` and `source` (the `parent_source` step). The values are the same as the launch's `spawn_edges` row.
+- PR1 adds the resolved parent to #1658's `terminal.created` payload as an optional `parent` object: `version` (1), `terminal_id`, `launch_id`, `run_id`, `primitive` and `source` (the `parent_source` step). The values are the same as the launch's `spawn_edges` row. Issue #2207 later added the parent's `launch_uid` to this object.
 - The rows about the `events` table, the writer, the refill, UI props, event trace ids and the hourly prune are in 12.1b. That code was removed before merge.
 
 ### 12.1 Where PR1 differs from the design above

@@ -3,7 +3,7 @@
 import sqlite3
 
 import pytest
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, event
 from sqlalchemy.orm import sessionmaker
 
 from cli_agent_orchestrator.clients import database
@@ -77,6 +77,46 @@ def test_session_bulk_delete_emits_ended_events(lifecycle_db):
         ("worker", "session_teardown"),
     ]
     assert [event["kind"] for event in events].count("session.ended") == 1
+
+
+@pytest.mark.parametrize(
+    "delete",
+    [
+        lambda: database.delete_terminal("worker", end_reason="deleted"),
+        lambda: database.delete_terminals_by_session("cao-test", end_reason="deleted"),
+        lambda: database.delete_terminals_by_ids(["caller", "worker"], end_reason="deleted"),
+    ],
+    ids=["one", "session", "ids"],
+)
+def test_ended_names_the_launch_of_the_deleted_row(lifecycle_db, delete):
+    """Also when a later launch has taken the terminal id before the event is written."""
+    with database.SessionLocal() as session:
+        session.query(database.TerminalModel).filter_by(id="worker").update(
+            {"launch_uid": "launch-deleted"}
+        )
+        session.commit()
+
+    def reuse_the_id(_session):
+        with closing_transaction(sqlite3.connect(lifecycle_db)) as conn:
+            conn.execute(
+                "INSERT INTO terminals (id, tmux_session, tmux_window, provider, launch_uid) "
+                "VALUES ('worker', 'cao-test', 'worker', 'mock_cli', 'launch-later')"
+            )
+
+    event.listen(database.SessionLocal, "after_commit", reuse_the_id, once=True)
+    assert delete()
+
+    assert database.get_terminal_metadata("worker")["launch_uid"] == "launch-later"
+    ended = {
+        row["subject_id"]: row["payload"]
+        for row in event_store.read(kinds=["terminal.ended"])["events"]
+    }
+    assert ended["worker"] == {"reason": "deleted", "launch_uid": "launch-deleted"}
+    # ``caller`` is a row from before launches had an ID.
+    assert ended.get("caller", {"reason": "deleted", "launch_uid": None}) == {
+        "reason": "deleted",
+        "launch_uid": None,
+    }
 
 
 def test_delivery_failure_bookkeeping_error_counts_gap(lifecycle_db, monkeypatch):

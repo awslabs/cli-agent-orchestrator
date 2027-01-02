@@ -26,6 +26,9 @@ class TerminalParent(EventPayload):
     ``terminal_id`` is null for a root and for a ``workflow_run`` parent (then
     ``run_id`` names the run). ``launch_id`` is also null when the parent
     terminal has no open launch. ``run_id`` is the launch's workflow run, if any.
+    ``launch_uid`` is the ``launch_uid`` of the launch that ``launch_id`` names.
+    It is null when that launch is unknown or has none, and absent from events
+    written before the field existed.
     """
 
     version: Literal[1]
@@ -34,17 +37,27 @@ class TerminalParent(EventPayload):
     run_id: Optional[str]
     primitive: str
     source: str
+    launch_uid: Optional[str] = None
 
 
 class TerminalCreated(EventPayload):
+    """``launch_uid`` names the launch, because a later one can reuse the terminal id.
+
+    Optional and additive: absent from events written before the field existed.
+    """
+
     provider: Optional[str] = None
     agent_profile: Optional[str] = None
     caller_id: Optional[str]
     parent: Optional[TerminalParent] = None
+    launch_uid: Optional[str] = None
 
 
 class TerminalEnded(EventPayload):
+    """``launch_uid`` is that of the deleted terminal row; null when the row had none."""
+
     reason: Optional[str] = None
+    launch_uid: Optional[str] = None
 
 
 class MessageQueued(EventPayload):

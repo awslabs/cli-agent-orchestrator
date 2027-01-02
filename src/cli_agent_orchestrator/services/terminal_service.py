@@ -885,6 +885,7 @@ def _terminal_parent_payload(edge: SpawnEdgeInput) -> Dict[str, Any]:
         "run_id": edge.run_id,
         "primitive": edge.primitive,
         "source": edge.parent_source,
+        "launch_uid": edge.parent_launch_uid,
     }
 
 
@@ -1006,11 +1007,13 @@ def _resolve_spawn_parent_unguarded(
             parent_terminal_id, parent_source = launched_from_terminal_id, "shell_env"
 
     parent_launch_id: Optional[int] = None
+    parent_launch_uid: Optional[str] = None
     trace_id: Optional[str] = None
     parent_span_id: Optional[str] = None
     if parent_terminal_id is not None:
         info = db_get_spawn_parent_info(parent_terminal_id)
         parent_launch_id, trace_id, parent_span_id = info.launch_id, info.trace_id, info.span_id
+        parent_launch_uid = info.launch_uid
     elif parent_source == "workflow_run" and run_id:
         trace_id = db_get_run_trace_id(run_id)
     return SpawnEdgeInput(
@@ -1025,6 +1028,7 @@ def _resolve_spawn_parent_unguarded(
         trace_id=trace_id or _new_trace_id(),
         span_id=_new_span_id(),
         parent_span_id=parent_span_id,
+        parent_launch_uid=parent_launch_uid,
     )
 
 
@@ -4467,6 +4471,7 @@ async def _create_terminal_unguarded(
                 "agent_profile": terminal.agent_profile,
                 "caller_id": caller_id,
                 "parent": _terminal_parent_payload(spawn_edge),
+                "launch_uid": launch_uid,
             },
         )
         from cli_agent_orchestrator.services import workflow_journal
