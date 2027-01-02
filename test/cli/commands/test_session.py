@@ -261,7 +261,7 @@ class TestStatus:
         result = runner.invoke(session, ["status", "cao-test", "--workers"])
         assert result.exit_code == 0, result.output
         assert result.output == (
-            "Session:  cao-test\nTerminal: cond1234\nAgent:    conductor\n"
+            "Session:  cao-test\nTerminal: cond1234\nLaunch:   unknown\nAgent:    conductor\n"
             "Provider: kiro_cli\nModel:    unknown\nHonored:  unknown\nStatus:   idle\n"
             "\nNo last response available\n\n"
             f"{'ID':<12} {'AGENT':<20} {'PROVIDER':<15} {'MODEL':<20} {'HONORED':<8} {'STATUS':<15}\n"
@@ -295,6 +295,29 @@ class TestStatus:
         assert "Model:    model-x" in result.output
         assert "Honored:  yes" in result.output
         assert "Hello world" in result.output
+
+    @pytest.mark.parametrize("launch_uid, shown", [("uid-1", "uid-1"), (None, "unknown")])
+    @patch("cli_agent_orchestrator.cli.commands.session.api_http.get")
+    def test_status_shows_the_launch_uid(self, mock_get, runner, launch_uid, shown):
+        """In the text and in --json; a terminal from before the field reads as unknown."""
+
+        def get(url, **_kwargs):
+            detail = {"id": "abc12345", "provider": "codex", "launch_uid": launch_uid}
+            body = {"output": None} if url.endswith("/output") else detail
+            response = MagicMock(status_code=200)
+            response.json.return_value = [detail, detail] if url.endswith("/terminals") else body
+            return response
+
+        mock_get.side_effect = get
+
+        text = runner.invoke(session, ["status", "cao-test"])
+        as_json = runner.invoke(session, ["status", "cao-test", "--workers", "--json"])
+
+        assert text.exit_code == as_json.exit_code == 0
+        assert f"Launch:   {shown}\n" in text.output
+        payload = json.loads(as_json.output)
+        assert payload["conductor"]["launch_uid"] == launch_uid
+        assert payload["workers"][0]["launch_uid"] == launch_uid
 
     @patch("cli_agent_orchestrator.cli.commands.session.api_http.get")
     def test_status_renders_unknown_for_legacy_launch_model(self, mock_get, runner):

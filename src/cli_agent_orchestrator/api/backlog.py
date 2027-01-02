@@ -479,9 +479,14 @@ def _router(loop: RefreshLoop | None) -> APIRouter:
                 return _call(engine.wake_withdraw, _value(SLUG_ADAPTER, workplace))
 
         @router.get(WPATH + "/needs-you", dependencies=[READ])
-        def needs_you(request: Request, workplace: str):
-            _read_access(request)
-            return _call(engine.needs_you, _value(SLUG_ADAPTER, workplace))
+        def needs_you(request: Request, workplace: str, user_holds: bool = False):
+            if user_holds:
+                if "caller_id" in request.query_params:
+                    raise HTTPException(403, "advisory local operator required")
+                _operator(request)
+            else:
+                _read_access(request)
+            return _call(engine.needs_you, _value(SLUG_ADAPTER, workplace), user_holds=user_holds)
 
     @router.get(WPATH + "/conductor", dependencies=[READ])
     def conductor_info(request: Request, workplace: str):

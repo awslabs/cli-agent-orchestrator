@@ -438,8 +438,9 @@ hold returns after seven days by default or the supplied `--return-days`.
 A hold filed with `--waiting-on user` keeps blocking after its return time, and item
 details show it with `overdue: true`. Other returned holds stop blocking and
 suggest a recheck when dependencies, remaining holds, and source health allow
-it. The filer or local operator can run `release KEY HOLD_REQUEST_ID`. Group approval freezes
-the current group members' open, unapproved checks as one operation.
+it. The filer or local operator can run `release KEY HOLD_REQUEST_ID`. With wakes active,
+an explicit release of a hold on `user` requires the local operator. Group approval
+freezes the current group members' open, unapproved checks as one operation.
 
 Use these references to wait on confirmed [GitHub facts](#github-checks).
 Use lower-case repository names and positive numbers without leading zeros.
@@ -693,7 +694,11 @@ launch has ended by then, the request is rejected as `launch_not_live`.
 Changing the conductor closes the old conductor's reserved attempts as
 `conductor_changed`. The show form reads `conductor` as `unbound`, `live`,
 `ended` or `missing`. A binding whose conductor has ended or gone is never
-rebound automatically: run `set` again after you relaunch it. The show form
+rebound automatically. With wakes active, `cao backlog needs-you` reports a
+workplace without a live binding when it has open work beyond drafts and parked items.
+Workplace status gives the recovery
+command in `wake.conductor_action`, and the server logs a warning when it
+records a lost binding. Run `set` again after you relaunch the conductor. The show form
 also lists `untagged_workers` (live terminals the conductor started that no
 attempt names, up to 50) and `orphan_tasks`: the number of `draft` or `ready`
 tasks the bound conductor owns in the workplace root that no attempt references.
@@ -864,11 +869,11 @@ Any other caller, an unbound workplace, or a binding that isn't `live` gets
 | Conductor | `add`, `propose` | nothing |
 | Conductor | `set_check` | the item is a draft, and this launch created it |
 | Conductor | `depend`, `hold`, `park` | no additional ownership check |
-| Conductor | `release` | its own holds only (otherwise `hold_refused`) |
+| Conductor | `release` | only holds this launch filed. With wakes in `on` or `dry_run`, holds on `user` require the local operator. A disallowed release gives `hold_refused` |
 | Conductor | `undepend`, `unpark`, `prioritise` | this launch created the item |
 | Worker | `propose` | nothing |
 | Worker | `hold` | only on the item whose live attempt names the worker's launch |
-| Worker | `release` | its own holds only (otherwise `hold_refused`) |
+| Worker | `release` | only holds this launch filed. With wakes in `on` or `dry_run`, holds on `user` require the local operator. A disallowed release gives `hold_refused` |
 
 A kind outside the caller's role gets 403 and writes nothing. That includes
 `approve`, `accept`, `cancel`, `set_weight`, `observe_source`,
@@ -948,8 +953,8 @@ restart the server:
 
 `GET /backlog/status` then reports `"wake": "dry_run"`. Without the block, or
 with `"mode": "off"`, status has no `wake` key, the wake routes and the
-`cao backlog wakes` and `cao backlog needs-you` commands don't exist, items have
-no `late` field, and no wake table is created.
+`cao backlog wakes`, `cao backlog needs-you`, and `cao backlog answer` commands
+don't exist, items have no `late` field, and no wake table is created.
 `"mode": "on"` also needs `backlog.mcp.enabled`, because a wake asks the
 conductor to use `backlog_start`. Without it, status reports
 `"wake": "unavailable"` with `"wake_reason": "mcp_off"`. With attempts not
@@ -1395,13 +1400,14 @@ writes nothing. Rows come in this order, then oldest first, then by key:
 
 | Reason | When | Suggested action |
 |---|---|---|
-| `conductor_unbound` | A wake pass found no live conductor, there is still none, and an item is ready | Bind one with `cao conductor backlog set` |
+| `conductor_unbound` | A wake pass found no live conductor or a refresh recorded a lost binding, and there is an open item beyond drafts and parked items | Bind one with `cao conductor backlog set` |
 | `wake_failing` | The inbox gave up on three [messages](#waking-an-idle-conductor) to the conductor in a row | `cao backlog wakes`, then look at the conductor's inbox and terminal. If it can't be reached, start it again and bind the new launch |
 | `wake_stalled` | Three messages to the conductor waited too long, and none was typed in between | The same |
 | `approval_required` | Items wait for approval: one row per group, named after its oldest waiting item, or one per item with no group | `cao backlog approve` |
 | `person_accept` | An item is delivered, or is ready with a check only a person can pass, and your acceptance can change the outcome | `cao backlog accept` |
 | `delivered_check_failing` | An item is delivered, its check fails, and the check has no person leaf | `cao backlog close-attempt` |
-| `user_hold` | An active hold waits on exactly `user` | `cao backlog release`, once you have done what `ask` says |
+| `dependency_cancelled` | An open item has a dependency or active hold on a cancelled item | Review `cancelled_prerequisite`, then run the suggested `cao backlog undepend` or `cao backlog release` if the item can proceed |
+| `user_hold` | An active hold waits on exactly `user` | Review the question with `cao backlog answer`, or use `cao backlog release` for the specific hold |
 | `late` | The item is late | `cao backlog show` |
 
 An item is listed once, under the first reason it meets. For `person_accept`,
@@ -1413,6 +1419,25 @@ finish. A delivered item whose check
 has a person leaf and fails isn't listed either when your acceptance can't change
 the outcome, for example when an artifact leaf fails too, or the person leaf is
 for someone else; `cao backlog show` still shows it.
+
+A cancelled prerequisite stays blocking. Replace or remove each dependency
+or release its hold after deciding what the work still needs. The suggested
+command addresses one blocker at a time.
+
+From your own shell on the host running CAO, use:
+
+```sh
+cao backlog answer --workplace SLUG
+```
+
+It shows every active hold on `user` with its item key, title and question, oldest
+first, including multiple questions on one item. Answer yes to “Let this step go
+on?” to queue a release for that hold at the next refresh, or no to skip it. The
+command checks what happened to each release and tells you if it is still queued.
+CAO doesn't store your answer to the hold's question. Tell the conductor what you
+decided. The command uses the same direct local
+operator trust as `cao backlog release` and also refuses to run inside a CAO
+terminal. Run it in a shell on the server if you use CAO through a proxy.
 
 An item with no valid check can't be approved: `cao backlog approve` is refused
 with `invalid_check`, for its whole group too. Give it a check first with
