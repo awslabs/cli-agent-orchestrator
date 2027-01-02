@@ -76,11 +76,18 @@ class TestWorkingReport:
         """A provider that has not finished initializing has no shell baseline to compare."""
         assert provider().get_status(BEFORE_WORDS) == TerminalStatus.PROCESSING
 
-    @pytest.mark.parametrize("state", ["idle", "clear", "done"])
+    @pytest.mark.parametrize("state", ["idle", "clear"])
     def test_later_report_ends_the_rule(self, mock_backend, state):
-        """Pins: a later idle, clear or done report leaves the buffer IDLE, as on main."""
+        """Pins: a later idle or clear report leaves the buffer IDLE, as on main."""
         p = provider(mock_backend, pane_command="kiro-cli")
         assert p.get_status(BEFORE_WORDS + report(state)) == TerminalStatus.IDLE
+
+    def test_later_done_report_waits_for_the_placeholder(self, mock_backend):
+        """A done report ends the working rule, but the turn is finished only once Kiro has drawn
+        its placeholder after the report (#1827). Before that the frame is still being drawn."""
+        p = provider(mock_backend, pane_command="kiro-cli")
+        assert p.get_status(BEFORE_WORDS + report("done")) == TerminalStatus.PROCESSING
+        assert p.get_status(BEFORE_WORDS + report("done") + PLACEHOLDER) == TerminalStatus.COMPLETED
 
     def test_later_report_wins_over_an_earlier_working_report(self, mock_backend):
         """Pins: one report may carry several fields; the parser keeps the last value of state."""
@@ -206,14 +213,15 @@ class TestRealCapture:
         "Thinking...".
 
         The first turn's finished frame is still in the buffer, so without the second working
-        report this buffer is COMPLETED: the response box (two separators with content between
-        them) and the placeholder after it are there. The report turns that reading into
-        PROCESSING at every cut. A working rule moved after those checks would leave COMPLETED,
-        and a handoff to a reused seat would end in this gap.
+        report this buffer reads ready: the idle report Kiro sends as the next message is pasted,
+        and the placeholder after it (IDLE since #1827; before that, COMPLETED from the first
+        turn's response box). The report turns that reading into PROCESSING at every cut. A
+        working rule moved after the ready checks would leave it ready, and a handoff to a reused
+        seat would end in this gap.
         """
         p = provider(mock_backend, pane_command="kiro-cli")
         second_turn_start = WHOLE_TURN + BEFORE_REPORT
-        assert p.get_status(second_turn_start + AFTER_REPORT) == TerminalStatus.COMPLETED
+        assert p.get_status(second_turn_start + AFTER_REPORT) == TerminalStatus.IDLE
         report_end = len(second_turn_start) + len(WORKING_REPORT)
         second_turn = second_turn_start + WORKING_REPORT + AFTER_REPORT
         wrong = []
