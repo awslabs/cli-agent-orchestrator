@@ -2096,7 +2096,12 @@ async def lifespan(app: FastAPI):
         init_telemetry(OTEL_SERVICE_NAME)
     except Exception:
         logger.warning("OTel telemetry init failed; continuing", exc_info=True)
-    init_db()
+    try:
+        init_db()
+    except Exception:
+        # An incomplete database is never served; the error says what to do.
+        server_lock_handle.release()
+        raise
     from cli_agent_orchestrator.security import auth as backlog_auth
 
     backlog_mode, backlog_attempts_mode, backlog_numbers = (
@@ -2309,11 +2314,18 @@ async def lifespan(app: FastAPI):
     herdr_inbox_task: Optional[asyncio.Task] = None
     backend = get_backend()
     if isinstance(backend, HerdrBackend):
+        svc: HerdrInboxService
 
         def deliver_inbox(terminal_id: str, source: str = "herdr") -> int:
-            # Runs on the event loop too, and a teardown can hold the lock for seconds.
+            # Runs on the event loop too, where a wait blocks events for every terminal.
+            # So do not wait for the delivery lock, and when the readiness gate is
+            # closed, schedule the read of a held pane instead of doing it here.
             return inbox_service.deliver_pending(
-                terminal_id, registry=registry, source=source, wait_for_lock=False
+                terminal_id,
+                registry=registry,
+                source=source,
+                wait_for_lock=False,
+                deferred_pane_hold_check=svc.schedule_pane_hold_check,
             )
 
         svc = HerdrInboxService(
@@ -6879,6 +6891,7 @@ async def send_terminal_input(
     sender_id: Optional[str] = None,
     orchestration_type: Optional[OrchestrationType] = None,
     refuse_if_waiting: bool = False,
+    allow_failed_turn: bool = False,
     _scopes: List[str] = Depends(require_any_scope(SCOPE_WRITE, SCOPE_ADMIN)),
 ) -> Dict:
     """Paste a message into a terminal and name the turn it starts.
@@ -6896,6 +6909,11 @@ async def send_terminal_input(
 
     ``success`` is unchanged and still first in the body, so existing clients that
     read only that key are unaffected.
+
+    ``allow_failed_turn`` is for a person's direct send, such as the web dashboard's:
+    a terminal in ERROR then takes the message if its CLI reported a failed turn and
+    still runs. An agent-side caller must not set it. It has no effect together with
+    ``orchestration_type`` or ``sender_id``.
     """
     try:
         # dispatch_input is blocking tmux I/O (bracketed paste + key sends). Run it
@@ -6905,6 +6923,11 @@ async def send_terminal_input(
         #
         # Called instead of the ``send_input`` bool wrapper purely to keep the
         # boundary it computes; the behaviour is identical.
+        #
+        # No orchestration type does not mean a person: agent-side clients post untagged
+        # too, so the caller must also ask. A sender is an agent (answer_user_prompt sends
+        # one without a type). Assign and handoff stay refused (#2132).
+        allow_failed_turn = allow_failed_turn and orchestration_type is None and sender_id is None
         if refuse_if_waiting:
             boundary: Optional[int] = await asyncio.to_thread(
                 terminal_service.dispatch_input,
@@ -6914,6 +6937,7 @@ async def send_terminal_input(
                 sender_id=sender_id,
                 orchestration_type=orchestration_type,
                 refuse_if_waiting=True,
+                allow_failed_turn=allow_failed_turn,
             )
         else:
             boundary = await asyncio.to_thread(
@@ -6923,6 +6947,7 @@ async def send_terminal_input(
                 registry=get_plugin_registry(request),
                 sender_id=sender_id,
                 orchestration_type=orchestration_type,
+                allow_failed_turn=allow_failed_turn,
             )
         # Event-inbox backends (herdr) never advance the output generation, so
         # dispatch_input's boundary is always the meaningless int 0 for them —
@@ -7937,28 +7962,28 @@ async def run_step(
         # orchestration_type, so the WAITING_USER_ANSWER guard can never fire
         # here. Three producers can: send_input's ERROR-state and bare-shell
         # guards (the provider process has exited), and the Kiro identity gate
-        # (#1074) for a reused terminal (reuse_terminal_id) whose identity check
-        # is still running (identity_pending) or whose init ended without it
-        # (init_failed). Nothing was typed in any of them.
+        # (#1074) for a reused terminal (reuse_terminal_id): identity_pending,
+        # agent_changed (#1135) or init_failed. Nothing was typed in any of them.
         #
-        # identity_pending is transient: the same call can succeed once the
-        # terminal is ready, so it gets its own retryable 409 rather than a
-        # timeout. Provisional (#1074): the kind is not yet a settled string.
+        # identity_pending is transient: the same call can succeed later, so it
+        # gets its own retryable 409 rather than a timeout. agent_changed is a 409
+        # that needs a person first: someone has to switch the agent back.
+        # Provisional (#1074): the kinds are not yet settled strings.
         # The others keep the pre-PR-#539 kind="timeout" / 504 for a call that
         # failed to complete, instead of the generic kind-less 500 below.
         _settle_step(None, str(e))
         await _record_job_state(job_id, "error", error_message=str(e))
-        if (
-            isinstance(e, TerminalInputBlockedError)
-            and e.reason == TerminalInputBlockedReason.IDENTITY_PENDING
+        if isinstance(e, TerminalInputBlockedError) and e.reason in (
+            TerminalInputBlockedReason.IDENTITY_PENDING,
+            TerminalInputBlockedReason.AGENT_CHANGED,
         ):
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
                 detail={
                     "message": str(e),
-                    "kind": "identity_pending",
+                    "kind": e.reason.value,
                     "terminal_id": None,
-                    "retryable": True,
+                    "retryable": e.reason == TerminalInputBlockedReason.IDENTITY_PENDING,
                 },
             )
         raise HTTPException(
@@ -12817,6 +12842,8 @@ async def run_flow(
     try:
         executed = await flow_service.execute_flow(name)
         return {"executed": executed}
+    except KiroAgentIdentityError as e:  # a refused launch; the flow exists
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
     except Exception as e:

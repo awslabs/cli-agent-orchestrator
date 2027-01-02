@@ -1,7 +1,8 @@
 """Issue #1082: create_terminal writes one launch record per launch (also when
-a terminal id is reused), a record write/finalize failure never fails or
-alters a launch or teardown, target_kind is classified correctly
-(installed / ephemeral / workflow), and no task text reaches the record."""
+a terminal id is reused), a finalize failure never fails or alters a teardown,
+target_kind is classified correctly (installed / ephemeral / workflow), and no
+task text reaches the record. ``test_launch_uid.py`` covers when the record is
+written and what a failed write does."""
 
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -18,10 +19,9 @@ pytestmark = pytest.mark.usefixtures("isolated_memory_db", "kiro_agent_store_not
 
 def _patch_create_terminal_collaborators(test_fn):
     """Shared decorator stack for a successful create_terminal call, mirroring
-    TestCreateTerminal in test_terminal_service_full.py. ``db_create_launch_record``
-    is deliberately NOT mocked here -- these tests assert against the real
-    in-memory DB via ``isolated_memory_db`` -- and the ``db_create_terminal``
-    mock writes the real terminal row (``_wire_common_mocks``)."""
+    TestCreateTerminal in test_terminal_service_full.py. The ``db_create_terminal``
+    mock writes the real terminal row and launch record (``_wire_common_mocks``)
+    to the per-test DB of ``isolated_memory_db``."""
     decorators = [
         patch("cli_agent_orchestrator.services.terminal_service.delete_terminals_by_session"),
         patch("cli_agent_orchestrator.services.terminal_service.status_monitor"),
@@ -64,8 +64,7 @@ def _wire_common_mocks(
     mock_provider.identity_verified = True
     mock_provider_manager.create_provider.return_value = mock_provider
     mock_fifo_dir.__truediv__ = MagicMock(return_value="fake.fifo")
-    # The real row: the create re-reads it after writing the launch record and
-    # closes the record if a teardown already removed it.
+    # The real row, with its launch record.
     mock_db_create.side_effect = _real_db_create_terminal
 
 
@@ -233,80 +232,18 @@ class TestLaunchRecordOnCreate:
             _classify_launch_target_kind(agent_profiles.ProfileSource.INSTALLED, {}) == "installed"
         )
 
-    def test_record_launch_best_effort_fails_closed_on_an_unknown_target_kind(self, caplog):
-        """The write checks the classifier's result against
-        LAUNCH_TARGET_KINDS. An unknown kind is logged and stored as no kind
-        (None), not written through as the bad value -- and only that one
-        field is touched; the rest of the record passes through unchanged,
-        unlike a DB-layer failure, which drops the whole record (see
-        test_launch_record_write_failure_never_fails_create)."""
+    def test_an_unknown_target_kind_is_recorded_as_no_kind(self, caplog):
+        """The create checks the classifier's result against LAUNCH_TARGET_KINDS.
+        An unknown kind is logged and stored as no kind (None)."""
         import logging
 
-        from cli_agent_orchestrator.services.terminal_service import (
-            _record_launch_best_effort,
-        )
+        from cli_agent_orchestrator.services.terminal_service import _known_launch_target_kind
 
-        inputs = dict(
-            terminal_id="test1234",
-            session_name="cao-session",
-            provider="kiro_cli",
-            target_name="developer",
-            target_kind="not-a-real-kind",
-            launched_model="claude-opus",
-            model_honored=True,
-            provider_session_id="prov-session-1",
-            record_ids=(3, 5),
-            caller_id="caller-1",
-        )
+        with caplog.at_level(logging.WARNING):
+            assert _known_launch_target_kind("not-a-real-kind") is None
+            assert _known_launch_target_kind("workflow") == "workflow"
 
-        with (
-            patch(
-                "cli_agent_orchestrator.services.terminal_service.db_create_launch_record"
-            ) as mock_db_create,
-            caplog.at_level(logging.WARNING),
-        ):
-            _record_launch_best_effort(**inputs)
-
-        mock_db_create.assert_called_once()
-        assert mock_db_create.call_args.kwargs == {**inputs, "target_kind": None}
-        assert any("not-a-real-kind" in record.message for record in caplog.records)
-
-    @pytest.mark.asyncio
-    @_patch_create_terminal_collaborators
-    async def test_launch_record_write_failure_never_fails_create(
-        self,
-        mock_load_profile,
-        mock_gen_id,
-        mock_gen_session,
-        mock_gen_window,
-        mock_tmux,
-        mock_db_create,
-        mock_provider_manager,
-        mock_fifo_dir,
-        mock_fifo_manager,
-        mock_status_monitor,
-        mock_delete_terminals_by_session,
-    ):
-        """AC: 'Given that recording fails, then the launch result is unchanged.'"""
-        _wire_common_mocks(
-            mock_load_profile,
-            mock_gen_id,
-            mock_gen_session,
-            mock_gen_window,
-            mock_tmux,
-            mock_db_create,
-            mock_provider_manager,
-            mock_fifo_dir,
-        )
-
-        with patch(
-            "cli_agent_orchestrator.services.terminal_service.db_create_launch_record",
-            side_effect=RuntimeError("db is down"),
-        ):
-            result = await create_terminal("kiro_cli", "developer", new_session=True)
-
-        assert result.id == "test1234"
-        assert result.status is not None  # create_terminal completed normally
+        assert [r.message for r in caplog.records if "not-a-real-kind" in r.message]
 
 
 class TestLaunchRecordOnTeardown:
@@ -387,10 +324,8 @@ class TestLaunchRecordOnTeardown:
 
 
 class TestTeardownDuringCreate:
-    """A teardown runs on a worker thread and does not wait for a create. One
-    that removes the row before the launch record exists has nothing to
-    stamp; the create re-reads the row after the write and closes the
-    record. A teardown after that re-read stamps its own reason."""
+    """A teardown runs on a worker thread and does not wait for a create. The
+    record exists as soon as the row does, so the teardown stamps its own reason."""
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("provider", ["claude_code", "codex"])
@@ -413,7 +348,6 @@ class TestTeardownDuringCreate:
         """The window closes during ``initialize()``, which still returns True
         (e.g. Claude Code's input-ready check gives up on a failed capture)."""
         from cli_agent_orchestrator.clients import database
-        from cli_agent_orchestrator.services import terminal_service
 
         _wire_common_mocks(
             mock_load_profile,
@@ -430,124 +364,18 @@ class TestTeardownDuringCreate:
 
         async def initialize_while_torn_down():
             torn_down.append(database.delete_terminal("test1234", end_reason="deleted"))
-            torn_down.append(database.get_launch_record("test1234"))
             return True
 
         provider_double.initialize.side_effect = initialize_while_torn_down
 
         result = await create_terminal(provider, "developer", new_session=True)
 
-        assert torn_down == [True, None]  # the row was gone before any record existed
+        assert torn_down == [True]
         assert database.get_terminal_metadata(result.id) is None
         record = database.get_launch_record(result.id)
         assert record["provider"] == provider
         assert record["ended_at"] is not None
-        assert record["end_reason"] == terminal_service._UNSTAMPED_TEARDOWN_END_REASON
-        assert record["end_reason"] in database.LAUNCH_END_REASONS
-
-    @pytest.mark.asyncio
-    @_patch_create_terminal_collaborators
-    async def test_teardown_after_the_recheck_stamps_its_own_reason(
-        self,
-        mock_load_profile,
-        mock_gen_id,
-        mock_gen_session,
-        mock_gen_window,
-        mock_tmux,
-        mock_db_create,
-        mock_provider_manager,
-        mock_fifo_dir,
-        mock_fifo_manager,
-        mock_status_monitor,
-        mock_delete_terminals_by_session,
-        monkeypatch,
-    ):
-        """The re-read finds the row, so it leaves the record open; the
-        teardown that lands right after it stamps its own reason."""
-        from cli_agent_orchestrator.clients import database
-        from cli_agent_orchestrator.services import terminal_service
-
-        _wire_common_mocks(
-            mock_load_profile,
-            mock_gen_id,
-            mock_gen_session,
-            mock_gen_window,
-            mock_tmux,
-            mock_db_create,
-            mock_provider_manager,
-            mock_fifo_dir,
-        )
-        real_recheck = terminal_service.db_finalize_launch_record_if_terminal_gone
-        rechecks = []
-
-        def recheck_then_teardown(record_id, *, end_reason):
-            rechecks.append(real_recheck(record_id, end_reason=end_reason))
-            assert database.delete_terminal("test1234", end_reason="pane_closed") is True
-            return rechecks[-1]
-
-        monkeypatch.setattr(
-            terminal_service, "db_finalize_launch_record_if_terminal_gone", recheck_then_teardown
-        )
-
-        result = await create_terminal("codex", "developer", new_session=True)
-
-        assert rechecks == [False]
-        record = database.get_launch_record(result.id)
-        assert record["ended_at"] is not None
-        assert record["end_reason"] == "pane_closed"
-
-
-class TestRecheckFailureNeverFailsCreate:
-    @pytest.mark.asyncio
-    @_patch_create_terminal_collaborators
-    async def test_a_raising_recheck_never_rolls_back_the_create(
-        self,
-        mock_load_profile,
-        mock_gen_id,
-        mock_gen_session,
-        mock_gen_window,
-        mock_tmux,
-        mock_db_create,
-        mock_provider_manager,
-        mock_fifo_dir,
-        mock_fifo_manager,
-        mock_status_monitor,
-        mock_delete_terminals_by_session,
-        monkeypatch,
-        caplog,
-    ):
-        """The re-check runs inside the create's ``try``: an exception that
-        escaped it would roll back a launch that succeeded. The outer guard
-        logs it instead, and the record stays open for the live terminal."""
-        import logging
-
-        from cli_agent_orchestrator.clients import database
-        from cli_agent_orchestrator.services import terminal_service
-
-        _wire_common_mocks(
-            mock_load_profile,
-            mock_gen_id,
-            mock_gen_session,
-            mock_gen_window,
-            mock_tmux,
-            mock_db_create,
-            mock_provider_manager,
-            mock_fifo_dir,
-        )
-
-        def raising_recheck(record_id, *, end_reason):
-            raise RuntimeError("db is down")
-
-        monkeypatch.setattr(
-            terminal_service, "db_finalize_launch_record_if_terminal_gone", raising_recheck
-        )
-
-        with caplog.at_level(logging.WARNING):
-            result = await create_terminal("codex", "developer", new_session=True)
-
-        assert database.get_terminal_metadata(result.id) is not None
-        assert database.get_launch_record(result.id)["ended_at"] is None
-        assert any("Launch record finalize failed" in r.getMessage() for r in caplog.records)
+        assert record["end_reason"] == "deleted"
 
 
 class TestReusedTerminalId:

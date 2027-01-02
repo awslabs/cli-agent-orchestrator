@@ -211,6 +211,7 @@ def status(session_name, terminal_id, workers, as_json):
                 "model_honored": target.get("model_honored"),
                 "status": target.get("status"),
                 "ephemeral": target.get("ephemeral") is True,
+                "launch_uid": target.get("launch_uid"),
                 "last_output": last_output,
                 **({"telemetry": target["telemetry"]} if target.get("telemetry") else {}),
             },
@@ -225,6 +226,7 @@ def status(session_name, terminal_id, workers, as_json):
                     "model_honored": t.get("model_honored"),
                     "status": t.get("status"),
                     "ephemeral": t.get("ephemeral") is True,
+                    "launch_uid": t.get("launch_uid"),
                     # #1225: only for a kept worker, so the output is unchanged otherwise.
                     **({"kept_until": t.get("kept_until")} if t.get("kept_until") else {}),
                 }
@@ -235,6 +237,7 @@ def status(session_name, terminal_id, workers, as_json):
 
     click.echo(f"Session:  {session_name}")
     click.echo(f"Terminal: {target['id']}")
+    click.echo(f"Launch:   {target.get('launch_uid') or 'unknown'}")
     click.echo(f"Agent:    {target.get('agent_profile', 'N/A')}")
     click.echo(f"Provider: {target.get('provider', 'N/A')}")
     target_model, target_honored = _format_launch_model(target)

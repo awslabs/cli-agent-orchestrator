@@ -980,7 +980,7 @@ def test_an_unbound_conductor_folds_nothing_in_a_dry_run(cao, tmp_path, clock):
     assert "ready_count" not in found[0]
 
 
-def test_the_unbound_row_needs_a_pass_and_a_ready_item(cao, tmp_path, clock):
+def test_the_unbound_row_needs_a_pass_and_open_work(cao, tmp_path, clock):
     database, settings, engines = cao
     configure(settings, DRY)
     with client() as api:
@@ -998,7 +998,7 @@ def test_the_unbound_row_needs_a_pass_and_a_ready_item(cao, tmp_path, clock):
         submit(api, "park", key="a-1", reason="Later")
         tick(api, clock, 10)
         assert rows(database, "SELECT unbound_since FROM backlog_wake_workplace") != [(None,)]
-        assert reasons(api) == []
+        assert needs(api) == []
 
 
 def test_a_live_conductor_has_no_unbound_row_whatever_was_stored(cao, tmp_path, clock):

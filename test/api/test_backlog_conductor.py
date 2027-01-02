@@ -4,6 +4,7 @@ import json
 import sqlite3
 import threading
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 from itertools import count
 from pathlib import Path
 from test.api.test_backlog import (  # noqa: F401
@@ -914,6 +915,29 @@ def test_newer_open_launch_for_a_reused_id_is_launch_ended_row_kept(cao, tmp_pat
         refresh(api)
         item = show(api, "one")
         assert item["attempt"]["status_reason"] == "launch_ended_row_kept"
+
+
+def test_an_older_open_launch_is_not_live_when_the_current_one_failed(cao, tmp_path):
+    """The terminal row names its launch: that one ended, so the older one is over too."""
+    from cli_agent_orchestrator.clients import database as db_client
+
+    with client() as api:
+        launch = conducted(api, tmp_path)
+        body = started(api)
+        worker_id, worker_launch = worker(launch)
+        assign(body["task_id"], worker_id, worker_launch)
+        refresh(api)
+        assert show(api, "one")["attempt"]["status_reason"] != "launch_ended_row_kept"
+        terminal(worker_id, parent=(CONDUCTOR, launch))
+        with db_client.SessionLocal() as db:
+            newest = db.get(
+                db_client.LaunchRecordModel, db_client.get_launch_record(worker_id)["id"]
+            )
+            newest.launch_uid = db.get(db_client.TerminalModel, worker_id).launch_uid = "uid-2"
+            newest.ended_at, newest.end_reason = datetime.now(timezone.utc), "launch_failed"
+            db.commit()
+        refresh(api)
+        assert show(api, "one")["attempt"]["status_reason"] == "launch_ended_row_kept"
 
 
 @pytest.mark.parametrize("case", ["launch_null", "launch_mismatch", "launch_missing"])
