@@ -46,7 +46,7 @@ clients to `9889` independently.
 | Env var | Default | Purpose |
 |---|---|---|
 | `CAO_TERMINAL_BACKEND` | `tmux` | `remote` selects this backend (or `cao-server --terminal remote`). |
-| `CAO_TERMINAL_REMOTE_PROVIDERS` | `claude_code,mock_cli` | Providers the remote backend will launch; any other is refused before anything is created. It can only narrow the default (see [Providers](#providers)). |
+| `CAO_TERMINAL_REMOTE_PROVIDERS` | `claude_code,codex,mock_cli` | Providers the remote backend will launch; any other is refused before anything is created. It can only narrow the default (see [Providers](#providers)). |
 | `CAO_RUNNER_TOKEN_FILE` | *(none)* | File holding the runner token, e.g. a mounted Secret. Wins over `CAO_RUNNER_TOKEN`. |
 | `CAO_RUNNER_TOKEN` | *(none)* | The token itself, when no file is used. One of the two is required. |
 | `CAO_RUNNER_BIND_HOST` | `127.0.0.1` | Address the hub listens on; `0.0.0.0` for runners in other pods. |
@@ -205,11 +205,18 @@ version check), read no server identity to decide a flag, and read or write no
 provider home or provider execution area there. What the CLI needs from its own
 host is asked of the terminal's runner. `claude_code` merges its settings into
 the runner's `~/.claude/settings.json` and asks the runner whether panes run as
-root.
+root. `codex` writes its agent's instructions to a file named for the terminal,
+which is staged to the runner like `claude_code`'s system prompt file; everything
+else reaches it on the command line.
+
+The runner image must contain each provider's CLI, and each runner needs that
+CLI's sign-in. A Codex sign-in lives in the runner's `~/.codex/auth.json`, which
+Codex refreshes and rewrites itself. OpenAI asks for one `auth.json` per runner,
+since the first refresh makes every other copy of the file stale.
 
 `test/runner/test_provider_conformance.py` checks this for every provider. The
-providers in the remote allowlist (`claude_code`, `mock_cli`) must complete their
-launch without touching the server's host. For every other provider it pins what
+providers in the remote allowlist (`claude_code`, `codex`, `mock_cli`) must
+complete their launch without touching the server's host. For every other provider it pins what
 its launch does there up to the point where the test's sandbox stops it (a
 refused write, a wait that never sees the pane ready), and where that is; later
 steps of such a launch are not observed. A provider joins the allowlist only

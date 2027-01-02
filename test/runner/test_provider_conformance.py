@@ -71,7 +71,9 @@ Port order for the refused providers, as agreed on #745: kiro_cli (two
 capability probes and its agent-directory checks, the broadest test of the
 contract), codex, copilot_cli (its server-side ``--help`` probe silently drops
 ``--additional-mcp-config``), then the rest by usage. Each port comes with its
-row here and one live run on a runner.
+row here and one live run on a runner. codex went first: its launch already did
+no host work, and only its startup-dialog handler and its exit-to-shell check,
+which read the fake pane, kept the sandboxed launch from finishing.
 """
 
 import asyncio
@@ -600,12 +602,25 @@ def _launch(provider_name, monkeypatch, tmp_path, sandbox):
 
     for waiter in ("wait_for_shell", "wait_until_status"):
         monkeypatch.setattr(module, waiter, ready, raising=False)
-    if hasattr(cls, "_handle_startup_prompts"):
 
-        async def no_prompts(self, *args, **kwargs):
+    # The fake pane draws nothing, so a startup-dialog handler would wait out
+    # its whole window for a dialog that never comes. It reads and types
+    # through the backend, which is remote work, not host work.
+    async def no_prompts(self, *args, **kwargs):
+        return None
+
+    for handler in ("_handle_startup_prompts", "_handle_trust_prompt"):
+        if hasattr(cls, handler):
+            monkeypatch.setattr(cls, handler, no_prompts)
+    # The fake pane's foreground process is always the shell, so a provider
+    # that checks its CLI did not exit back to it (codex) would always see an
+    # exit. The check asks the backend for the pane's process: remote work too.
+    if hasattr(cls, "_raise_if_exited_during_startup"):
+
+        async def never_exited(self):
             return None
 
-        monkeypatch.setattr(cls, "_handle_startup_prompts", no_prompts)
+        monkeypatch.setattr(cls, "_raise_if_exited_during_startup", never_exited)
     outcome = "completed"
 
     async def launch():
@@ -926,7 +941,6 @@ KNOWN_VIOLATIONS: Dict[str, List[str]] = {
 # fake pane become ready, a provider's own error).
 KNOWN_OUTCOMES: Dict[str, str] = {
     "antigravity_cli": "PermissionError",
-    "codex": "TimeoutError",
     "copilot_cli": "TimeoutError",
     "cursor_cli": "completed",
     "grok_cli": "PermissionError",

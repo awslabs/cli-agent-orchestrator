@@ -228,6 +228,36 @@ RUN if [ "${INSTALL_KIRO_CLI}" = "1" ]; then \
       kiro-cli --version; \
     fi
 
+# --- Provider CLI: Codex (opt in) ---------------------------------------------
+#
+#   docker build -f examples/deploy/eks/Dockerfile --build-arg INSTALL_CODEX=1 .
+#
+# Adds the `codex` CLI beside Claude Code (or alone, with INSTALL_CLAUDE_CODE=0),
+# from the public npm registry. The package has no install script: npm picks the
+# platform's binary from its optional dependencies. Codex signs in from
+# ~/.codex/auth.json, which no image carries: see "Providers" in
+# docs/remote-runners.md for how a runner gets one.
+#
+# Pinned for the same reason as Claude Code.
+ARG INSTALL_CODEX=0
+ARG CODEX_VERSION=0.177.4
+RUN if [ "${INSTALL_CODEX}" = "1" ]; then \
+      set -eux; \
+      if ! command -v npm >/dev/null 2>&1; then \
+        if command -v apk >/dev/null 2>&1; then \
+          apk add --no-cache nodejs-24 npm; \
+        else \
+          curl -fsSL https://deb.nodesource.com/setup_24.x | bash -; \
+          apt-get install -y --no-install-recommends nodejs; \
+          rm -rf /var/lib/apt/lists/*; \
+        fi; \
+      fi; \
+      npm install -g --no-audit --no-fund "@openai/codex@${CODEX_VERSION}"; \
+      npm cache clean --force; \
+      # Fail the build here rather than at pod startup if the CLI is unusable.
+      codex --version; \
+    fi
+
 # Never run the (unauthenticated) server as root: anyone who reaches the port
 # gets command execution as this user.
 #

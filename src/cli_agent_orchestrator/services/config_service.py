@@ -162,7 +162,7 @@ class TerminalConfig(BaseModel):
     pane_window: str = "cao-agents"
     pane_layout: str = "tiled"
     keep_finished: KeepFinishedConfig = Field(default_factory=KeepFinishedConfig)
-    remote_providers: str = "claude_code,mock_cli"
+    remote_providers: str = "claude_code,codex,mock_cli"
     idle_timeout: IdleTimeoutConfig = Field(default_factory=IdleTimeoutConfig)
 
 
@@ -275,7 +275,7 @@ _OWNED_DEFAULTS: Dict[str, Any] = {
     "terminal.keep_finished.idle_window_minutes": 60,
     "terminal.keep_finished.max_per_session": 5,
     "terminal.keep_finished.on_cap": "teardown_oldest",
-    "terminal.remote_providers": "claude_code,mock_cli",
+    "terminal.remote_providers": "claude_code,codex,mock_cli",
     # #89: the idle-timeout sweep, off by default.
     "terminal.idle_timeout.enabled": False,
     "terminal.idle_timeout.idle_minutes": 60,
@@ -308,7 +308,7 @@ ENV_REGISTRY: Dict[str, Tuple[str, str, Any]] = {
     "CAO_TERMINAL_REMOTE_PROVIDERS": (
         "terminal.remote_providers",
         "str",
-        "claude_code,mock_cli",
+        "claude_code,codex,mock_cli",
     ),
     "CAO_MCP_APPS_ENABLED": ("apps.enabled", "bool", False),
     "CAO_MCP_APPS_STATIC_DIR": ("apps.static_dir", "str", None),
@@ -1036,7 +1036,7 @@ class ConfigService:
                 pane_layout=_get_value("terminal.pane_layout", default="tiled"),
                 keep_finished=_keep_finished_config(),
                 remote_providers=_get_value(
-                    "terminal.remote_providers", default="claude_code,mock_cli"
+                    "terminal.remote_providers", default="claude_code,codex,mock_cli"
                 ),
                 idle_timeout=_idle_timeout_config(),
             ),

@@ -364,7 +364,7 @@ CAO's default backend is [tmux](tmux.md). [herdr](https://herdr.dev/) is an expe
   [EXPERIMENTAL]: one `cao-server` places every terminal on an execution-only
   `cao-runner` (see [Remote runners](remote-runners.md)).
 - `remote_providers`: with `backend: "remote"`, the providers the server will
-  launch on runners (default `"claude_code,mock_cli"`). It can only narrow that
+  launch on runners (default `"claude_code,codex,mock_cli"`). It can only narrow that
   default; see [Providers](remote-runners.md#providers).
 - `herdr_session`: the herdr session name to connect to (default `"cao"`).
 - `herdr_auto_start`: start a missing herdr server (default `true`). Set it to
