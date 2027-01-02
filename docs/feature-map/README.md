@@ -83,7 +83,7 @@ first, then sessions and delegation, then the rest, and finally an end-to-end jo
 | 18 | journeys | end-to-end paths across areas: launch, delegate, get the result back | to come |
 | 19 | [updating](updating.md) | `cao update` and uv install receipts | [Drive](updating.md#how-to-drive-it) |
 | 20 | [outward-actions](outward-actions.md) | `cao act check` | [Drive](outward-actions.md#how-to-drive-it) |
-| 21 | [telemetry](telemetry.md) | `cao-telemetry-receiver` | [Drive](telemetry.md#how-to-drive-it) |
+| 21 | [telemetry](telemetry.md) | `cao-telemetry-receiver`, `telemetry/history.jsonl` | [Drive](telemetry.md#how-to-drive-it) |
 
 ## Adding an entry
 

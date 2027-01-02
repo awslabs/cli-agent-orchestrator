@@ -46,7 +46,6 @@ _CONNECT_HELP = (
 )
 _ROUTE = re.compile(r"/ingest/([0-9a-f]{8})/([A-Za-z0-9_-]{43})/v1/logs")
 _PROFILE = re.compile(r"(?!.*[0-9]{6})[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
-_ARCHIVE = re.compile(r"records-([0-9]{6,18})\.jsonl")
 _sync = getattr(os, "fdatasync", os.fsync)
 
 
@@ -65,9 +64,13 @@ def say(text: str, *, always: bool = False) -> None:
 class Output:
     """The append-only file: whole lines only, a bounded size and a bounded number of files."""
 
-    def __init__(self, folder: Path) -> None:
-        self.folder, self.path = folder, folder / intake.OUTPUT
+    def __init__(self, folder: Path, name: str = intake.OUTPUT, *, sync_each: bool = True) -> None:
+        self.folder, self.path = folder, folder / name
+        self.stem = self.path.stem
+        self.archive = re.compile(rf"{re.escape(self.stem)}-([0-9]{{6,18}})\.jsonl")
         self.fd = self._open()
+        self.sync_each = sync_each
+        self.dirty = False
         self.whole = True  # False while the last write may have left a part of a line.
 
     def _open(self) -> int:
@@ -82,26 +85,34 @@ class Output:
                 break
         if end != size:
             os.ftruncate(fd, end)
-            say(f"cut a half line at the end of {intake.OUTPUT}")
+            say(f"cut a half line at the end of {self.path.name}")
         return fd
 
     def _archives(self) -> list[tuple[int, Path]]:
         """By number, the oldest first. The clock can go back; the numbers only rise."""
-        found = [(_ARCHIVE.fullmatch(path.name), path) for path in self.folder.iterdir()]
+        found = [(self.archive.fullmatch(path.name), path) for path in self.folder.iterdir()]
         return sorted((int(match[1]), path) for match, path in found if match)
 
+    def sync(self) -> None:
+        """Sync a pending batch before replacing the file or advancing its checkpoint."""
+        if self.dirty:
+            _sync(self.fd)
+            self.dirty = False
+
     def append(self, line: bytes) -> None:
-        """Write one line to disk, or raise ``OSError`` and leave the file as it was."""
+        """Append a whole line, syncing immediately by default."""
         try:
             same = self.whole and os.path.samestat(os.lstat(self.path), os.fstat(self.fd))
         except FileNotFoundError:
             same = False
         size = os.fstat(self.fd).st_size
         if same and size and size + len(line) > MAX_FILE:
+            self.sync()
             number = max((number for number, _ in self._archives()), default=0) + 1
-            os.rename(self.path, self.folder / f"records-{number:06d}.jsonl")
+            os.rename(self.path, self.folder / f"{self.stem}-{number:06d}.jsonl")
             same = False
         if not same:  # Rotated, removed by a person, or to be repaired.
+            self.sync()
             fresh = self._open()
             os.close(self.fd)
             self.fd, size, self.whole = fresh, os.fstat(fresh).st_size, True
@@ -112,7 +123,10 @@ class Output:
         try:
             if os.write(self.fd, line) != len(line):
                 raise OSError(errno.ENOSPC, "short write")
-            _sync(self.fd)
+            if self.sync_each:
+                _sync(self.fd)
+            else:
+                self.dirty = True
         except OSError:
             os.ftruncate(self.fd, size)
             self.whole = True

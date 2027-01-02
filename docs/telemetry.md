@@ -185,3 +185,53 @@ RestartPreventExitStatus=2
 If cao-server was faster and started one itself, this service tries again every 30 seconds and takes
 over when that one ends. Exit code 2 means that telemetry is off or the extra is missing; start the
 service again after you turn telemetry on. An unreadable settings file exits with code 1.
+
+## A timeline for every CLI
+
+With `telemetry.enabled` on, cao-server also writes CAO's own history to
+`telemetry/history.jsonl` under CAO_HOME_DIR. This works on the base install and
+for CLIs that send no telemetry. Both local files contain one OTLP JSON logs
+export per line. Read `history-*.jsonl` in archive order, then `history.jsonl`.
+Records can arrive out of time order. Sort the log records numerically by
+`timeUnixNano` for a timeline. History and native logs rotate independently.
+Each keeps up to eight files of 32 MiB. Older files are removed as new files fill
+up. File rotation uses size and file count, so a file can outlast the source
+database's age window. CAO sends neither file anywhere in this release.
+
+The first export reads the journal records still retained and marks them with
+`cao.history.backfill`. After a restart, or when the reader sees telemetry turn
+back on, it marks newly read rows already present at resume as backfill.
+Launches and status observations use the journal's age window, including an
+earlier launch that is still open. The writer skips older status observations
+and reads larger batches while catching up. The journal has its own
+recording setting and retention. A disabled journal, known pruning and
+journal write failures are visible where CAO can detect them. A later remote exporter
+will decide its own start position.
+
+History includes observed launches, ends, reported outcomes, agent state
+changes, dispatches, assignments and human waits. Status and journal records
+carry the terminal ID when the source has one. Launch lifetime matching and
+derived durations come in a follow-up. Failed starts before a launch record
+is saved also remain outside this release's coverage.
+An observation marked `cao.match=unknown` has no matching saved launch.
+
+`cao.launch.id` uses the saved launch UUID where the database has one. Older
+records use `cao.launch.legacy_id`, a local store identifier plus row ID.
+`cao.terminal.id` can repeat. Use the launch ID to join launch observations.
+Native records keep their own IDs. History is marked with `cao.history`, and
+no prompts, answers, tool data, labels entered
+by users, paths or credentials are included.
+
+The reader checks its saved positions against the source rows. A restored copy
+with matching rows resumes from those positions. If a row has changed or is
+missing without evidence of journal pruning, the reader writes a
+`database_replaced` gap, reads the retained window again and gives legacy
+launches a new store identifier. That window can include launches also present
+in the old database. A damaged `history-state.json` stops history export until
+the file is removed. The next export starts from the retained window.
+
+A crash between a file write and saving its position can repeat a record with
+the same `cao.record.id`. Launch phases use the age window. Late ends and
+outcomes are picked up by a sweep that can take longer on large launch tables.
+A full disk or an unreadable database pauses history without delaying launches
+or changing live state.
