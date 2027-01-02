@@ -22,7 +22,7 @@
   Its rolling buffer can reset on input or truncate older bytes; the live terminal
   remains available separately (`src/cli_agent_orchestrator/services/terminal_service.py:7188`,
   `src/cli_agent_orchestrator/services/terminal_service.py:7420`,
-  `web/src/components/mobile/AgentDetail.tsx:110`).
+  `web/src/components/mobile/AgentDetail.tsx:109`).
 - The agent screen has an **Output** tab and a **Team** tab. Team draws the agent's
   lineage from `GET /terminals/{terminal_id}/lineage` (issue #1667) as a graph: who
   started it above, whom it started below, each edge labeled with how the child was
@@ -34,10 +34,54 @@
 - In the live terminal, a one-finger vertical swipe sends line-sized wheel events
   through xterm, so tmux mouse mode can scroll its history. Taps still focus the
   keyboard; desktop wheel input and terminal resizing are unchanged.
+- On a touch screen, the live terminal fits the part of the page the soft
+  keyboard leaves visible, and has a typing bar: a key row (Esc, Ctrl C, Tab,
+  arrows, Enter) and a text field of several lines with the phone's correction
+  and dictation (`web/src/components/mobile/TerminalBar.tsx`). Text goes through guarded
+  `/input`, keys through `/key`. Both leave tmux's scroll mode first; keys and
+  text typed over the terminal's socket are swallowed there. A desktop, or any
+  device whose main pointer is a mouse, has no typing bar.
+- The agent's window follows the keyboard once, 250 ms after the size stops
+  changing, and keeps at least 13rem (about 12 rows). A longer draft or a notice
+  never resizes it: the terminal's top lines are cut off instead. Closing the
+  view or hiding the page with the keyboard open sends the size without the
+  keyboard first. A dropped connection can't do that; the bar says so.
 - The draft, the text on its way and the "may have arrived" mark belong to the
-  agent, not to a bar (`web/src/components/mobile/outbox.ts`). A text leaves the draft
+  agent, not to a bar; the agent screen's message bar and the live terminal read
+  the same ones (`web/src/components/mobile/outbox.ts`). A text leaves the draft
   when it is sent and comes back only if it failed or may not have arrived. The
-  page waits up to 95 s, because herdr-app can hold a text that long.
+  page waits up to 95 s, because herdr-app can hold a text that long. The quick
+  send on Home and in the agent panel does not use this, and neither do the
+  message bar's quick replies: they wait for a text on its way, but a text from
+  the live terminal does not wait for them. If Send was refused
+  because the agent asks something, a notice says so. It goes after two replies in
+  a row from `/answer-options` with `asking: false`; `true`, `null` (unknown) and an
+  error start the count again. While the mark is set and the page is visible, it
+  reads at once and then every 3 s, more slowly after errors. A delivered key, an edit
+  or a refused reply leaves the notice; after an accepted answer the message bar
+  shows its own line instead. A new message removes the notice when it is sent, and
+  a refusal brings it back. A text or a reply that may have arrived shows that
+  mark instead, and keeps it if sending it again fails for any reason.
+- Guarded `/input` (`refuse_if_waiting`) refuses by the status. On the herdr
+  backends the status can be late, so for a provider that recognizes its dialogs
+  (Claude Code) it also reads the screen once, as for an agent's message. Nobody
+  retries a person's text, so the words of a dialog are not enough here: the screen
+  must show the cursor on one of at least two choices. If the cursor is clipped or
+  is on **Chat about this** and choice 1 is clipped, a rail above **Chat about this**
+  and the selection footer below it also count. In both cases, the rows below must
+  show no sign that the screen moved on (`user_answer_dialog_is_certain`). A screen
+  that cannot be read does not refuse, unless a message is already held there.
+- In the live terminal's key row nothing queues behind a text, Esc, Ctrl C or
+  Enter, and those three never queue behind another key. Another key that waited
+  is dropped if the agent's `status` or `status_generation` changed; two questions
+  can share both. A text does wait for the keys before it. Hiding the page, closing
+  the view or losing the connection drops all that waits. `/key` itself is not bound
+  to a question.
+- If the view is too low for all notices, they scroll and leave two rows of the
+  terminal, the keys, Send and Close in view. With less than that of the terminal in
+  view, Enter, Esc and Ctrl C are not sent.
+- On a touch screen the live terminal is a dialog that keeps the focus; its
+  Close button moves into the typing bar when there is no room for the header.
 - `status_generation` versions the terminal status, but two different prompts
   can share a generation. The phone sends the digest of the server's recent
   output and output generation, plus the server run ID from `/answer-options`.
@@ -74,6 +118,11 @@
   above and its children below. Tap a live child: its own screen opens, and Back
   returns. Tests: `web/src/test/team-layout.test.ts`, `web/src/test/team-graph.test.tsx`,
   `web/src/test/agent-detail.test.tsx`.
+- On a phone, open an agent and tap **Live terminal**. Write in the bar and tap
+  Send; Return makes a new line. Tap the terminal itself to type straight into
+  it; the bar then reads **Typing straight into the terminal**. While the agent
+  asks something, Send is refused and the text stays: answer with the keys, or
+  tap the terminal and type.
 - When the terminal waits for an answer and reports `status_generation`, tap a
   supported quick reply. Sending an answer hides quick replies until
   `status_generation` changes. If the prompt remains open at the answered
@@ -83,8 +132,8 @@
   it never offers a phone retry or arrow keys. Before committing, navigation
   arrows remain available for numbered Hermes prompts. After an arrow or a
   changed-prompt 409, the bar reloads options and asks the user to check the
-  prompt before tapping again (`web/src/components/mobile/MessageBar.tsx:107`,
-  `web/src/components/mobile/MessageBar.tsx:166`).
+  prompt before tapping again (`web/src/components/mobile/MessageBar.tsx:108`,
+  `web/src/components/mobile/MessageBar.tsx:167`).
   If quick replies fail to load, the bar explains the failure and offers a retry;
   it does not treat that failure as a known empty menu.
 
@@ -100,7 +149,8 @@ warnings from existing Pydantic model config deprecations).
 With Node installed, run `cd web && npm test -- --run src/test/message-bar.test.tsx src/test/latest-output.test.tsx`.
 Run `cd web && npm test -- src/test/xterm-session.test.ts` to check swipe direction,
 tap focus, desktop wheel, multi-touch and listener cleanup.
-Run `cd web && npm test -- src/test/outbox.test.tsx` to check the shared draft.
+Run `cd web && npm test -- src/test/outbox.test.tsx src/test/terminal-bar.test.tsx src/test/terminal-view.test.tsx`
+to check the shared draft, the typing bar, the key order and the fit to the visible page.
 For the phone shell, run `cd web && npm test -- src/test/bottom-bar.test.tsx src/test/inbox-screen.test.tsx src/test/more-screen.test.tsx src/test/app-routes.test.tsx`.
 Expect four passing test files covering navigation, Inbox loading and failures, More, and hash routes.
 From `web/`, run `npm run test:e2e:install` once, then
@@ -124,8 +174,15 @@ Expect the marker on ephemeral terminal rows only.
   prompt makes the bar reload options; check the prompt before tapping again.
   For a confirmed still-open answered prompt, use **Open live terminal**—the
   phone cannot retry that generation (`src/cli_agent_orchestrator/api/main.py:6268`,
-  `web/src/components/mobile/MessageBar.tsx:142`,
-  `web/src/components/mobile/MessageBar.tsx:185`).
+  `web/src/components/mobile/MessageBar.tsx:143`,
+  `web/src/components/mobile/MessageBar.tsx:186`).
+- Symptom: Send in the live terminal says the agent is asking something, but no
+  question shows. Cause: the question is above the visible lines, or the status
+  is a moment old. Fix: close the keyboard or swipe down to see the whole
+  screen, then answer it or send again (`web/src/components/mobile/TerminalBar.tsx`).
 - Symptom: a sent text stays under "Still sending". Cause: on herdr-app the
   server holds it after someone typed in the terminal, up to 60 s with an
   unfinished draft there. Fix: finish or clear that draft, or wait.
+- Symptom: the agent's window is only about 12 rows high on a desktop. Cause: a
+  phone lost its connection with the keyboard open. Fix: open the live terminal
+  again on either device (`web/src/components/TerminalView.tsx`).

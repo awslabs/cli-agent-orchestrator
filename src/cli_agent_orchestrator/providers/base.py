@@ -532,6 +532,15 @@ class BaseProvider(ABC):
         """
         return False
 
+    def user_answer_dialog_is_certain(self, pane_text: str) -> bool:
+        """Whether a dialog ``shows_user_answer_dialog`` found is surely a live one.
+
+        Asked before a person's text is refused. Unlike an agent's message, that text
+        is not retried, so a screen that only looks like a dialog would refuse it for
+        as long as it stays. Default True: the finding counts as it is.
+        """
+        return True
+
     @property
     def assume_processing_on_dispatch(self) -> bool:
         """Publish PROCESSING immediately when a task is dispatched.

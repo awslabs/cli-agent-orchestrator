@@ -1,10 +1,11 @@
-// What a person writes belongs to the agent: two bars of the same agent share
-// one draft, one text on its way, and one warning.
+// What a person writes belongs to the agent: the message bar and the live
+// terminal's bar share one draft, one text on its way, and one warning.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { api } from '../api'
 import { MessageBar } from '../components/mobile/MessageBar'
-import { draftKey } from '../components/mobile/outbox'
+import { TerminalBar } from '../components/mobile/TerminalBar'
+import { draftKey, writeDraft } from '../components/mobile/outbox'
 
 const settle = () => act(async () => { for (let i = 0; i < 12; i++) await Promise.resolve() })
 const uncertain = () => Object.assign(new Error('timed out'), { name: 'AbortError' })
@@ -17,16 +18,15 @@ function pending() {
   return { promise, resolve, reject }
 }
 
-// Like the app, with a new bar for each agent.
 const page = (terminalId = 'alpha001') => (
   <>
-    <div data-testid="overview"><MessageBar key={terminalId} terminalId={terminalId} waiting={false} /></div>
-    <div data-testid="live"><MessageBar key={terminalId} terminalId={terminalId} waiting={false} /></div>
+    <div data-testid="overview"><MessageBar terminalId={terminalId} waiting={false} /></div>
+    <div data-testid="live"><TerminalBar terminalId={terminalId} typingInTerminal={false} disconnected={false} lost={{ current: false }} seen={() => 300} maxFieldHeight={140} onGrow={() => {}} /></div>
   </>
 )
 const overview = () => within(screen.getByTestId('overview'))
 const live = () => within(screen.getByTestId('live'))
-const bars = [['the first bar', overview, live], ['the second bar', live, overview]] as const
+const bars = [['the message bar', overview, live], ['the live terminal', live, overview]] as const
 const field = (bar: ReturnType<typeof within>) => bar.getByRole('textbox')
 const type = (bar: ReturnType<typeof within>, value: string) => fireEvent.change(field(bar), { target: { value } })
 const send = (bar: ReturnType<typeof within>, name = 'Send') => fireEvent.click(bar.getByRole('button', { name }))
@@ -34,8 +34,18 @@ const sent = () => vi.mocked(api.sendInput).mock.calls.map(call => call[1])
 
 beforeEach(() => {
   vi.spyOn(api, 'sendInput').mockResolvedValue({ success: true })
+  vi.spyOn(api, 'sendKey').mockResolvedValue({ success: true })
+  vi.spyOn(api, 'getTerminal').mockResolvedValue({ status: 'idle' } as never)
+  vi.spyOn(api, 'getPromptOptions').mockResolvedValue({ answers: [], asking: false })
 })
-afterEach(() => { cleanup(); vi.useRealTimers(); vi.restoreAllMocks(); sessionStorage.clear() })
+afterEach(() => {
+  cleanup()
+  vi.useRealTimers()
+  vi.restoreAllMocks()
+  // The outbox remembers what the browser refused to store; now it can store it.
+  for (const terminalId of ['alpha001', 'beta0001']) writeDraft(terminalId, '')
+  sessionStorage.clear()
+})
 
 describe.each(bars)('a text on its way from %s', (_name, from, other) => {
   it('leaves both fields, and what is typed meanwhile in the other stays', async () => {
@@ -78,7 +88,8 @@ describe.each(bars)('a text on its way from %s', (_name, from, other) => {
     send(from())
     expect(screen.queryByText(/Still sending/)).toBeNull()
     await act(async () => { await vi.advanceTimersByTimeAsync(1100) })
-    for (const bar of [from(), other()]) expect(bar.getByText('Still sending: “please look”')).toBeInTheDocument()
+    // Only what is known: any slow send gets here, not just one held back by typing.
+    for (const bar of [from(), other()]) expect(bar.getByRole('status').textContent).toBe('Still sending: “please look”')
     await act(async () => first.resolve({ success: true }))
     expect(screen.queryByText(/Still sending/)).toBeNull()
   })
@@ -123,6 +134,215 @@ describe.each(bars)('a text that may have arrived, sent from %s', (_name, from, 
     send(from())
     await settle()
     expect(sent()).toEqual(['delete it', 'something else'])
+  })
+})
+
+describe.each(bars)('the notice that the agent asks something, after a send from %s', (_name, from, other) => {
+  const reply = (asking?: boolean | null) => ({ answers: [], asking })
+  const agentAsks = (asking?: boolean | null) => vi.mocked(api.getPromptOptions).mockResolvedValue(reply(asking))
+  const wait = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+  function slowRead() {
+    let answer!: (asking: boolean) => Promise<void>
+    vi.mocked(api.getPromptOptions).mockReturnValueOnce(new Promise(resolve => {
+      answer = asking => act(async () => { resolve(reply(asking)); await vi.advanceTimersByTimeAsync(0) })
+    }))
+    return (asking: boolean) => answer(asking)
+  }
+  async function sendRefused() {
+    vi.mocked(api.sendInput).mockRejectedValueOnce(Object.assign(new Error('waiting'), { status: 409, kind: 'terminal_waiting_for_answer' }))
+    type(from(), 'later')
+    send(from())
+    await wait(0)
+  }
+  async function refused() {
+    vi.useFakeTimers()
+    agentAsks(true)
+    render(page())
+    await sendRefused()
+    for (const bar of [from(), other()]) expect(bar.getByRole('alert')).toBeInTheDocument()
+  }
+
+  it('stays while the agent waits, and goes once it was answered, wherever that was', async () => {
+    await refused()
+    await wait(20_000)
+    for (const bar of [from(), other()]) expect(bar.getByRole('alert')).toBeInTheDocument()
+    agentAsks(false)
+    await wait(6_000)
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(field(from())).toHaveValue('later')
+    const reads = vi.mocked(api.getPromptOptions).mock.calls.length
+    await wait(20_000)
+    expect(api.getPromptOptions).toHaveBeenCalledTimes(reads)
+  })
+
+  it.each([
+    ['a question', () => agentAsks(true)],
+    ['that it cannot tell', () => agentAsks(null)],
+    ['nothing about it', () => agentAsks(undefined)],
+    ['an error', () => vi.mocked(api.getPromptOptions).mockRejectedValue(Object.assign(new Error('failed'), { status: 500 }))],
+  ])('starts the count again when the server says %s', async (_what, disturb) => {
+    await refused()
+    agentAsks(false)
+    await wait(3_000) // one clear reply
+    disturb()
+    await wait(3_000)
+    const reads = vi.mocked(api.getPromptOptions).mock.calls.length
+    agentAsks(false)
+    // One more for each bar is not enough, also after the longer pause that follows an error.
+    for (let s = 0; s < 30 && vi.mocked(api.getPromptOptions).mock.calls.length < reads + 2; s++) await wait(1_000)
+    for (const bar of [from(), other()]) expect(bar.getByRole('alert')).toBeInTheDocument()
+    await wait(6_000)
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  it('asks nothing more once the page is hidden', async () => {
+    await refused()
+    const answers = [slowRead(), slowRead()]
+    await wait(3_000)
+    vi.mocked(api.getTerminal).mockClear()
+    const reads = vi.mocked(api.getPromptOptions).mock.calls.length
+    vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+    fireEvent(document, new Event('visibilitychange'))
+    for (const answer of answers) await answer(false)
+    await wait(20_000)
+    expect(api.getPromptOptions).toHaveBeenCalledTimes(reads)
+    expect(api.getTerminal).not.toHaveBeenCalled()
+  })
+
+  it('goes when a message is sent again, and comes back if that is refused too', async () => {
+    await refused()
+    let refuse!: (e: unknown) => void
+    vi.mocked(api.sendInput).mockReturnValueOnce(new Promise((_, reject) => { refuse = reject }))
+    type(from(), 'later, please')
+    for (const bar of [from(), other()]) expect(bar.getByRole('alert')).toBeInTheDocument()
+    send(from())
+    await wait(0)
+    expect(screen.queryByRole('alert')).toBeNull()
+    refuse(Object.assign(new Error('waiting'), { status: 409, kind: 'terminal_waiting_for_answer' }))
+    await wait(0)
+    for (const bar of [from(), other()]) expect(bar.getByRole('alert')).toBeInTheDocument()
+    expect(field(from())).toHaveValue('later, please')
+  })
+
+  it('stays through a passing status', async () => {
+    await refused()
+    for (let i = 0; i < 3; i++) {
+      agentAsks(false)
+      await wait(3_000)
+      agentAsks(true)
+      await wait(3_000)
+    }
+    for (const bar of [from(), other()]) expect(bar.getByRole('alert')).toBeInTheDocument()
+  })
+
+  it.each([0, 1])('is not removed by a slow answer about the notice before it, after %i other', async calm => {
+    await refused()
+    if (calm) { agentAsks(false); await wait(3_000) }
+    const answers = [slowRead(), slowRead()] // one for each bar
+    await wait(3_000)
+    agentAsks(true)
+    await sendRefused()
+    for (const answer of answers) await answer(false)
+    for (const bar of [from(), other()]) expect(bar.getByRole('alert')).toBeInTheDocument()
+  })
+
+  it('needs two answers of its own, whatever was read for the notice before it', async () => {
+    await refused()
+    agentAsks(false)
+    await wait(3_000)
+    await sendRefused() // reads at once
+    for (const bar of [from(), other()]) expect(bar.getByRole('alert')).toBeInTheDocument()
+    await wait(3_000)
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  it.each(['closed', 'hidden'])('ignores an answer that arrives after the view was %s', async how => {
+    await refused()
+    agentAsks(false)
+    await wait(3_000)
+    const answers = [slowRead(), slowRead()]
+    await wait(3_000)
+    agentAsks(true)
+    if (how === 'closed') cleanup()
+    else vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+    for (const answer of answers) await answer(false)
+    if (how === 'closed') render(page())
+    await wait(0)
+    for (const bar of [from(), other()]) expect(bar.getByRole('alert')).toBeInTheDocument()
+  })
+
+  it('stays if the status cannot be read', async () => {
+    await refused()
+    vi.mocked(api.getPromptOptions).mockRejectedValue(new Error('offline'))
+    await wait(20_000)
+    expect(from().getByRole('alert')).toBeInTheDocument()
+  })
+
+  it('goes after a reload too, if the agent no longer waits', async () => {
+    await refused()
+    cleanup()
+    agentAsks(false)
+    render(page())
+    await wait(3_000)
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(field(from())).toHaveValue('later')
+  })
+})
+
+describe('a text that may have arrived, sent again', () => {
+  const warning = () => live().queryByText(/This may have arrived already/)
+  async function unsureText() {
+    vi.mocked(api.sendInput).mockRejectedValueOnce(uncertain())
+    render(page())
+    type(live(), 'please')
+    send(live())
+    await settle()
+    expect(warning()).not.toBeNull()
+  }
+
+  it('keeps its warning when the retry is dropped before it went out', async () => {
+    await unsureText()
+    const key = pending()
+    vi.mocked(api.sendKey).mockReturnValueOnce(key.promise as never)
+    send(live(), 'Down')
+    send(live())
+    send(live(), 'Send again')
+    await settle()
+    vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+    fireEvent(document, new Event('visibilitychange'))
+    await act(async () => key.resolve({ success: true }))
+    await settle()
+    expect(sent()).toEqual(['please'])
+    expect(field(live())).toHaveValue('please')
+    expect(warning()).not.toBeNull()
+    send(live())
+    await settle()
+    expect(sent()).toEqual(['please'])
+    expect(live().getByRole('button', { name: 'Send again' })).toBeInTheDocument()
+  })
+
+  it('keeps it next to the notice when the agent asks something, and loses it with the text', async () => {
+    await unsureText()
+    vi.mocked(api.sendInput).mockRejectedValueOnce(Object.assign(new Error('waiting'), { status: 409, kind: 'terminal_waiting_for_answer' }))
+    vi.mocked(api.getPromptOptions).mockResolvedValue({ answers: [], asking: true })
+    send(live())
+    send(live(), 'Send again')
+    await settle()
+    const notice = () => live().queryByText(/The agent is asking something/)
+    expect(notice()).not.toBeNull()
+    expect(warning()).not.toBeNull()
+    type(live(), '')
+    expect(warning()).toBeNull()
+    expect(notice()).not.toBeNull()
+  })
+
+  it('loses it once the retry arrived', async () => {
+    await unsureText()
+    send(live())
+    send(live(), 'Send again')
+    await settle()
+    expect(sent()).toEqual(['please', 'please'])
+    expect(warning()).toBeNull()
   })
 })
 

@@ -334,6 +334,13 @@ _PROMPT_ROW_PATTERN = re.compile(r"^[ \t]*[❯>](?:[\s\xa0]|$)")
 # The tab row that heads every page of a multi-question AskUserQuestion, e.g.
 # "←  ☒ Layout  ☒ Theme  ✔ Submit  →". The review page's heading is below it.
 _ASK_TAB_ROW_PATTERN = re.compile(r"^[ \t]*←.*→[ \t]*$")
+# The row of a live dialog that has the selection cursor. "Chat about this" has no number on
+# a page with previews.
+_DIALOG_CURSOR_ROW = re.compile(r"^[ \t]*[❯>][ \t]*(?:\d+\.[ \t]+\S|Chat about this[ \t]*$)")
+_CHAT_CHOICE_ROW = re.compile(r"^[ \t]*(?:[❯>][ \t]*)?(?:\d+\.[ \t]+)?Chat about this[ \t]*$")
+_SELECT_FOOTER_ROW = re.compile(r"^[ \t]*Enter to select · ↑/↓ to navigate(?: ·|[ \t]*$)")
+_FIRST_CHOICE_ROW = re.compile(r"^[ \t]*(?:[❯>][ \t]*)?1\.[ \t]+\S")
+_SPINNER_ROW = re.compile(r"^[ \t]*[✶✢✽✻✳·*][ \t]+\S[^\n]*…")
 # How many NON-BLANK rows from the bottom the review page's two choices are looked for in:
 # "1. Submit answers", "2. Cancel", the session-name rule a named session draws under them,
 # and three rows for anything drawn under that. Counted in non-blank rows, not screen rows,
@@ -3121,6 +3128,61 @@ class ClaudeCodeProvider(BaseProvider):
         if not clean:
             return False
         return self._user_answer_dialog_at_bottom(clean)
+
+    def user_answer_dialog_is_certain(self, pane_text: str) -> bool:
+        """Whether the screen has a choice dialog's rows, not only a dialog's words.
+
+        The agent's output, or a draft in the input box, can hold the words of a
+        footer. A live dialog also has the cursor on one of at least two choices, and
+        nothing under it that shows the screen moved on: no prompt row, no response,
+        no spinner, no rail under the last choice. A numbered draft has the input
+        box's rail right above its first row, where a dialog has its question; only
+        "Chat about this" has a rail above it in a dialog.
+
+        A low screen can cut off the choices above "Chat about this", with the cursor
+        or leaving it on that row. Then the dialog's end counts: a rail, "Chat about
+        this" and the footer.
+        """
+        clean = strip_terminal_escapes(pane_text).rstrip()
+        rows = [r for r in self._without_session_name_rule(clean.split("\n")) if r.strip()]
+        cursor = next(
+            (i for i in range(len(rows) - 1, -1, -1) if _DIALOG_CURSOR_ROW.match(rows[i])), -1
+        )
+        first = next((i for i in range(cursor, -1, -1) if _FIRST_CHOICE_ROW.match(rows[i])), None)
+        cut_off = cursor < 0 or (first is None and _CHAT_CHOICE_ROW.match(rows[cursor]) is not None)
+        if cursor < 0:
+            cursor = next(
+                (i for i in range(len(rows) - 1, 0, -1) if _CHAT_CHOICE_ROW.match(rows[i])), 0
+            )
+        if cut_off and not (
+            cursor
+            and _RAIL_ROW.match(rows[cursor - 1])
+            and _SELECT_FOOTER_ROW.match("".join(rows[cursor + 1 : cursor + 2]))
+        ):
+            return False
+        if any(
+            _PROMPT_ROW_PATTERN.match(r)
+            or EXTRACTION_RESPONSE_PATTERN.match(r)
+            or _SPINNER_ROW.match(r)
+            for r in rows[cursor + 1 :]
+        ):
+            return False
+        if cut_off:
+            return not any(_RAIL_ROW.match(r) for r in rows[cursor + 1 :])
+        if first and _RAIL_ROW.match(rows[first - 1]):
+            return False
+        if (
+            cursor
+            and _RAIL_ROW.match(rows[cursor - 1])
+            and not _CHAT_CHOICE_ROW.match(rows[cursor])
+        ):
+            return False
+        choices = [
+            i
+            for i in range(first or 0, len(rows))
+            if _CHOICE_ROW.match(rows[i]) or rows[i].strip(" \t❯>") == "Chat about this"
+        ]
+        return len(choices) > 1 and not any(_RAIL_ROW.match(r) for r in rows[choices[-1] + 1 :])
 
     def mark_input_received(self) -> None:
         """Capture content-based snapshots for the staleness guard (issue #407).

@@ -122,6 +122,22 @@ describe('createXtermSession', () => {
     s.dispose()
   })
 
+  it('waits until its size has settled before it resizes the agent, once', () => {
+    vi.useFakeTimers()
+    let resized!: () => void
+    vi.stubGlobal('ResizeObserver', class { constructor(callback: () => void) { resized = callback } observe() {} disconnect() {} })
+    const s = createXtermSession('t1', undefined, 250)
+    document.body.appendChild(s.element)
+    sized(s.element, 390, 700)
+    // The keyboard slides in, and its suggestion row follows a moment later.
+    for (const pause of [16, 16, 16, 120, 16, 200]) { resized(); vi.advanceTimersByTime(pause) }
+    expect(resizes()).toHaveLength(0)
+    vi.advanceTimersByTime(250)
+    expect(resizes()).toHaveLength(1)
+    s.dispose()
+    vi.useRealTimers()
+  })
+
   it('reports a closed socket', () => {
     const s = createXtermSession('t1')
     expect(s.closed).toBe(false)
@@ -272,5 +288,32 @@ describe('createXtermSession', () => {
     expect(remove.mock.calls.map(([type]) => type)).toEqual(expect.arrayContaining([
       'touchstart', 'touchmove', 'touchend', 'touchcancel',
     ]))
+  })
+})
+
+describe('the end of the connection', () => {
+  it('is reported when it was lost, not when the session was disposed', () => {
+    const onLost = vi.fn()
+    const lost = createXtermSession('t1', undefined, 50, onLost)
+    FakeSocket.last.onclose!()
+    expect(onLost).toHaveBeenCalledOnce()
+    expect(lost.closed).toBe(true)
+    createXtermSession('t1', undefined, 50, onLost).dispose()
+    FakeSocket.last.onclose?.()
+    expect(onLost).toHaveBeenCalledOnce()
+  })
+
+  it('waits for a last size only when asked to', () => {
+    vi.useFakeTimers()
+    const close = vi.spyOn(FakeSocket.prototype, 'close')
+    createXtermSession('t1').dispose()
+    expect(close).toHaveBeenCalledOnce()
+    createXtermSession('t1').dispose(500)
+    vi.advanceTimersByTime(499)
+    expect(close).toHaveBeenCalledOnce()
+    vi.advanceTimersByTime(1)
+    expect(close).toHaveBeenCalledTimes(2)
+    vi.useRealTimers()
+    close.mockRestore()
   })
 })

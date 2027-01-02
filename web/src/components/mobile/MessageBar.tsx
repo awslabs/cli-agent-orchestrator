@@ -44,7 +44,7 @@ interface MessageBarProps {
 }
 
 export function MessageBar({ terminalId, waiting, statusGeneration, statusReadAt, statusReadStartedAt, onSent, onWaiting, onOpenLiveTerminal }: MessageBarProps) {
-  const { draft: text, sending: textOnItsWay, unsure, asking, armed, arm } = useOutbox(terminalId)
+  const { draft: text, sending: textOnItsWay, unsure, asking, answered, armed, arm } = useOutbox(terminalId)
   const [answering, setAnswering] = useState(false)
   const sending = answering || textOnItsWay !== ''
   const [error, setError] = useState<string | null>(null)
@@ -88,6 +88,7 @@ export function MessageBar({ terminalId, waiting, statusGeneration, statusReadAt
   const recordAnswer = (generation: number) => {
     setAnsweredGeneration(generation)
     setAnsweredAt(Date.now())
+    answered()
   }
 
   const deliver = async (action: () => Promise<unknown>, typed = false) => {
@@ -134,7 +135,7 @@ export function MessageBar({ terminalId, waiting, statusGeneration, statusReadAt
       } else {
         await api.sendInput(terminalId, message, true)
       }
-    }), true)
+    }, waiting), true)
   }
 
   const label = waiting ? 'Answer for the agent' : 'Message to the agent'
@@ -185,7 +186,7 @@ export function MessageBar({ terminalId, waiting, statusGeneration, statusReadAt
           <button type="button" onClick={onOpenLiveTerminal} className={CHIP}>Open live terminal</button>
         </> : 'Answer sent; waiting for the agent.'}
       </div> : waiting && statusGeneration == null ? <p className="min-h-11 text-sm text-gray-300">Answering from the phone is not available on this backend; open the live terminal.</p> : menuHint ? <p className="min-h-11 text-sm text-gray-300">No quick replies for this prompt yet. If it is a menu, use the arrow keys and Enter, or Esc; otherwise open the live terminal.</p> : <div className="flex items-center gap-2">
-        {/* Not an <input>: that drops the line breaks of a pasted text. */}
+        {/* Not an <input>: that drops the line breaks of a draft from the live terminal. */}
         <textarea
           rows={1}
           aria-label={label}

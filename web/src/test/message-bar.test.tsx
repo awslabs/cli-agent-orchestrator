@@ -211,6 +211,142 @@ describe('MessageBar', () => {
     expect(screen.getByRole('alert')).toHaveTextContent('o')
   })
 
+  it.each([
+    Object.assign(new Error('timed out'), { name: 'AbortError' }),
+    Object.assign(new Error('Backend failed'), { status: 503 }),
+  ])('says when a quick reply may have arrived: $message', async failure => {
+    vi.spyOn(api, 'answerPrompt').mockRejectedValue(failure)
+    render(<MessageBar terminalId="review01" waiting statusGeneration={7} />)
+    await settle()
+    fireEvent.click(screen.getByRole('button', { name: 'Approve once' }))
+    await settle()
+    expect(screen.getByRole('alert')).toHaveTextContent('Delivery uncertain; check the terminal before retrying')
+  })
+
+  it.each([
+    ['Approve once', 'accepted', false],
+    ['Press Enter', 'accepted', false],
+    ['Press Down', 'accepted', true],
+    ['Approve once', 'refused', true],
+  ])('%s, %s: the notice of a refused text stays: %s', async (name, reply, stays) => {
+    const answer = vi.spyOn(api, 'answerPrompt').mockResolvedValue({ success: true })
+    if (reply === 'refused') answer.mockRejectedValue(Object.assign(new Error('gone'), { status: 404 }))
+    vi.spyOn(api, 'sendInput').mockRejectedValue(Object.assign(new Error('waiting'), { status: 409, kind: 'terminal_waiting_for_answer' }))
+    const { rerender } = render(<MessageBar terminalId="review01" waiting={false} statusGeneration={6} />)
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'later' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await settle()
+    rerender(<MessageBar terminalId="review01" waiting statusGeneration={7} />)
+    await settle()
+    const notice = () => screen.queryByText(/The agent is waiting for an answer/)
+    expect(notice()).not.toBeNull()
+    fireEvent.click(screen.getByRole('button', { name }))
+    expect(notice()).not.toBeNull()
+    await settle()
+    expect(answer).toHaveBeenCalledOnce()
+    expect(notice() !== null).toBe(stays)
+    expect(sessionStorage.getItem(draftKey('review01'))).toBe('later')
+  })
+
+  describe('the notice of a refused text, when the reply is typed', () => {
+    const notice = () => screen.queryByText(/The agent is waiting for an answer/)
+    async function reply(words: string) {
+      let answer!: { accept: () => void; refuse: (e: unknown) => void }
+      vi.spyOn(api, 'answerPrompt').mockReturnValue(new Promise((resolve, refuse) => {
+        answer = { accept: () => resolve({ success: true }), refuse }
+      }))
+      vi.spyOn(api, 'sendInput').mockRejectedValue(Object.assign(new Error('waiting'), { status: 409, kind: 'terminal_waiting_for_answer' }))
+      const { rerender } = render(<MessageBar terminalId="review01" waiting={false} statusGeneration={6} />)
+      fireEvent.change(screen.getByRole('textbox'), { target: { value: 'later' } })
+      fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+      await settle()
+      rerender(<MessageBar terminalId="review01" waiting statusGeneration={7} />)
+      await settle()
+      for (const value of ['', words]) {
+        if (words !== 'later') fireEvent.change(screen.getByRole('textbox'), { target: { value } })
+        expect(notice()).not.toBeNull()
+      }
+      fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+      await settle()
+      expect(api.answerPrompt).toHaveBeenCalledOnce()
+      return answer
+    }
+
+    it.each(['later', 'o'])('stays while "%s" is on its way, and goes once it was accepted', async words => {
+      const answer = await reply(words)
+      expect(sessionStorage.getItem(draftKey('review01'))).toBeNull()
+      expect(notice()).not.toBeNull()
+      answer.accept()
+      await settle()
+      expect(notice()).toBeNull()
+    })
+
+    it('clears the notice after an accepted typed answer whose draft may have arrived before', async () => {
+      vi.spyOn(api, 'sendInput')
+        .mockRejectedValueOnce(new DOMException('Timed out', 'AbortError'))
+        .mockRejectedValueOnce(Object.assign(new Error('waiting'), { status: 409, kind: 'terminal_waiting_for_answer' }))
+      const answer = vi.spyOn(api, 'answerPrompt').mockResolvedValue({ success: true })
+      const { rerender } = render(<MessageBar terminalId="review01" waiting={false} statusGeneration={6} />)
+      const send = (name = 'Send') => fireEvent.click(screen.getByRole('button', { name }))
+      fireEvent.change(screen.getByRole('textbox'), { target: { value: 'o' } })
+      send()
+      await settle()
+      send()
+      send('Send again')
+      await settle()
+      rerender(<MessageBar terminalId="review01" waiting statusGeneration={7} />)
+      await settle()
+      expect(screen.getByText(/This may have arrived already/)).toBeInTheDocument()
+      expect(notice()).toBeInTheDocument()
+      send()
+      send('Send again')
+      await settle()
+      expect(answer).toHaveBeenCalledWith('review01', { answer: 'o', prompt_digest: 'ready', server_run_id: 'run' }, 7)
+      expect(screen.getByText('Answer sent; waiting for the agent.')).toBeInTheDocument()
+      expect(notice()).toBeNull()
+    })
+
+    it.each([
+      [409, 'The visible prompt has changed', undefined, /The visible prompt has changed; check/],
+      [422, 'Unsupported', 'unsupported_prompt_answer', /That answer is not available/],
+    ])('stays when the reply is refused with %i', async (status, detail, kind, error) => {
+      const answer = await reply('o')
+      answer.refuse(Object.assign(new Error('refused'), { status, detail, kind }))
+      await settle()
+      expect(notice()).not.toBeNull()
+      expect(screen.getByText(error)).toBeInTheDocument()
+      expect(screen.getByRole('textbox')).toHaveValue('o')
+    })
+
+    it('gives way to the warning on a reply that may have arrived, which goes when that is sent again', async () => {
+      const answer = await reply('o')
+      answer.refuse(Object.assign(new Error('Backend failed'), { status: 503 }))
+      await settle()
+      expect(screen.getByRole('alert')).toHaveTextContent('This may have arrived already')
+      vi.mocked(api.answerPrompt).mockResolvedValue({ success: true })
+      fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Send again' }))
+      expect(screen.queryByRole('alert')).toBeNull()
+      await settle()
+      expect(api.answerPrompt).toHaveBeenCalledTimes(2)
+      expect(screen.queryByRole('alert')).toBeNull()
+    })
+
+    it('does not come back with a reply that failed after the question was gone', async () => {
+      vi.useFakeTimers()
+      try {
+        const answer = await reply('o')
+        vi.mocked(api.getPromptOptions).mockResolvedValue({ answers: ['o'], prompt_digest: 'ready', server_run_id: 'run', asking: false })
+        await act(async () => { await vi.advanceTimersByTimeAsync(6_000) })
+        expect(notice()).toBeNull()
+        answer.refuse(Object.assign(new Error('refused'), { status: 409, detail: 'The visible prompt has changed' }))
+        await settle()
+        expect(notice()).toBeNull()
+        expect(screen.getByRole('textbox')).toHaveValue('o')
+      } finally { vi.useRealTimers() }
+    })
+  })
+
   it('binds a quick reply to the visible generation and hides chips after sending', async () => {
     const answer = vi.spyOn(api, 'answerPrompt').mockResolvedValue({ success: true })
     const { rerender } = render(<MessageBar terminalId="review01" waiting statusGeneration={7} />)

@@ -285,6 +285,31 @@ class TestASend:
         assert "Shift+Tab leaves plan mode" in response.json()["detail"]
         assert _typed(terminal) == []
 
+    @pytest.mark.parametrize("native_status", [False, True], ids=["tmux", "herdr"])
+    def test_a_text_from_the_web_page_meets_both_checks(self, terminal, client, native_status):
+        """First whether the agent asks something, then which agent runs. Only then it is typed."""
+        terminal.backend.supports_event_inbox.return_value = native_status
+        params = {"message": "hello", "refuse_if_waiting": True, "allow_failed_turn": True}
+
+        def send():
+            return client.post(f"/terminals/{_TID}/input", params=params)
+
+        terminal.screens = [_PLAN]
+        terminal.status = TerminalStatus.WAITING_USER_ANSWER
+        asking = send()
+        assert asking.status_code == 409
+        assert asking.json()["detail"]["kind"] == "terminal_waiting_for_answer"
+
+        terminal.status = TerminalStatus.IDLE
+        changed = send()
+        assert changed.status_code == 409
+        assert "is now 'Plan', not 'developer'" in changed.json()["detail"]
+        assert (_typed(terminal), _keys(terminal)) == ([], [])
+
+        terminal.screens = [_HEALTHY]
+        assert send().status_code == 200
+        assert _typed(terminal) == ["hello"]
+
     @pytest.mark.parametrize("verified", [None, False])
     def test_a_row_without_a_passed_check_is_not_read(self, terminal, verified):
         """An old row (None) stays as it was; an unverified one is refused by the start gate."""

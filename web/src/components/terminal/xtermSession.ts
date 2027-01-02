@@ -24,7 +24,8 @@ export interface XtermSession {
   readonly closed: boolean
   /** Change the font size; refits so rows/cols follow (and tmux with them). */
   setFontSize: (px: number) => void
-  dispose: () => void
+  /** `lingerMs`: how long the socket stays open, so that a last size still arrives. */
+  dispose: (lingerMs?: number) => void
 }
 
 export const DEFAULT_FONT_SIZE = 14
@@ -47,7 +48,11 @@ export const XTERM_THEME = {
   white: '#c9d1d9',
 }
 
-export function createXtermSession(terminalId: string, fontSize = DEFAULT_FONT_SIZE): XtermSession {
+/**
+ * `settleMs`: how long the size must stay the same before the agent's window follows it.
+ * `onLost`: the connection ended, other than by `dispose`.
+ */
+export function createXtermSession(terminalId: string, fontSize = DEFAULT_FONT_SIZE, settleMs = 50, onLost?: () => void): XtermSession {
   const element = document.createElement('div')
   element.style.position = 'absolute'
   element.style.inset = '0'
@@ -149,6 +154,7 @@ export function createXtermSession(terminalId: string, fontSize = DEFAULT_FONT_S
   ws.onclose = () => {
     closed = true
     term.write('\r\n\x1b[33m[Connection closed]\x1b[0m\r\n')
+    onLost?.()
   }
 
   // Copy selection to clipboard on mouse-up
@@ -172,11 +178,11 @@ export function createXtermSession(terminalId: string, fontSize = DEFAULT_FONT_S
     if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'input', data }))
   })
 
-  // Debounced so a drag-resize does not flood the socket
+  // Debounced so a drag-resize, or a phone's keyboard sliding in, does not flood the socket
   let resizeTimer: ReturnType<typeof setTimeout> | undefined
   const resizeObserver = new ResizeObserver(() => {
     clearTimeout(resizeTimer)
-    resizeTimer = setTimeout(fit, 50)
+    resizeTimer = setTimeout(fit, settleMs)
   })
   resizeObserver.observe(element)
 
@@ -194,7 +200,7 @@ export function createXtermSession(terminalId: string, fontSize = DEFAULT_FONT_S
       term.options.fontSize = px
       fit()
     },
-    dispose: () => {
+    dispose: (lingerMs = 0) => {
       if (disposed) return
       disposed = true
       clearTimeout(resizeTimer)
@@ -203,7 +209,9 @@ export function createXtermSession(terminalId: string, fontSize = DEFAULT_FONT_S
       element.removeEventListener('touchmove', onTouchMove)
       element.removeEventListener('touchend', onTouchEnd)
       element.removeEventListener('touchcancel', onTouchCancel)
-      ws.close()
+      ws.onmessage = ws.onclose = null
+      if (lingerMs) setTimeout(() => ws.close(), lingerMs)
+      else ws.close()
       term.dispose()
       element.remove()
     },

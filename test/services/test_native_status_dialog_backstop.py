@@ -70,6 +70,16 @@ def _herdr(shape: str) -> str:
     return _fixture(f"claude_code_896_herdr_{shape}")
 
 
+def _cut_chat_dialog(shape: str, height: int) -> list[str]:
+    """Cut existing captures to phone height. No capture shows these exact screens."""
+    rows = _herdr(shape).rstrip("\n").split("\n")[-height:]
+    if shape != "named_session_focus_chat":
+        # The preview captures have the cursor on choice 1, above the cut.
+        chat = rows.index("  Chat about this")
+        rows[chat] = "❯ Chat about this"
+    return rows
+
+
 # Every dialog page captured through herdr. "named_session" frames have the
 # session-name rule under the dialog, which moves the footer off the last row.
 HERDR_DIALOG_SHAPES = [
@@ -152,6 +162,54 @@ READY_PANES = {
     "dialog_wording_directly_above_prompt_named_session": _prose_above_idle_prompt(
         _herdr("named_session_idle"), _DIALOG_PROSE, 0
     ),
+}
+
+
+_RAIL = "─" * 60
+# Ordinary screens with the words of a dialog. The rule for agents' messages, which are
+# tried again, reads each of them as a dialog.
+LOOKALIKE_PANES = {
+    "footer_words_above_an_unboxed_prompt": "● Move through the list with\n  ↑/↓ to navigate\n❯ ",
+    "footer_words_while_it_works": "● Move through the list with\n  ↑/↓ to navigate\n\n✻ Thinking…",
+    "footer_words_as_the_last_row": "● The help says:\n  Enter to select · ↑/↓ to navigate",
+    "draft_with_footer_words": f"● Done.\n\n{_RAIL}\n❯ say ↑/↓ to navigate there\n{_RAIL}\n  Sonnet 5",
+    "numbered_draft_with_footer_words": (
+        f"● Done.\n\n{_RAIL}\n❯ 1. fix the label\n  2. say ↑/↓ to navigate\n{_RAIL}\n  Sonnet 5"
+    ),
+    "numbered_draft_in_a_named_session": (
+        f"● Done.\n\n{_RAIL}\n❯ 1. fix the label\n  2. say ↑/↓ to navigate\n{_RAIL} add-readme ─"
+    ),
+    "draft_that_starts_at_2_in_a_named_session": (
+        f"● Done.\n\n{_RAIL}\n❯ 2. fix the label\n  3. say ↑/↓ to navigate\n{_RAIL} add-readme ─"
+    ),
+    "draft_that_starts_at_2_below_a_list": (
+        f"● Two points:\n  1. label\n  2. text\n\n{_RAIL}\n❯ 2. fix the label\n"
+        f"  3. say ↑/↓ to navigate\n{_RAIL} add-readme ─"
+    ),
+    "quoted_end_of_a_preview_while_it_works": (
+        f"● It ends with:\n{_RAIL}\n  Chat about this\n"
+        "Enter to select · ↑/↓ to navigate · Esc to cancel\n\n✻ Thinking…"
+    ),
+    "quoted_dialog_while_it_works": (
+        "● The dialog was:\n  Pick a color:\n  ❯ 1. Red\n    2. Blue\n"
+        "  Enter to select · ↑/↓ to navigate · Esc to cancel\n\n✻ Thinking…"
+    ),
+    "quoted_dialog_above_an_unboxed_prompt": (
+        "● The dialog was:\n  Pick a color:\n  ❯ 1. Red\n    2. Blue\n"
+        "  Enter to select · ↑/↓ to navigate · Esc to cancel\n❯ "
+    ),
+    "numbered_turn_then_output": (
+        "❯ 1. read the help\n  2. quote it\n● It says:\n  ↑/↓ to navigate\n\n✻ Thinking…"
+    ),
+    "plan_words_above_an_unboxed_prompt": ("● Would you like to proceed?\n  1. Yes\n  2. No\n❯ "),
+}
+# Every captured dialog in the fixtures that the detection sees, also those of newer versions.
+CAPTURED_DIALOGS = {
+    path.stem: text
+    for path in sorted(FIXTURES.glob("claude_code_*.txt"))
+    if ClaudeCodeProvider("t", "s", "w").shows_user_answer_dialog(
+        text := path.read_text(encoding="utf-8")
+    )
 }
 
 
@@ -277,6 +335,32 @@ class TestProviderDialogCheck:
     )
     def test_prose_quoting_the_footer_in_the_last_six_rows(self):
         assert _claude().shows_user_answer_dialog(PROSE_IN_FOOTER_WINDOW) is False
+
+
+@pytest.mark.parametrize("height", [12, 9, 5])
+@pytest.mark.parametrize("shape", ["named_session_focus_chat", "preview", "named_session_preview"])
+def test_cut_dialog_is_certain_with_the_cursor_on_chat(shape, height):
+    rows = _cut_chat_dialog(shape, height)
+    if shape == "named_session_focus_chat" and height == 12:
+        assert any(row.startswith("  1. ") for row in rows)
+    else:
+        assert not any(row.startswith("  1. ") for row in rows)
+    assert _claude().user_answer_dialog_is_certain("\n".join(rows)) is True
+
+
+@pytest.mark.parametrize("missing_row", ["rail", "footer"])
+def test_cut_dialog_needs_its_rail_and_footer_even_with_other_choices_visible(missing_row):
+    rows = _cut_chat_dialog("named_session_focus_chat", 9)
+    assert any(row.startswith("  2. ") for row in rows)
+    chat = rows.index("❯ 4. Chat about this")
+    del rows[chat - 1 if missing_row == "rail" else chat + 2]
+    assert _claude().user_answer_dialog_is_certain("\n".join(rows)) is False
+
+
+@pytest.mark.parametrize("later_row", ["❯ draft", "● An answer", "✻ Thinking…", _RAIL])
+def test_cut_chat_dialog_is_uncertain_if_the_screen_moved_on(later_row):
+    rows = _cut_chat_dialog("preview", 12)
+    assert _claude().user_answer_dialog_is_certain("\n".join([*rows, later_row])) is False
 
 
 def _last_reply_above_idle_prompt(reply: List[str]) -> str:
@@ -867,6 +951,83 @@ class TestDispatchRefusesIntoUnreportedDialog:
         backend = _backend(DIALOG_PANES[ASK_USER_QUESTION], native=TerminalStatus.IDLE)
         with _terminal(_claude(), backend):
             ts.dispatch_input("term-1", "1")
+        backend.send_keys.assert_called_once()
+        assert _screen_reads(backend) == []
+
+    @pytest.mark.parametrize("name", sorted(DIALOG_PANES))
+    @pytest.mark.parametrize("native", [TerminalStatus.IDLE, TerminalStatus.PROCESSING])
+    def test_guarded_web_text_is_refused_like_an_agents(self, name, native):
+        """``refuse_if_waiting``: a person's text from the web page has no orchestration type."""
+        backend = _backend(DIALOG_PANES[name], native=native)
+        with _terminal(_claude(), backend):
+            _assert_refused(backend, refuse_if_waiting=True)
+        assert len(_screen_reads(backend)) == 1
+        assert ts._pane_check_holding == {}  # nobody retries it, so it starts no hold
+
+    @pytest.mark.parametrize("name", sorted(CAPTURED_DIALOGS))
+    def test_guarded_web_text_is_refused_at_every_captured_dialog(self, name):
+        assert len(CAPTURED_DIALOGS) >= 26
+        backend = _backend(CAPTURED_DIALOGS[name], native=TerminalStatus.IDLE)
+        with _terminal(_claude(), backend):
+            _assert_refused(backend, refuse_if_waiting=True)
+
+    @pytest.mark.parametrize("name", sorted(n for n in CAPTURED_DIALOGS if "preview" in n))
+    def test_guarded_web_text_is_refused_at_a_preview_with_its_choices_cut_off(self, name):
+        """herdr-app reads only the visible rows: a low screen starts inside the preview."""
+        rows = CAPTURED_DIALOGS[name].rstrip("\n").split("\n")
+        cursor = max(i for i, row in enumerate(rows) if row.startswith("❯ 1. "))
+        rail = max(i for i, row in enumerate(rows) if "Chat about this" in row) - 1
+        assert rail - cursor > 8
+        for start in range(cursor + 1, rail + 1):
+            backend = _backend("\n".join(rows[start:]), native=TerminalStatus.IDLE)
+            with _terminal(_claude(), backend):
+                _assert_refused(backend, refuse_if_waiting=True)
+                assert ts.question_on_screen("term-1") is True
+
+    def test_guarded_web_text_is_refused_at_a_cut_preview_with_the_cursor_on_chat(self):
+        pane = "\n".join(_cut_chat_dialog("preview", 12))
+        backend = _backend(pane, native=TerminalStatus.IDLE)
+        with _terminal(_claude(), backend):
+            _assert_refused(backend, refuse_if_waiting=True)
+            assert ts.question_on_screen("term-1") is True
+
+    @pytest.mark.parametrize("name", sorted(LOOKALIKE_PANES))
+    def test_guarded_web_text_goes_out_when_only_the_words_are_there(self, name):
+        """Nobody retries it: a screen that stays as it is would refuse it for ever."""
+        backend = _backend(LOOKALIKE_PANES[name], native=TerminalStatus.IDLE)
+        with _terminal(_claude(), backend):
+            ts.dispatch_input("term-1", MESSAGE, refuse_if_waiting=True)
+            backend.send_keys.assert_called_once()
+            assert ts.question_on_screen("term-1") is False
+            # The status still decides, whatever the screen looks like.
+            backend.send_keys.reset_mock()
+            backend.get_native_status.return_value = TerminalStatus.WAITING_USER_ANSWER
+            _assert_refused(backend, refuse_if_waiting=True)
+
+    def test_the_rule_for_agents_messages_is_as_strict_as_before(self):
+        """An inbox message at a lookalike is held, and a person's text leaves that hold on."""
+        backend = _backend(
+            LOOKALIKE_PANES["footer_words_while_it_works"], native=TerminalStatus.IDLE
+        )
+        with _terminal(_claude(), backend):
+            _assert_refused(backend, orchestration_type=OrchestrationType.SEND_MESSAGE)
+            hold = ts._pane_check_holding["term-1"]
+            ts.dispatch_input("term-1", MESSAGE, refuse_if_waiting=True)
+            backend.send_keys.assert_called_once()
+            assert ts._pane_check_holding["term-1"] is hold
+
+    @pytest.mark.parametrize("name", sorted(READY_PANES))
+    def test_guarded_web_text_reaches_a_ready_pane(self, name):
+        backend = _backend(READY_PANES[name], native=TerminalStatus.IDLE)
+        with _terminal(_claude(), backend):
+            ts.dispatch_input("term-1", MESSAGE, refuse_if_waiting=True)
+        backend.send_keys.assert_called_once()
+        assert len(_screen_reads(backend)) == 1
+
+    def test_guarded_web_text_on_tmux_reads_no_pane(self):
+        backend = _backend(DIALOG_PANES[ASK_USER_QUESTION], native=None, event_inbox=False)
+        with _terminal(_claude(), backend, status=TerminalStatus.IDLE):
+            ts.dispatch_input("term-1", MESSAGE, refuse_if_waiting=True)
         backend.send_keys.assert_called_once()
         assert _screen_reads(backend) == []
 
@@ -1671,3 +1832,40 @@ class TestHoldEpisodeLogging:
                 "term-1", {"tmux_session": "cao-session", "tmux_window": "developer-abcd"}
             )
         assert set(ts._pane_check_holding) == {"term-2"}
+
+
+class TestQuestionOnScreen:
+    """``question_on_screen``: the same read for the web page, which only asks."""
+
+    @pytest.mark.parametrize("name", sorted(DIALOG_PANES))
+    def test_sees_each_dialog_and_starts_no_hold(self, name):
+        backend = _backend(DIALOG_PANES[name], native=TerminalStatus.IDLE)
+        with _terminal(_claude(), backend):
+            assert ts.question_on_screen("term-1") is True
+        assert ts._pane_check_holding == {}
+
+    @pytest.mark.parametrize("name", sorted(READY_PANES))
+    def test_sees_none_on_a_ready_pane(self, name):
+        with _terminal(_claude(), _backend(READY_PANES[name], native=TerminalStatus.IDLE)):
+            assert ts.question_on_screen("term-1") is False
+
+    @pytest.mark.parametrize("pane", ["", " \n ", OSError("herdr is gone")])
+    def test_a_screen_it_cannot_read_is_unknown(self, pane):
+        with _terminal(_claude(), _backend(pane, native=TerminalStatus.IDLE)):
+            assert ts.question_on_screen("term-1") is None
+
+    @pytest.mark.parametrize("case", ["tmux", "provider that cannot tell", "no provider"])
+    def test_reads_no_pane_where_it_cannot_help(self, case):
+        backend = _backend(
+            DIALOG_PANES[ASK_USER_QUESTION],
+            native=TerminalStatus.IDLE,
+            event_inbox=case != "tmux",
+        )
+        provider = {
+            "tmux": _claude(),
+            "provider that cannot tell": CodexProvider("term-1", "cao-session", "developer-abcd"),
+            "no provider": None,
+        }[case]
+        with _terminal(provider, backend, status=TerminalStatus.IDLE):
+            assert ts.question_on_screen("term-1") is False
+        assert _screen_reads(backend) == []

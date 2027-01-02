@@ -705,9 +705,29 @@ def test_answer_options_require_waiting_status(client):
             "status_generation": 7,
         }
         service.get_output.return_value = "Choice [o/s/D]:"
+        service.question_on_screen.return_value = False
         response = client.get(f"/terminals/{TERMINAL_ID}/answer-options")
-        assert response.json() == {"answers": []}
+        assert response.json() == {"answers": [], "asking": False}
         service.get_output.assert_not_called()
+
+
+@pytest.mark.parametrize("on_screen", [True, False, None])
+def test_answer_options_report_a_question_that_the_status_missed(client, on_screen):
+    with patch("cli_agent_orchestrator.api.main.terminal_service") as service:
+        service.get_terminal.return_value = {"status": "idle", "provider": "claude_code"}
+        service.question_on_screen.return_value = on_screen
+        response = client.get(f"/terminals/{TERMINAL_ID}/answer-options")
+    assert response.status_code == 200
+    assert response.json() == {"answers": [], "asking": on_screen}
+
+
+def test_answer_options_say_that_a_waiting_agent_asks(client):
+    with patch("cli_agent_orchestrator.api.main.terminal_service") as service:
+        service.get_terminal.return_value = {"status": "waiting_user_answer", "provider": "codex"}
+        service.get_output.return_value = "Something it cannot map"
+        response = client.get(f"/terminals/{TERMINAL_ID}/answer-options")
+        assert response.json()["asking"] is True
+        service.question_on_screen.assert_not_called()
 
 
 def test_web_chip_labels_equal_server_answer_vocabulary():

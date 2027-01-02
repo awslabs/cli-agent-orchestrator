@@ -1303,8 +1303,9 @@ export const api = {
   /** Press one key by its tmux name, such as `Escape`, `Up` or `C-c`. */
   sendKey: (id: string, key: string) =>
     fetchJSON<{ success: boolean }>(`/terminals/${encodeURIComponent(id)}/key?key=${encodeURIComponent(key)}`, { method: 'POST', timeoutMs: 95_000 }),
+  /** `asking`: whether the agent waits for an answer; null if the server can't tell. */
   getPromptOptions: (id: string) =>
-    fetchJSON<{ answers: string[]; prompt_digest?: string; server_run_id?: string }>(`/terminals/${encodeURIComponent(id)}/answer-options`),
+    fetchJSON<{ answers: string[]; asking?: boolean | null; prompt_digest?: string; server_run_id?: string }>(`/terminals/${encodeURIComponent(id)}/answer-options`),
   answerPrompt: (id: string, action: ({ answer: string } | { key: string }) & { prompt_digest?: string; server_run_id?: string }, statusGeneration: number) =>
     fetchJSON<{ success: boolean }>(`/terminals/${encodeURIComponent(id)}/answer`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ ...action, status_generation: statusGeneration }),

@@ -6749,10 +6749,15 @@ async def terminal_answer_options(
             with _hold_prompt_answer_lock(terminal_id):
                 terminal = terminal_service.get_terminal(terminal_id)
                 if terminal.get("status") != "waiting_user_answer":
-                    return {"answers": []}
+                    # The status can be late: then the screen says that a question is open.
+                    return {
+                        "answers": [],
+                        "asking": terminal_service.question_on_screen(terminal_id),
+                    }
                 output = terminal_service.get_output(terminal_id)
                 return {
                     "answers": prompt_chip_answers(terminal.get("provider", ""), output),
+                    "asking": True,
                     "prompt_digest": _prompt_digest(terminal, output),
                     "server_run_id": _prompt_answer_server_run_id,
                 }
