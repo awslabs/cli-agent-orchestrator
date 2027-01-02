@@ -35,10 +35,11 @@ logger = logging.getLogger(__name__)
 
 # The one thread that writes tmux status transitions (issue #1082). Detection
 # runs on the event loop (the quiescence handlers) as well as on worker
-# threads, and a SQLite commit can wait up to the driver's 5 s lock timeout,
-# so the write never runs on the loop. One thread fed in transition order also
-# keeps each terminal's rows in that order: compute_busy_seconds reads them
-# by id. Created on first use.
+# threads, and a SQLite commit can wait up to the driver's 5 s lock timeout
+# (twice at worst: the status row, then the needs-you record), so the write
+# never runs on the loop. One thread fed in transition order also keeps each
+# terminal's rows in that order: compute_busy_seconds reads them by id.
+# Created on first use.
 _status_event_writer: Optional[ThreadPoolExecutor] = None
 _status_event_writer_lock = threading.Lock()
 
@@ -92,8 +93,8 @@ def _wait_for_status_write_off_loop(write: Optional[Future]) -> None:
     The wait is deliberate: it keeps parity with the old inline write, so a
     caller that reads the row back right after the transition finds it. It
     runs outside the monitor lock, and only on a real transition, but under
-    SQLite lock contention it can add up to the driver's 5 s timeout to that
-    worker thread's call.
+    SQLite lock contention it can add up to the driver's 5 s timeout, or twice
+    that when the needs-you record also waits, to that worker thread's call.
     """
     if write is None:
         return

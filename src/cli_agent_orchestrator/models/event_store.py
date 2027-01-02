@@ -97,7 +97,7 @@ class NeedsYouOpened(EventPayload):
     kind: str = Field(max_length=48)
     item_id: str = Field(max_length=128)
     raised_at: str = Field(max_length=64)
-    source: Literal["refusal", "backfill"]
+    source: Literal["refusal", "backfill", "status"]
 
 
 class NeedsYouClosed(EventPayload):

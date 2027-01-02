@@ -1117,19 +1117,92 @@ def record_launch_status_event(
     moment it saw the transition rather than the moment the write landed.
     Best-effort: never raises. Called from the live status paths, so a write
     failure here must never affect the status a caller observes.
+
+    Also the one place a worker's question is recorded as raised or closed
+    (``needs_you_record``, issue #1768), because every backend's status changes
+    come through here in order.
     """
+    when = observed_at if observed_at is not None else _utcnow()
     try:
         with SessionLocal() as db:
             db.add(
                 LaunchStatusEventModel(
                     terminal_id=terminal_id,
                     status=status,
-                    created_at=observed_at if observed_at is not None else _utcnow(),
+                    created_at=when,
                 )
             )
             db.commit()
     except Exception as e:
+        # Not the question either: under a held lock this write has already waited out SQLite's
+        # timeout, and a second wait would hold up the thread that writes every terminal's rows.
         logger.debug(f"Launch status event record failed for {terminal_id}: {e}")
+        return
+    _record_question_status_best_effort(terminal_id, status, when)
+
+
+def _needs_you_journal(conn: Any) -> bool:
+    """Whether to write ``needs_you.*`` events, with ``cao_events`` created on ``conn`` if so."""
+    from cli_agent_orchestrator.services import event_store
+    from cli_agent_orchestrator.services.settings_service import get_event_settings
+
+    journal = get_event_settings()["enabled"] is True
+    if journal:
+        event_store.migrate(conn)
+    return journal
+
+
+def _record_question_status_best_effort(terminal_id: str, status: str, when: datetime) -> None:
+    """Open or close the terminal's ``worker_question`` record for this status (issue #1768).
+
+    Its own transaction, after the status row's: a fault here costs neither that row nor the
+    status a caller sees. A close that is lost is made up by the next status that shows the wait
+    is over; an open that is lost is not. Never raises. Most changes touch no question, so the
+    event setting is read only when a row will change.
+    """
+    from cli_agent_orchestrator.services import needs_you_record
+
+    try:
+        with SessionLocal() as db:
+            conn: Any = db.connection().connection.driver_connection
+            _ensure_needs_you_record_schema(conn)
+            if not needs_you_record.question_changes(conn, terminal_id, status):
+                return
+            needs_you_record.record_question_status(
+                conn,
+                terminal_id,
+                status,
+                observed_at=when.isoformat(),
+                journal=_needs_you_journal(conn),
+            )
+            db.commit()
+    except Exception as e:  # noqa: BLE001 - best-effort; the type only, as in the migration
+        logger.warning("Could not update needs_you_record for a status: %s", type(e).__name__)
+
+
+def _end_questions_best_effort(terminal_ids: List[str]) -> None:
+    """Close the open ``worker_question`` records of terminals whose rows are gone. Never raises."""
+    from cli_agent_orchestrator.services import needs_you_record
+
+    try:
+        needs_you_record.forget_sends(terminal_ids)
+        with SessionLocal() as db:
+            conn: Any = db.connection().connection.driver_connection
+            _ensure_needs_you_record_schema(conn)
+            questions = needs_you_record.open_questions(conn, terminal_ids)
+            if not questions:
+                return
+            needs_you_record.close_questions(
+                conn,
+                questions,
+                closed_at=_utcnow().isoformat(),
+                outcome=needs_you_record.OUTCOME_ENDED,
+                closed_via=needs_you_record.CLOSED_VIA_DELETE,
+                journal=_needs_you_journal(conn),
+            )
+            db.commit()
+    except Exception as e:  # noqa: BLE001 - best-effort; startup closes what this leaves open
+        logger.warning("Could not end needs_you_record questions: %s", type(e).__name__)
 
 
 def _launch_window_lower(db: Any, terminal_id: str) -> Optional[datetime]:
@@ -2838,7 +2911,8 @@ def _migrate_needs_you_record() -> None:
     ``workflow_plan_request`` that has no ``needs_you_record`` row at all (open or closed) and was
     not already approved when first requested, then reconciles open rows against
     ``workflow_plan_approval`` in the same transaction so approved plans land closed and reruns
-    never duplicate or reopen closed rows.
+    never duplicate or reopen closed rows. Open ``worker_question`` rows whose terminal is gone (the
+    server stopped between the delete and the close) are closed as ended, at this step's time.
 
     With the event journal on, every row the backfill opens or the reconcile closes also gets a
     ``needs_you.*`` event in the same transaction, so a failed event write rolls back the whole
@@ -2849,7 +2923,11 @@ def _migrate_needs_you_record() -> None:
     from cli_agent_orchestrator.constants import DATABASE_FILE
     from cli_agent_orchestrator.services import event_store
     from cli_agent_orchestrator.services.needs_you_record import (
+        CLOSED_VIA_DELETE,
+        OUTCOME_ENDED,
         backfill_plan_records,
+        close_questions,
+        orphaned_questions,
         reconcile_plan_approvals,
     )
     from cli_agent_orchestrator.services.settings_service import get_event_settings
@@ -2864,7 +2942,7 @@ def _migrate_needs_you_record() -> None:
                 row[0]
                 for row in conn.execute(
                     "SELECT name FROM sqlite_master WHERE type = 'table' "
-                    "AND name IN ('workflow_plan_request', 'workflow_plan_approval')"
+                    "AND name IN ('workflow_plan_request', 'workflow_plan_approval', 'terminals')"
                 )
             }
             if "workflow_plan_request" in existing:
@@ -2873,6 +2951,15 @@ def _migrate_needs_you_record() -> None:
                 )
             if "workflow_plan_approval" in existing:
                 reconcile_plan_approvals(conn, journal=journal)
+            if "terminals" in existing:
+                close_questions(
+                    conn,
+                    orphaned_questions(conn),
+                    closed_at=_utcnow().isoformat(),
+                    outcome=OUTCOME_ENDED,
+                    closed_via=CLOSED_VIA_DELETE,
+                    journal=journal,
+                )
     except Exception as e:  # noqa: BLE001 — never raised; only the exception type is logged
         logger.warning("needs_you_record migration failed: %s", type(e).__name__)
 
@@ -5216,6 +5303,7 @@ def delete_terminal(terminal_id: str, *, end_reason: str, launch_uid: Optional[s
         db.commit()
     if removed:
         _finalize_launch_records_best_effort(removed, end_reason)
+        _end_questions_best_effort([terminal_id])
         _release_tasks_best_effort([terminal_id])
         _event(
             "terminal.ended",
@@ -5258,6 +5346,7 @@ def delete_terminals_by_session(tmux_session: str, *, end_reason: str) -> int:
             )
         maybe_emit_session_ended(tmux_session, existed=True)
         _finalize_launch_records_best_effort(removed, end_reason)
+        _end_questions_best_effort(ids)
         _release_tasks_best_effort(ids)
     return len(removed)
 
@@ -5334,6 +5423,7 @@ def delete_terminals_by_ids(terminal_ids: List[str], *, end_reason: str) -> int:
             maybe_emit_session_ended(session_name, existed=True)
     if deleted_ids:
         _finalize_launch_records_best_effort(removed, end_reason)
+        _end_questions_best_effort(deleted_ids)
         _release_tasks_best_effort(deleted_ids)
     return len(deleted_ids)
 

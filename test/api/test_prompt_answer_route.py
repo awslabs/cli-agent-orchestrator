@@ -869,6 +869,78 @@ def test_possible_partial_send_is_typed_500_and_spends_generation(client):
         assert retry.status_code == 409
 
 
+@pytest.mark.parametrize(
+    "kind, retry_status",
+    [
+        # The key types nothing: the same prompt can be answered again.
+        ("invalid_params", 200),
+        ("not_found", 200),
+        # It may have been typed (``unavailable`` is known only for terminal.send): the answer
+        # counts as spent.
+        ("unavailable", 409),
+        ("internal", 409),
+    ],
+)
+def test_a_key_the_herdr_core_refuses_to_type_leaves_the_prompt_answerable(
+    client, kind, retry_status
+):
+    """Through the real ``HerdrAppBackend.send_special_key`` over a fake herdr-core."""
+    from test.backends.fake_hc import FakeHc
+
+    from cli_agent_orchestrator.backends.herdr_app_backend import (
+        HerdrAppBackend,
+        cao_home_label,
+    )
+    from cli_agent_orchestrator.clients.hc_rpc import HcRpcError
+
+    hc = FakeHc()
+    hc.add_terminal(
+        {
+            "cao.managed": "1",
+            "cao.home": cao_home_label(),
+            "cao.session": "cao-a",
+            "cao.window": "w1",
+            "cao.terminal_id": TERMINAL_ID,
+        },
+        name=f"cao-{TERMINAL_ID}",
+    )
+    real_call = hc.call
+    refusals = [HcRpcError(kind, "terminal.keys refused")]
+
+    def call(method, params=None, timeout=10.0):
+        if method == "terminal.keys" and refusals:
+            raise refusals.pop()
+        return real_call(method, params, timeout)
+
+    hc.call = call  # type: ignore[method-assign]
+    backend = HerdrAppBackend(herdr_app_session="cao", client=hc)
+
+    def send_special_key(terminal_id, key):
+        backend.send_special_key("cao-a", "w1", key)
+        return True
+
+    with patch("cli_agent_orchestrator.api.main.terminal_service") as service:
+        service.get_terminal.return_value = {
+            "status": "waiting_user_answer",
+            "provider": "hermes",
+            "status_generation": 7,
+        }
+        service.get_output.return_value = ""
+        service.send_special_key.side_effect = send_special_key
+        first = bound_post(
+            client,
+            f"/terminals/{TERMINAL_ID}/answer",
+            json={"key": "Enter", "status_generation": 7},
+        )
+        retry = bound_post(
+            client,
+            f"/terminals/{TERMINAL_ID}/answer",
+            json={"key": "Enter", "status_generation": 7},
+        )
+    assert first.status_code == 500
+    assert retry.status_code == retry_status
+
+
 def test_answer_double_tap_is_refused(client):
     with patch("cli_agent_orchestrator.api.main.terminal_service") as service:
         service.get_terminal.return_value = {

@@ -262,9 +262,10 @@ class TestTerminalOperations:
 
         assert result is False
 
+    @patch("cli_agent_orchestrator.clients.database._end_questions_best_effort")
     @patch("cli_agent_orchestrator.clients.database._finalize_launch_records_best_effort")
     @patch("cli_agent_orchestrator.clients.database.SessionLocal")
-    def test_delete_terminal(self, mock_session_class, mock_finalize):
+    def test_delete_terminal(self, mock_session_class, mock_finalize, mock_end_questions):
         """Test deleting a terminal.
 
         ``_finalize_launch_records_best_effort`` (issue #1082) is mocked out: it
@@ -272,6 +273,8 @@ class TestTerminalOperations:
         would otherwise double the commit count this test pins. Its own
         behavior is covered in test/clients/test_launch_record.py and
         test/services/test_launch_record_integration.py.
+        ``_end_questions_best_effort`` (issue #1768) is mocked out for the same
+        reason; see test/services/test_needs_you_questions.py.
         """
         mock_session = MagicMock()
         mock_session.__enter__ = MagicMock(return_value=mock_session)
@@ -288,6 +291,7 @@ class TestTerminalOperations:
         assert result is True
         mock_session.commit.assert_called_once()
         mock_finalize.assert_called_once_with({"test123": "uid-1"}, "deleted")
+        mock_end_questions.assert_called_once_with(["test123"])
 
     @patch("cli_agent_orchestrator.clients.database.SessionLocal")
     def test_delete_terminal_not_found(self, mock_session_class):
