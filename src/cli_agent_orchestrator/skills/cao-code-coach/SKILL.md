@@ -25,7 +25,7 @@ If the slice has more than about 120 changed code lines, ask the user, instead o
 
 ## CAO Two-Callback Tmux Protocol
 
-The task names the slice (a diff file, or files with line ranges), the Reviewer report, and the supervisor terminal ID. The default `role: reviewer` grant has no shell (a profile's `allowedTools` can override it): read them with read-only file tools.
+The task supplies `SLICE_REF` (a diff file, or files with line ranges), the Reviewer report (or `REVIEWER_FINDINGS: NONE` for a reviewed part with no findings), the supervisor terminal ID, and on resume the prior `STOPPED_BEFORE_MASTERY` report for that `SLICE_REF`. The default `role: reviewer` grant has no shell (a profile's `allowedTools` can override it): read them with read-only file tools.
 
 `COACH_READY` and the final `GATE_STATUS` report are the two logical callbacks of one gate. Use the supervisor terminal ID only as `receiver_id`, or omit `receiver_id` to reach the assigning terminal.
 

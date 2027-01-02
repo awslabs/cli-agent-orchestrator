@@ -16,10 +16,23 @@ from .models import MAX_LINEAGE_HOPS, BindConductor, ClearConductor, Observed, P
 COUNTED_PRIMITIVES = ("operator_launch", "operator_add")
 CANDIDATE_CAP = 50
 SESSION_PREFIX = "cao-"
+LOST_STATES = frozenset({"ended", "missing"})
 
 
 def newest_open_launch(connection: sqlite3.Connection, terminal_id: str) -> int | None:
-    """The terminal's current launch: its newest launch record that has not ended."""
+    """The terminal's current launch, if that has not ended.
+
+    The same rule as ``database._current_open_launch_ids``: the launch that the terminal
+    row names, or the newest open one when the row names none.
+    """
+    named = connection.execute(
+        """SELECT l.id, l.ended_at FROM terminals t
+           LEFT JOIN launch_records l ON l.launch_uid = t.launch_uid
+           WHERE t.id=? AND t.launch_uid IS NOT NULL""",
+        (terminal_id,),
+    ).fetchone()
+    if named is not None:
+        return named[0] if named[1] is None else None
     row = connection.execute(
         "SELECT MAX(id) FROM launch_records WHERE terminal_id=? AND ended_at IS NULL",
         (terminal_id,),
@@ -65,7 +78,8 @@ def observe(connection: sqlite3.Connection, launch_id: int, terminal_id: str) ->
         return "ended"
     if row is None or not terminal_exists(connection, terminal_id):
         return "missing"
-    return "live"
+    # The terminal's current launch has ended: this one is an older one of the same id.
+    return "live" if newest == launch_id else "ended"
 
 
 def iso(value: object) -> str | None:
@@ -198,6 +212,10 @@ def candidates(connection: sqlite3.Connection, root: str) -> dict[str, Any]:
         ],
         "total": len(found),
     }
+
+
+def bind_command(slug: str) -> str:
+    return f"cao conductor backlog set --workplace {slug}"
 
 
 def binding_row(connection: sqlite3.Connection, slug: str) -> sqlite3.Row | None:

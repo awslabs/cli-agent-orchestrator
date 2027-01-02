@@ -51,7 +51,7 @@ ATTEMPT_LEAVES = {
     "conductor backlog clear",
     "conductor backlog set",
 }
-WAKE_LEAVES = {"backlog needs-you", "backlog wakes"}
+WAKE_LEAVES = {"backlog answer", "backlog needs-you", "backlog wakes"}
 
 # The `flow` group is `hidden=True` (a deprecated alias for `schedule`, issue #378) and its six
 # leaves ARE in the catalog, classified HIDE. So hidden-ness is not a reason to exclude a command
