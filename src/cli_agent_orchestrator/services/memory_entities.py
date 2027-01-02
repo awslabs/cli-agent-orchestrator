@@ -10,8 +10,14 @@ from collections import defaultdict
 from typing import Any, Optional
 
 from sqlalchemy import inspect, text
+from sqlalchemy.engine import Connection
 from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.orm import Session
 
+from cli_agent_orchestrator.clients.schema_migrations import (
+    late_table_version,
+    owned_memory_mentions_ddl,
+)
 from cli_agent_orchestrator.constants import MCP_REQUEST_TIMEOUT
 
 KINDS = frozenset({"host", "repo", "tool", "pr", "issue", "person", "role", "episode"})
@@ -150,18 +156,25 @@ def extract_mentions(topic: str, aliases: dict[str, str]) -> dict[str, str]:
     return dict(list(mentions.items())[:_MAX_MENTIONS])
 
 
-def ensure_tables(connection: Any) -> None:
-    connection.execute(
-        text(
-            "CREATE TABLE IF NOT EXISTS memory_mentions ("
-            "scope TEXT NOT NULL, scope_id TEXT NOT NULL, key TEXT NOT NULL, "
-            "entity_id TEXT NOT NULL, origin TEXT NOT NULL, status TEXT NOT NULL, "
-            "PRIMARY KEY (scope, scope_id, key, entity_id))"
+def ensure_tables(connection: Connection | Session) -> None:
+    sql = connection.connection() if isinstance(connection, Session) else connection
+    raw = sql.connection.driver_connection
+    if raw is None:
+        raise RuntimeError("Memory mentions require an open database connection")
+    with late_table_version(raw, "memory_mentions") as version:
+        if version is not None:
+            ddl = (
+                owned_memory_mentions_ddl(raw)
+                if version >= 2
+                else "CREATE TABLE IF NOT EXISTS memory_mentions ("
+                "scope TEXT NOT NULL, scope_id TEXT NOT NULL, key TEXT NOT NULL, "
+                "entity_id TEXT NOT NULL, origin TEXT NOT NULL, status TEXT NOT NULL, "
+                "PRIMARY KEY (scope, scope_id, key, entity_id))"
+            )
+            sql.exec_driver_sql(ddl)
+        sql.exec_driver_sql(
+            "CREATE INDEX IF NOT EXISTS ix_memory_mentions_entity ON memory_mentions(entity_id)"
         )
-    )
-    connection.execute(
-        text("CREATE INDEX IF NOT EXISTS ix_memory_mentions_entity ON memory_mentions(entity_id)")
-    )
 
 
 def _vault_mapped(scope: str, scope_id: Optional[str], vault_config: Any) -> bool:

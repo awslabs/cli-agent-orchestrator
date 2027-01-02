@@ -10,6 +10,7 @@ from typing import Any, Optional
 
 from cli_agent_orchestrator.clients.schema_migrations import (
     has_column,
+    late_table_version,
     legacy_public_row,
     local_owner,
 )
@@ -54,8 +55,10 @@ def migrate(conn: Optional[sqlite3.Connection] = None) -> None:
         with closing_transaction(_connect()) as connection:
             migrate(connection)
         return
-    if conn is not None:
-        conn.execute("""CREATE TABLE IF NOT EXISTS cao_events (
+    with late_table_version(conn, "cao_events") as version:
+        if version is not None:
+            owner = "owner_principal_id" if version >= 2 else "owner_id"
+            conn.execute(f"""CREATE TABLE IF NOT EXISTS cao_events (
                 seq INTEGER PRIMARY KEY AUTOINCREMENT,
                 id TEXT NOT NULL UNIQUE,
                 ts TEXT NOT NULL,
@@ -69,7 +72,7 @@ def migrate(conn: Optional[sqlite3.Connection] = None) -> None:
                 traceparent TEXT,
                 payload TEXT NOT NULL,
                 tenant_id TEXT,
-                owner_id TEXT
+                {owner} TEXT
             )""")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_cao_events_kind_seq ON cao_events(kind, seq)")
         conn.execute(

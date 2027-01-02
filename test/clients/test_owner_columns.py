@@ -128,10 +128,11 @@ def test_filled_releases_preserve_rows_and_add_references(release, release_db):
             assert [col[1] for col in found[len(names[table]) :]] == added, table
             for _, name, declared, not_null, default, pk in found[len(names[table]) :]:
                 assert declared == "TEXT" and pk == 0
-                if name == "run_name" or table in {"memory_usage_events", "memory_usage_notes"}:
+                if name == "run_name":
                     assert (not_null, default) == (0, None)
                 else:
-                    assert (not_null, default) == (1, "''")
+                    assert not_null == (table not in {"memory_usage_events", "memory_usage_notes"})
+                    assert default == repr(tenant if name == "tenant_id" else principal)
             new_indexes = index_layout(connection, table)
             if table == "workflow_run":
                 (key,) = [key for key in new_indexes if key[0] == RUN_NAME_INDEX]

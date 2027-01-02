@@ -2999,7 +2999,19 @@ def _migrate_memory_scope_null_uniqueness(engine: Any = None, *, strict: bool = 
     """
     import sqlite3
 
+    from cli_agent_orchestrator.clients.schema_migrations import has_column
     from cli_agent_orchestrator.constants import DATABASE_FILE
+
+    def statements(connection: sqlite3.Connection) -> tuple[str, str]:
+        key = "key, scope, source_kind"
+        if has_column(connection, "memory_metadata", "owner_principal_id"):
+            key = f"tenant_id, owner_principal_id, {key}"
+        return (
+            f"SELECT key, scope, source_kind, COUNT(*) FROM memory_metadata "
+            f"WHERE scope_id IS NULL GROUP BY {key} HAVING COUNT(*) > 1",
+            "CREATE UNIQUE INDEX IF NOT EXISTS uq_memory_key_scope_null "
+            f"ON memory_metadata ({key}) WHERE scope_id IS NULL",
+        )
 
     target = str(DATABASE_FILE)
     try:
@@ -3013,10 +3025,8 @@ def _migrate_memory_scope_null_uniqueness(engine: Any = None, *, strict: bool = 
                 ).fetchall()
                 if index_rows:
                     return
-                duplicates = conn.exec_driver_sql(
-                    "SELECT key, scope, source_kind, COUNT(*) FROM memory_metadata "
-                    "WHERE scope_id IS NULL GROUP BY key, scope, source_kind HAVING COUNT(*) > 1"
-                ).fetchall()
+                find_duplicates, create_index = statements(conn.connection.driver_connection)
+                duplicates = conn.exec_driver_sql(find_duplicates).fetchall()
                 if duplicates:
                     rendered = ", ".join(
                         f"{scope}:{key}[{source_kind}]x{count}"
@@ -3028,10 +3038,7 @@ def _migrate_memory_scope_null_uniqueness(engine: Any = None, *, strict: bool = 
                         "reconcile them; the unique index is created on the next startup."
                     )
                     return
-                conn.exec_driver_sql(
-                    "CREATE UNIQUE INDEX IF NOT EXISTS uq_memory_key_scope_null "
-                    "ON memory_metadata (key, scope, source_kind) WHERE scope_id IS NULL"
-                )
+                conn.exec_driver_sql(create_index)
                 conn.commit()
                 if strict:
                     created = conn.exec_driver_sql(
@@ -3045,10 +3052,8 @@ def _migrate_memory_scope_null_uniqueness(engine: Any = None, *, strict: bool = 
                         )
             return
         with closing_transaction(sqlite3.connect(target)) as conn:
-            duplicates = conn.execute(
-                "SELECT key, scope, source_kind, COUNT(*) FROM memory_metadata "
-                "WHERE scope_id IS NULL GROUP BY key, scope, source_kind HAVING COUNT(*) > 1"
-            ).fetchall()
+            find_duplicates, create_index = statements(conn)
+            duplicates = conn.execute(find_duplicates).fetchall()
             if duplicates:
                 rendered = ", ".join(
                     f"{scope}:{key}[{source_kind}]x{count}"
@@ -3060,10 +3065,7 @@ def _migrate_memory_scope_null_uniqueness(engine: Any = None, *, strict: bool = 
                     "reconcile them; the unique index is created on the next startup."
                 )
                 return
-            conn.execute(
-                "CREATE UNIQUE INDEX IF NOT EXISTS uq_memory_key_scope_null "
-                "ON memory_metadata (key, scope, source_kind) WHERE scope_id IS NULL"
-            )
+            conn.execute(create_index)
             if strict:
                 created = conn.execute(
                     "SELECT name FROM sqlite_master "

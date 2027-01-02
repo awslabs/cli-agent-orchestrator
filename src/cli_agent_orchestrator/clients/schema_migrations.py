@@ -267,8 +267,22 @@ _OWNER_CHILD_TABLES = (
 )
 
 
-_CHILD_TENANT_COLUMN = "TEXT NOT NULL DEFAULT '' REFERENCES tenant(id)"
+_CHILD_TENANT_COLUMN = "TEXT NOT NULL DEFAULT {tenant} REFERENCES tenant(id)"
 _OWNER_SNAPSHOT = "temp._cao_owner_snapshot"
+
+
+def quote_owner_defaults(
+    connection: sqlite3.Connection, identity: tuple[str, str]
+) -> tuple[str, str]:
+    """Render this database's IDs as SQLite literals for DEFAULT clauses."""
+    tenant, principal = connection.execute("SELECT quote(?), quote(?)", identity).fetchone()
+    return tenant, principal
+
+
+def render_owner_defaults(definition: str, defaults: tuple[str, str], **values: str) -> str:
+    # The templates already have delimiters. Preserve the escapes from SQLite's quote().
+    tenant, principal = defaults
+    return definition.format(tenant=tenant[1:-1], principal=principal[1:-1], **values)
 
 
 def _snapshot_owner_rows(
@@ -299,6 +313,7 @@ def add_owner_columns(connection: sqlite3.Connection) -> None:
         if not identity or not all(identity):
             raise MigrationFailedError("Cannot assign ownership to installation: no local identity")
         parameters = {"tenant": identity[0], "principal": identity[1]}
+        tenant_default, principal_default = quote_owner_defaults(connection, tuple(identity))
         table, operation = "database", "list existing tables"
         present = {
             row[0]
@@ -316,7 +331,7 @@ def add_owner_columns(connection: sqlite3.Connection) -> None:
                 )
             ]
             nullable = table in ("memory_usage_events", "memory_usage_notes")
-            required = "TEXT" if nullable else "TEXT NOT NULL DEFAULT ''"
+            required = "TEXT" if nullable else "TEXT NOT NULL"
             tenant, principal = ":tenant", ":principal"
             if table == "memory_usage_events":
                 lost = "target.kind = 'gap' AND target.outcome = 'write_failed'"
@@ -328,10 +343,12 @@ def add_owner_columns(connection: sqlite3.Connection) -> None:
                     "WHERE event.id = target.event_id AND event.tenant_id IS NULL) "
                     "THEN NULL ELSE :tenant END"
                 )
-            additions = {"tenant_id": (f"{required} REFERENCES tenant(id)", tenant)}
+            additions = {
+                "tenant_id": (f"{required} DEFAULT {tenant_default} REFERENCES tenant(id)", tenant)
+            }
             if table in _OWNER_ROOT_TABLES:
                 additions["owner_principal_id"] = (
-                    f"{required} REFERENCES principal(id)",
+                    f"{required} DEFAULT {principal_default} REFERENCES principal(id)",
                     principal,
                 )
             if table == "workflow_run":
@@ -722,19 +739,23 @@ def rebuild_table(
 
 _OWNER_KEY = "tenant_id, owner_principal_id"
 _OWNER_KEY_COLUMNS = """
-    tenant_id TEXT NOT NULL REFERENCES tenant(id),
-    owner_principal_id TEXT NOT NULL REFERENCES principal(id)
+    tenant_id TEXT NOT NULL DEFAULT '{tenant}' REFERENCES tenant(id),
+    owner_principal_id TEXT NOT NULL DEFAULT '{principal}' REFERENCES principal(id)
 """
 # Legacy SQLite TEXT PRIMARY KEY columns can contain NULL. The copied name can too.
-BACKLOG_WORKPLACES_OWNER_DDL = """CREATE TABLE backlog_workplaces (
+BACKLOG_WORKPLACES_OWNER_DDL = f"""CREATE TABLE IF NOT EXISTS backlog_workplaces (
     slug TEXT PRIMARY KEY, root TEXT NOT NULL, root_device INTEGER NOT NULL,
     root_inode INTEGER NOT NULL, created_by TEXT NOT NULL, created_at INTEGER NOT NULL,
     input_revision INTEGER NOT NULL DEFAULT 0, refresh_id TEXT, computed_at INTEGER,
     duration_ms INTEGER, heartbeat_at INTEGER,
-    tenant_id TEXT NOT NULL REFERENCES tenant(id),
-    owner_principal_id TEXT NOT NULL REFERENCES principal(id),
+    {_OWNER_KEY_COLUMNS},
     name TEXT, UNIQUE (tenant_id, owner_principal_id, name),
     CHECK (name IS NOT NULL OR slug IS NULL)
+)"""
+_MEMORY_MENTIONS_OWNER_DDL = f"""CREATE TABLE IF NOT EXISTS memory_mentions (
+    scope TEXT NOT NULL, scope_id TEXT NOT NULL, key TEXT NOT NULL, entity_id TEXT NOT NULL,
+    origin TEXT NOT NULL, status TEXT NOT NULL, {_OWNER_KEY_COLUMNS},
+    PRIMARY KEY ({_OWNER_KEY}, scope, scope_id, key, entity_id)
 )"""
 _MEMORY_LENGTH_CHECK = (
     "CONSTRAINT ck_related_keys_length CHECK (related_keys IS NULL OR length(related_keys) < 1024)"
@@ -780,11 +801,7 @@ _OWNER_KEY_DEFINITIONS = {
         CONSTRAINT uq_memory_key_scope UNIQUE ({_OWNER_KEY}, "key", scope, scope_id, source_kind)
         {{length_check}}
     )""",
-    "memory_mentions": f"""(
-        scope TEXT NOT NULL, scope_id TEXT NOT NULL, key TEXT NOT NULL, entity_id TEXT NOT NULL,
-        origin TEXT NOT NULL, status TEXT NOT NULL, {_OWNER_KEY_COLUMNS},
-        PRIMARY KEY ({_OWNER_KEY}, scope, scope_id, key, entity_id)
-    )""",
+    "memory_mentions": _MEMORY_MENTIONS_OWNER_DDL[_MEMORY_MENTIONS_OWNER_DDL.index("(") :],
     "memory_relationships": f"""(
         id VARCHAR NOT NULL, scope VARCHAR NOT NULL, scope_id VARCHAR NOT NULL,
         source_key VARCHAR NOT NULL, target_key VARCHAR NOT NULL, type VARCHAR NOT NULL,
@@ -810,6 +827,11 @@ _OWNER_KEY_EXTRAS = {
     "backlog_workplaces": {"name": "slug"},
 }
 _MEMORY_RELATIONSHIP_KEY = ("scope", "scope_id", "source_key", "target_key", "type", "origin")
+
+
+def owned_memory_mentions_ddl(connection: sqlite3.Connection) -> str:
+    defaults = quote_owner_defaults(connection, local_owner(connection))
+    return render_owner_defaults(_MEMORY_MENTIONS_OWNER_DDL, defaults)
 
 
 _FKViolation = tuple[str, int | None, str, tuple[tuple[str, str | None], ...]]
@@ -861,6 +883,7 @@ def rebuild_owner_keys(connection: sqlite3.Connection) -> None:
         if not identity or not all(identity):
             raise MigrationFailedError("Cannot rebuild owner keys: no local identity")
         parameters = {"tenant": identity[0], "principal": identity[1]}
+        defaults = quote_owner_defaults(connection, tuple(identity))
         definitions = dict(
             connection.execute("SELECT name, sql FROM main.sqlite_master WHERE type = 'table'")
         )
@@ -893,13 +916,13 @@ def rebuild_owner_keys(connection: sqlite3.Connection) -> None:
             change_columns: tuple[str, ...] = ()
             change_unique: tuple[tuple[str, ...], ...] = ()
             indexes: dict[str, str | None] = {}
+            check = ""
             if table == "memory_metadata":
                 check = (
                     ", " + _MEMORY_LENGTH_CHECK
                     if "ck_related_keys_length" in definitions[table]
                     else ""
                 )
-                definition = definition.format(length_check=check)
                 change_columns = ("access_count",)
                 change_unique = (("key", "scope", "scope_id", "source_kind"),)
                 operation = "check NULL-scope note keys"
@@ -949,7 +972,7 @@ def rebuild_owner_keys(connection: sqlite3.Connection) -> None:
             rebuild_table(
                 connection,
                 table,
-                definition,
+                render_owner_defaults(definition, defaults, length_check=check),
                 new_columns,
                 parameters=parameters,
                 change_primary_key=table
@@ -1025,6 +1048,8 @@ def backfill_journal_task_backlog_ownership(connection: sqlite3.Connection) -> N
         if not identity or not all(identity):
             raise MigrationFailedError("Cannot backfill ownership: no local identity")
         parameters = {"tenant": identity[0], "principal": identity[1]}
+        tenant_default, _ = quote_owner_defaults(connection, tuple(identity))
+        tenant_column = _CHILD_TENANT_COLUMN.format(tenant=tenant_default)
         table, operation = "database", "list existing tables"
         present = {
             row[0]
@@ -1068,9 +1093,7 @@ def backfill_journal_task_backlog_ownership(connection: sqlite3.Connection) -> N
                 )
             elif add_tenant:
                 operation = "add tenant_id"
-                connection.execute(
-                    f"ALTER TABLE {source} ADD COLUMN tenant_id {_CHILD_TENANT_COLUMN}"
-                )
+                connection.execute(f"ALTER TABLE {source} ADD COLUMN tenant_id {tenant_column}")
 
             tenant, owner = ":tenant", ":principal"
             if table == "cao_events":
@@ -1470,6 +1493,50 @@ def has_column(connection: sqlite3.Connection, table: str, column: str) -> bool:
         ).fetchone()
         is not None
     )
+
+
+def has_table(connection: sqlite3.Connection, table: str) -> bool:
+    return (
+        connection.execute(
+            "SELECT 1 FROM main.sqlite_master WHERE type='table' AND name=?", (table,)
+        ).fetchone()
+        is not None
+    )
+
+
+def applied_schema_version(connection: sqlite3.Connection) -> int:
+    if has_table(connection, RECORD_TABLE):
+        rows = connection.execute(
+            "SELECT version, name, state, cao_version, backup_path "
+            "FROM main.cao_schema_migrations ORDER BY version"
+        ).fetchall()
+        if not rows and HEAD >= 2:
+            raise sqlite3.DatabaseError(
+                "Cannot read applied schema version: empty migration history"
+            )
+        if any(row[2] not in ("started", "applied") for row in rows):
+            raise sqlite3.DatabaseError(
+                "Cannot read applied schema version: invalid migration state"
+            )
+        applied = _check_record_rows(rows)
+    else:
+        applied = 1  # Legacy and scratch databases may have no migration history.
+    if applied < 2 and has_table(connection, "installation"):
+        raise sqlite3.DatabaseError("Cannot read applied schema version for an owned database")
+    return applied
+
+
+@contextmanager
+def late_table_version(connection: sqlite3.Connection, table: str) -> Iterator[int | None]:
+    """Yield the applied version for a missing table, holding it stable through creation."""
+    if has_table(connection, table):
+        yield None
+    elif HEAD < 2 or connection.in_transaction:
+        yield applied_schema_version(connection)
+    else:
+        with connection:
+            connection.execute("BEGIN IMMEDIATE")
+            yield applied_schema_version(connection)
 
 
 def local_owner(connection: sqlite3.Connection) -> tuple[str, str]:
