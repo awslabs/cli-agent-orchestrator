@@ -15,6 +15,7 @@ includes the race tests: they assert one ``needs_you.*`` event or call a writer 
 import json
 import sqlite3
 from pathlib import Path
+from test.fixtures.database_file import legacy_schema  # noqa: F401
 from typing import Any, Dict, List
 
 import pytest
@@ -105,7 +106,7 @@ class _Store:
 
 @pytest.fixture
 def store(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest, legacy_schema
 ) -> _Store:
     path = tmp_path / "cao.db"
     new_engine = create_engine(f"sqlite:///{path}", connect_args={"check_same_thread": False})

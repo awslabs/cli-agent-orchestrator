@@ -1,11 +1,10 @@
 """Write through the live stores on both sides of the staged ownership upgrade."""
 
 import json
-import re
 import sqlite3
 from contextlib import closing
 from test.clients.store_sql import check_sql_errors
-from test.clients.test_journal_task_backlog_ownership import _apply
+from test.clients.test_journal_task_backlog_ownership import register_test_ownership
 from test.clients.test_schema_upgrade_from_releases import SCHEMAS, release_db  # noqa: F401
 from test.services.test_backlog import enqueue
 from test.services.test_memory_dream import _write
@@ -31,26 +30,6 @@ from cli_agent_orchestrator.services.memory_service import MemoryService
 from cli_agent_orchestrator.utils.sqlite_connection import closing_transaction
 
 
-def _owned_defaults(connection):
-    tenant, owner = _apply(connection)
-    literals = connection.execute("SELECT quote(?), quote(?)", (tenant, owner)).fetchone()
-    tables = connection.execute(
-        "SELECT name, sql FROM main.sqlite_master WHERE type='table'"
-    ).fetchall()
-    for table, sql in tables:
-        if table in {"cao_events", "tasks", "backlog_items", "installation", "membership"}:
-            continue
-        definition = sql[sql.index("(") :]
-        changed = []
-        for column, literal in zip(("tenant_id", "owner_principal_id"), literals, strict=True):
-            pattern = rf'("?{column}"?\s+TEXT(?: NOT NULL)?)(?: DEFAULT \'\')?'
-            definition, count = re.subn(pattern, rf"\1 DEFAULT {literal}", definition, count=1)
-            if count:
-                changed.append(column)
-        if changed:
-            migrations.rebuild_table(connection, table, definition, {}, change_columns=changed)
-
-
 @pytest.fixture(autouse=True)
 def store_sql():
     with check_sql_errors() as errors:
@@ -74,16 +53,7 @@ def shape(request, release_db, monkeypatch):
     backlog.migrate_attempts(release_db)
     backlog.migrate_wakes(release_db)
     if request.param == 2:
-        with closing(sqlite3.connect(release_db)) as connection:
-            assert (
-                connection.execute(
-                    "SELECT 1 FROM main.sqlite_master WHERE type='table' AND name='membership'"
-                ).fetchone()
-                is None
-            ), "Cover membership writes once startup creates the table."
-        step = migrations.Migration(2, "test_owned_defaults", _owned_defaults, True, False)
-        monkeypatch.setattr(migrations, "MIGRATIONS", (*migrations.MIGRATIONS, step))
-        monkeypatch.setattr(migrations, "HEAD", 2)
+        register_test_ownership(monkeypatch)
         database.init_db(caller="server")
     return release_db, request.param == 2
 
@@ -231,6 +201,9 @@ def test_receipt_and_scratch_copy(shape, tmp_path, monkeypatch):
         )
     snapshot = memory_dream.snapshot_scope(service, "global", None, tmp_path / "scratch", path)
     with closing(sqlite3.connect(snapshot.database)) as connection:
+        for table in ("memory_metadata", "memory_relationships"):
+            assert not migrations.has_column(connection, table, "tenant_id")
+            assert not migrations.has_column(connection, table, "owner_principal_id")
         assert connection.execute("SELECT id FROM memory_relationships").fetchall() == [("edge",)]
         assert connection.execute("SELECT key FROM memory_metadata ORDER BY key").fetchall() == [
             ("existing-note",),

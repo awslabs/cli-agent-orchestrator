@@ -306,7 +306,8 @@ def test_mixed_kinds_are_listed_by_time(own_needs_you, tmp_path, clock, monkeypa
         between = moment.isoformat()
         execute(
             database,
-            "INSERT INTO workflow_plan_request VALUES (?,'deploy',?,?)",
+            "INSERT INTO workflow_plan_request "
+            "(plan_id,workflow_name,first_requested_at,last_requested_at) VALUES (?,'deploy',?,?)",
             plan,
             between,
             between,
@@ -357,7 +358,8 @@ def test_a_caller_the_backlog_refuses_gets_the_list_without_its_rows(
         tick(api, clock, 0)
         execute(
             database,
-            "INSERT INTO workflow_plan_request VALUES (?,'deploy',?,?)",
+            "INSERT INTO workflow_plan_request "
+            "(plan_id,workflow_name,first_requested_at,last_requested_at) VALUES (?,'deploy',?,?)",
             plan,
             iso(T0),
             iso(T0),

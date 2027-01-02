@@ -843,7 +843,7 @@ def test_failure_at_each_write_step_is_left_to_caller_rollback(samples, action, 
 
 
 @pytest.mark.asyncio
-async def test_server_start_never_calls_rebuild(tmp_path, monkeypatch):
+async def test_server_rebuilds_only_on_first_start(tmp_path, monkeypatch):
     path = tmp_path / "startup.db"
     engine = use_database_file(monkeypatch, path)
     monkeypatch.setattr(event_store, "DATABASE_FILE", path)
@@ -852,15 +852,17 @@ async def test_server_start_never_calls_rebuild(tmp_path, monkeypatch):
             _patched_lifespan(MagicMock(), []),
             patch.object(api_main, "init_db", database.init_db),
             patch.object(
-                schema_migrations, "rebuild_table", side_effect=AssertionError("rebuild called")
+                schema_migrations, "rebuild_table", wraps=schema_migrations.rebuild_table
             ) as rebuild,
         ):
             async with api_main.lifespan(api_main.app):
                 with closing(sqlite3.connect(path)) as connection:
                     assert connection.execute(
-                        "SELECT version, state FROM cao_schema_migrations"
-                    ).fetchall() == [(1, "applied")]
-            rebuild.assert_not_called()
-        assert schema_migrations.HEAD == 1
+                        "SELECT version, state FROM cao_schema_migrations ORDER BY version"
+                    ).fetchall() == [(1, "applied"), (2, "applied")]
+            assert "flows" in {call.args[1] for call in rebuild.call_args_list}
+            rebuild.reset_mock()
+            async with api_main.lifespan(api_main.app):
+                rebuild.assert_not_called()
     finally:
         engine.dispose()

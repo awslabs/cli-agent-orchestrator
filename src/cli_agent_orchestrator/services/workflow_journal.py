@@ -41,7 +41,7 @@ import sqlite3
 from dataclasses import dataclass
 from typing import Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
-from cli_agent_orchestrator.clients.schema_migrations import SchemaRetryableError
+from cli_agent_orchestrator.clients.schema_migrations import SchemaRetryableError, has_column
 from cli_agent_orchestrator.services.workflow_errors import ReplayDivergenceError
 from cli_agent_orchestrator.utils.sqlite_connection import closing_transaction
 
@@ -333,8 +333,7 @@ def _connect() -> sqlite3.Connection:
 
     path = str(DATABASE_FILE)  # read at call time, never cached (BR-5)
     needs_migration = path not in _MIGRATED_PATHS
-    if needs_migration:
-        require_writable_path()
+    if needs_migration and require_writable_path() < 2:
         _migrate_workflow_run()
         _migrate_workflow_run_step()
     # The caller owns the connection and closes it (closing_transaction); until it is
@@ -401,6 +400,14 @@ def _journal_schema_is_present(conn: sqlite3.Connection) -> bool:
 # Writes (engine write-through, business-logic-model §1). Each is one short
 # transaction; the ``with conn`` context commits on success / rolls back on error.
 # ---------------------------------------------------------------------------
+def _run_name_fields(conn: sqlite3.Connection, run_id: str) -> tuple[str, str, tuple[str, ...]]:
+    # Keep the table shape stable from inspection through the INSERT.
+    conn.execute("BEGIN IMMEDIATE")
+    if has_column(conn, "workflow_run", "run_name"):
+        return ", run_name", ", ?", (run_id,)
+    return "", "", ()
+
+
 def insert_run(
     run_id: str,
     workflow_name: str,
@@ -433,12 +440,13 @@ def insert_run(
     dispatch / resumability (code-generation-plan CONTRADICTION #4).
     """
     with closing_transaction(_connect()) as conn:
+        column, placeholder, value = _run_name_fields(conn, run_id)
         conn.execute(
             "INSERT INTO workflow_run "
             "(run_id, workflow_name, spec_snapshot, inputs_json, state, "
             " current_step_id, started_at, finished_at, tier, generation, manifest_json, "
-            " caller_id, memory_digest) "
-            "VALUES (?, ?, ?, ?, ?, NULL, ?, NULL, ?, ?, ?, ?, ?)",
+            f" caller_id, memory_digest{column}) "
+            f"VALUES (?, ?, ?, ?, ?, NULL, ?, NULL, ?, ?, ?, ?, ?{placeholder})",
             (
                 run_id,
                 workflow_name,
@@ -451,7 +459,8 @@ def insert_run(
                 manifest_json,
                 caller_id,
                 memory_digest,
-            ),
+            )
+            + value,
         )
 
 
@@ -494,12 +503,13 @@ def insert_run_with_steps(
     composes the same two INSERTs into one transaction for the async path.
     """
     with closing_transaction(_connect()) as conn:
+        column, placeholder, value = _run_name_fields(conn, run_id)
         conn.execute(
             "INSERT INTO workflow_run "
             "(run_id, workflow_name, spec_snapshot, inputs_json, state, "
             " current_step_id, started_at, finished_at, tier, generation, manifest_json, "
-            " caller_id) "
-            "VALUES (?, ?, ?, ?, ?, NULL, ?, NULL, ?, ?, ?, ?)",
+            f" caller_id{column}) "
+            f"VALUES (?, ?, ?, ?, ?, NULL, ?, NULL, ?, ?, ?, ?{placeholder})",
             (
                 run_id,
                 workflow_name,
@@ -511,7 +521,8 @@ def insert_run_with_steps(
                 generation,
                 manifest_json,
                 caller_id,
-            ),
+            )
+            + value,
         )
         conn.executemany(
             "INSERT OR REPLACE INTO workflow_run_step "
@@ -1502,9 +1513,9 @@ def _connect_event() -> sqlite3.Connection:
 
     path = str(DATABASE_FILE)
     if path not in _event_migrated_paths:
-        require_writable_path()
-        _migrate_workflow_run_event()
-        _migrate_workflow_run_seq()
+        if require_writable_path() < 2:
+            _migrate_workflow_run_event()
+            _migrate_workflow_run_seq()
         _event_migrated_paths.add(path)
     # The caller owns the connection and closes it (closing_transaction).
     return connect_checked(path)
@@ -1915,14 +1926,14 @@ def delete_run(run_id: str) -> None:
     """
     from cli_agent_orchestrator.clients.schema_migrations import require_writable_path
 
-    require_writable_path()
-    from cli_agent_orchestrator.clients.database import (
-        _migrate_workflow_run,
-        _migrate_workflow_run_step,
-    )
+    if require_writable_path() < 2:
+        from cli_agent_orchestrator.clients.database import (
+            _migrate_workflow_run,
+            _migrate_workflow_run_step,
+        )
 
-    _migrate_workflow_run()
-    _migrate_workflow_run_step()
+        _migrate_workflow_run()
+        _migrate_workflow_run_step()
     with closing_transaction(_connect_event()) as conn:
         # The event delete goes through the shared helper (DRY, one definition of
         # "clear a run's events"); the connection is threaded in so all four

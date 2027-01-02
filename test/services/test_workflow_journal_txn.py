@@ -17,6 +17,7 @@ Each test maps to a business rule:
 from __future__ import annotations
 
 import sqlite3
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -58,6 +59,21 @@ def test_insert_run_with_steps_happy_run_and_steps_durable():
     steps = workflow_journal.get_steps("run-atomic-ok")
     assert {s.step_id for s in steps} == {"s1", "s2"}
     assert all(s.state == "pending" for s in steps)
+
+
+@pytest.mark.parametrize("owned", [False, True])
+def test_run_writers_fill_name_only_when_column_exists(_patched_journal, owned):
+    with closing(sqlite3.connect(_patched_journal)) as conn, conn:
+        if owned:
+            conn.execute("ALTER TABLE workflow_run ADD COLUMN run_name TEXT")
+        workflow_journal.insert_run("sync", "wf", "{}", "{}", "running", "now")
+        insert_run_with_steps("async", "wf", "{}", "{}", "running", "now", [], "now")
+        field = ", run_name" if owned else ""
+        assert conn.execute(
+            f"SELECT run_id{field} FROM workflow_run ORDER BY run_id"
+        ).fetchall() == (
+            [("async", "async"), ("sync", "sync")] if owned else [("async",), ("sync",)]
+        )
 
 
 def test_tr1_step_insert_crash_rolls_back_the_run_row():

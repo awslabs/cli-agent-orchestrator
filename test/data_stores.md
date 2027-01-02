@@ -61,11 +61,11 @@ Backlog references that use the workplace name store its `slug`. Version 2 also 
 | `handoff_results` | yes | own | no | Answers of handoffs; the row can exist without a terminal |
 | `idempotency_keys` | yes | own | yes | Retry keys. Two owners who send the same request with the same key would share one terminal |
 | `inbox` | yes | own | no | Messages. Sender and receiver can have different owners |
-| `installation` | no | none | no | Holds the installation mode and the ids of the local tenant and principal. Not created yet |
+| `installation` | no | none | no | Holds the installation mode and the ids of the local tenant and principal. |
 | `kept_terminals` | yes | from `terminals` | no | Finished agents kept for a while; deleted together with the terminal |
 | `launch_records` | yes | own | no | One row per launch; it outlives the terminal, so it can't borrow the owner from there |
 | `launch_status_events` | yes | own | no | Status history outlives the terminal it names, and a launch record can be missing |
-| `membership` | yes | none | no | A principal's role and access state in one tenant. The row governs access and has no resource owner. Not created yet |
+| `membership` | yes | none | no | A principal's role and access state in one tenant. The row governs access and has no resource owner. The upgrade seeds the local admin. |
 | `memory_briefing_records` | yes | own | no | What memory a worker got. The row outlives the terminal it names |
 | `memory_mentions` | yes | from `memory_metadata` | yes | Names found in a note's text. Belongs to the native note with the same scope, scope id and key, which are in the key; notes in a vault have none |
 | `memory_metadata` | yes | own | yes | Index of memory notes; a caller chooses the key |
@@ -74,7 +74,7 @@ Backlog references that use the workplace name store its `slug`. Version 2 also 
 | `memory_usage_notes` | yes | from `memory_usage_events` | no | The notes named by one of those events |
 | `memory_write_events` | yes | own | no | What a worker stored. The row outlives the terminal it names |
 | `needs_you_record` | yes | own | yes | What waits for a person. Only one open row per kind and subject, and a subject can be a plan id |
-| `principal` | no | none | no | A person can own data in several tenants under one installation-wide id. Not created yet |
+| `principal` | no | none | no | A person has one installation-wide id. The upgrade seeds the local principal. |
 | `project_aliases` | yes | own | yes | Other names of a project; two owners can work on the same project |
 | `session_incarnations` | yes | own | yes | A person can choose the session name that is the key |
 | `spawn_edges` | yes | from `launch_records` | no | How an agent was started. At most one row per launch, never one without a launch |
@@ -82,7 +82,7 @@ Backlog references that use the workplace name store its `slug`. Version 2 also 
 | `task_baselines` | yes | from `tasks` | no | State of the checked files when a task was assigned |
 | `task_events` | yes | from `tasks` | no | History of a task |
 | `tasks` | yes | own | no | Version 2 fills `tenant_id` and `owner_principal_id`. `owner` is the calling agent's label |
-| `tenant` | no | none | no | The organisation record itself, identified by its own id. Not created yet |
+| `tenant` | no | none | no | The organisation record itself, identified by its own id. The upgrade seeds the local tenant. |
 | `terminals` | yes | own | no | Running agents |
 | `vault_exclusion` | not decided | not decided | not decided | Notes that a person removed. The key holds vault, scope and note key. Open: does a vault belong to a person or to the installation? |
 | `vault_finding` | not decided | not decided | not decided | Problems found in a vault. The id is computed from the check, which starts from the vault's id. Same open question |

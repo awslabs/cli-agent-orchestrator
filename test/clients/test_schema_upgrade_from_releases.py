@@ -6,7 +6,7 @@ import sqlite3
 import stat
 from collections import Counter
 from pathlib import Path
-from test.fixtures.database_file import use_database_file
+from test.fixtures.database_file import use_database_file, use_legacy_schema
 
 import pytest
 
@@ -510,6 +510,7 @@ def assert_preserved_sequences(connection, expected):
 
 @pytest.fixture
 def release_db(tmp_path, monkeypatch):
+    use_legacy_schema(monkeypatch)
     path = tmp_path / "released.db"
     engine = use_database_file(monkeypatch, path)
     monkeypatch.setattr(event_store, "DATABASE_FILE", path)

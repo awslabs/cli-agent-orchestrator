@@ -1,8 +1,9 @@
-"""Exercise the staged journal, task and backlog ownership migration."""
+"""Exercise the journal, task and backlog ownership migration."""
 
 import json
 import sqlite3
 from contextlib import closing
+from dataclasses import replace
 from test.api.test_lifespan_inbox import _patched_lifespan
 from test.clients.test_owner_columns import migrate as add_owners
 from test.clients.test_owner_keys import _baseline_db, _ddl_rules
@@ -59,6 +60,12 @@ def _apply(connection):
     return tenant, owner
 
 
+def register_test_ownership(monkeypatch, apply=None):
+    step = migrations.OWNERSHIP if apply is None else replace(migrations.OWNERSHIP, apply=apply)
+    monkeypatch.setattr(migrations, "MIGRATIONS", (migrations.MIGRATIONS[0], step))
+    monkeypatch.setattr(migrations, "HEAD", 2)
+
+
 @pytest.fixture
 def legacy():
     with closing(sqlite3.connect(":memory:")) as connection:
@@ -110,7 +117,7 @@ def test_filled_releases_preserve_rows_and_add_ownership(release, release_db):
                 ref for ref in references if ref[1] in ("tenant_id", "owner_principal_id")
             } == tenant_fk, table
             if owns_tenant_column:
-                assert fields["tenant_id"] == ("TEXT", 1, "''", 0)
+                assert fields["tenant_id"] == ("TEXT", 1, repr(tenant), 0)
             if table in ROOTS:
                 assert "owner_id" not in fields
                 assert "owner_principal_id" in fields
@@ -305,29 +312,46 @@ def test_phase_failure_leaves_rollback_to_the_caller(legacy, needle, operation):
         assert connection.execute("SELECT name FROM temp.sqlite_master").fetchall() == []
 
 
-def test_backlog_rejects_mixed_shapes_even_if_optional_components_are_disabled(legacy, release_db):
-    with legacy:
-        legacy.execute("BEGIN IMMEDIATE")
-        add_owners(legacy)
-        migrations.rebuild_owner_keys(legacy)
+def test_backlog_rejects_mixed_shapes_even_if_optional_components_are_disabled(
+    legacy, release_db, monkeypatch
+):
+    def workplaces_only(connection):
+        add_owners(connection)
+        migrations.rebuild_owner_keys(connection)
+
     with closing(sqlite3.connect(release_db)) as connection:
         legacy.backup(connection)
+    register_test_ownership(monkeypatch, workplaces_only)
+    database.init_db(caller="server")
     with pytest.raises(sqlite3.DatabaseError, match="incompatible backlog schema"):
         backlog.migrate(release_db)
-    with legacy:
-        legacy.execute("BEGIN IMMEDIATE")
-        migrations.backfill_journal_task_backlog_ownership(legacy)
-    with closing(sqlite3.connect(release_db)) as connection:
-        legacy.backup(connection)
+
+
+@pytest.mark.parametrize("damaged", ["table", "column", "default"])
+def test_owned_backlog_refuses_wrong_inactive_component(release_db, monkeypatch, damaged):
+    register_test_ownership(monkeypatch)
+    database.init_db(caller="server")
     for migrate in BACKLOG_MIGRATORS:
         migrate(release_db)
 
-    # Replace a known optional table with its legacy shape while the core stays upgraded.
     with closing(sqlite3.connect(release_db)) as connection, connection:
-        connection.execute("DROP TABLE backlog_wake_workplace")
-        connection.execute(
-            next(sql for sql in backlog.WAKES_DDL if "IF NOT EXISTS backlog_wake_workplace" in sql)
-        )
+        if damaged == "table":
+            connection.execute("DROP TABLE backlog_wake_workplace")
+            connection.execute(
+                next(
+                    sql
+                    for sql in backlog.WAKES_DDL
+                    if "IF NOT EXISTS backlog_wake_workplace" in sql
+                )
+            )
+        elif damaged == "column":
+            connection.execute("ALTER TABLE backlog_wake_workplace ADD COLUMN owner_id TEXT")
+        else:
+            connection.execute("ALTER TABLE backlog_wake_workplace DROP COLUMN tenant_id")
+            connection.execute(
+                "ALTER TABLE backlog_wake_workplace ADD COLUMN tenant_id "
+                "TEXT NOT NULL DEFAULT 'wrong' REFERENCES tenant(id)"
+            )
     with pytest.raises(sqlite3.DatabaseError, match="incompatible backlog schema"):
         backlog.migrate(release_db)
 
@@ -354,11 +378,11 @@ def test_disabled_component_keeps_its_own_schema_check(release_db, part, changed
         migrate_component(release_db)
 
 
-def test_missing_optional_components_are_created_in_the_upgraded_shape(release_db):
+def test_missing_optional_components_are_created_in_the_upgraded_shape(release_db, monkeypatch):
+    database.init_db()
     backlog.migrate(release_db)
-    with closing(sqlite3.connect(release_db)) as connection, connection:
-        connection.execute("BEGIN IMMEDIATE")
-        _apply(connection)
+    register_test_ownership(monkeypatch)
+    database.init_db(caller="server")
     backlog.migrate_attempts(release_db)
     backlog.migrate_wakes(release_db)
     with closing(sqlite3.connect(release_db)) as connection:
@@ -367,7 +391,7 @@ def test_missing_optional_components_are_created_in_the_upgraded_shape(release_d
 
 
 @pytest.mark.asyncio
-async def test_server_starts_and_reads_before_and_after_upgrade(legacy, release_db, monkeypatch):
+async def test_server_reads_match_on_version_one_and_version_two(legacy, release_db, monkeypatch):
     from httpx import ASGITransport, AsyncClient
 
     with closing(sqlite3.connect(release_db)) as connection, connection:
@@ -421,15 +445,13 @@ async def test_server_starts_and_reads_before_and_after_upgrade(legacy, release_
     with (
         _patched_lifespan(MagicMock(), []),
         patch.object(api, "init_db", database.init_db),
-        patch.object(migrations, "backfill_journal_task_backlog_ownership") as dormant,
+        patch.object(migrations, "backfill_journal_task_backlog_ownership") as backfill,
     ):
         before = await read()
-    dormant.assert_not_called()
+    backfill.assert_not_called()
     assert migrations.HEAD == 1
 
-    step = migrations.Migration(2, "test_ownership", _apply, True, False)
-    monkeypatch.setattr(migrations, "MIGRATIONS", (*migrations.MIGRATIONS, step))
-    monkeypatch.setattr(migrations, "HEAD", 2)
+    register_test_ownership(monkeypatch)
     with _patched_lifespan(MagicMock(), []), patch.object(api, "init_db", database.init_db):
         after = await read()
 

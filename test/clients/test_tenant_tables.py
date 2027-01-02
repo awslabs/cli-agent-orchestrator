@@ -1,4 +1,4 @@
-"""The identity tables can be built atomically without changing the live schema."""
+"""Atomic identity table setup and local identity at startup."""
 
 import sqlite3
 from contextlib import closing
@@ -345,7 +345,7 @@ def test_helpers_leave_connection_settings_to_the_caller():
 
 
 @pytest.mark.asyncio
-async def test_server_start_leaves_tenant_tables_dormant(tmp_path, monkeypatch):
+async def test_server_start_seeds_local_identity(tmp_path, monkeypatch):
     path = tmp_path / "startup.db"
     engine = use_database_file(monkeypatch, path)
     monkeypatch.setattr(event_store, "DATABASE_FILE", path)
@@ -357,10 +357,10 @@ async def test_server_start_leaves_tenant_tables_dormant(tmp_path, monkeypatch):
             async with api_main.lifespan(api_main.app):
                 with closing(sqlite3.connect(path)) as connection:
                     names = {name for kind, name, _, _ in catalog(connection) if kind == "table"}
-                    assert {"terminals", "cao_schema_migrations"} <= names
-                    assert TABLES.isdisjoint(names)
+                    assert TABLES <= names
+                    tenant, principal = schema_migrations.local_owner(connection)
                     assert connection.execute(
-                        "SELECT version, state FROM cao_schema_migrations"
-                    ).fetchall() == [(1, "applied")]
+                        "SELECT tenant_id, principal_id, role, status FROM membership"
+                    ).fetchall() == [(tenant, principal, "admin", "active")]
     finally:
         engine.dispose()

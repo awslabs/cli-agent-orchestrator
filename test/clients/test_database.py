@@ -2086,11 +2086,11 @@ class TestInitDb:
 
     @patch("cli_agent_orchestrator.clients.database.Base")
     @patch("cli_agent_orchestrator.clients.database._migrate_project_aliases_schema")
-    def test_init_db(self, mock_alias_migrate, mock_base):
-        """Test database initialization."""
+    def test_version_two_restart_skips_legacy_schema(self, mock_alias_migrate, mock_base):
         init_db()
 
-        mock_base.metadata.create_all.assert_called_once()
+        mock_alias_migrate.assert_not_called()
+        mock_base.metadata.create_all.assert_not_called()
 
 
 class TestTerminalsSchemaMigration:

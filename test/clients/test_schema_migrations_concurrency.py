@@ -7,6 +7,7 @@ import sqlite3
 import threading
 import time
 from pathlib import Path
+from test.fixtures.database_file import legacy_schema  # noqa: F401
 
 import pytest
 from sqlalchemy import create_engine
@@ -42,6 +43,8 @@ def _guarded_writer_after_upgrade(path, channel):
     from cli_agent_orchestrator.services import workflow_journal
 
     constants.DATABASE_FILE = path
+    schema_migrations.MIGRATIONS = schema_migrations.MIGRATIONS[:1]
+    schema_migrations.HEAD = 1
     engine = create_engine(f"sqlite:///{path}")
     database.guard_engine(engine)
     with engine.connect() as connection:
@@ -80,7 +83,8 @@ def test_existing_process_refuses_later_upgrade(tmp_path):
         with closing_transaction(sqlite3.connect(path)) as connection:
             connection.execute(
                 "INSERT INTO cao_schema_migrations VALUES "
-                "(2, 'future', 'applied', 'future-writer', 'now', 'now', NULL)"
+                "(2, ?, 'applied', 'new-writer', 'now', 'now', NULL)",
+                (migrations.OWNERSHIP.name,),
             )
         local.send("continue")
         assert local.poll(30) and local.recv() == ["refused", "refused"]
@@ -93,7 +97,7 @@ def test_existing_process_refuses_later_upgrade(tmp_path):
 
 
 @pytest.fixture
-def isolated_database(monkeypatch):
+def isolated_database(monkeypatch, legacy_schema):
     engines = []
 
     def initialize(path):
@@ -128,7 +132,7 @@ def test_eight_processes_take_one_backup(tmp_path, monkeypatch):
             connection.execute(
                 "SELECT count(*) FROM cao_schema_migrations WHERE state='applied'"
             ).fetchone()[0]
-            == 1
+            == 2
         )
     assert len(list((tmp_path / "backups").glob("*.db"))) == 1
 
@@ -150,6 +154,10 @@ def test_lock_timeout_names_lock(tmp_path, monkeypatch, isolated_database):
 
 
 def test_server_lock_blocks_post_baseline_cli(tmp_path, monkeypatch, isolated_database):
+    from click.testing import CliRunner
+
+    from cli_agent_orchestrator.cli.commands import task as task_cli
+
     path = tmp_path / "shared.db"
     monkeypatch.setattr("cli_agent_orchestrator.constants.DATABASE_FILE", path)
     isolated_database(path)
@@ -171,6 +179,9 @@ def test_server_lock_blocks_post_baseline_cli(tmp_path, monkeypatch, isolated_da
         fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
         with pytest.raises(migrations.ServerRunningError, match="restart cao-server"):
             database_module.init_db()
+        monkeypatch.setattr(task_cli, "is_tasks_enabled", lambda: True)
+        result = CliRunner().invoke(task_cli.task, ["list"])
+        assert result.exit_code == 1 and result.output.startswith("Error: restart cao-server")
         database_module.init_db(caller="server")
     finally:
         fcntl.flock(descriptor, fcntl.LOCK_UN)

@@ -72,7 +72,9 @@ def test_status_classifies_without_changing_file_or_lock(
             connection.execute("CREATE TABLE alien (id INTEGER)")
     if layout in ("versioned", "newer", "started"):
         record(
-            db_path, 2 if layout == "newer" else 1, "started" if layout == "started" else "applied"
+            db_path,
+            migrations.HEAD + 1 if layout == "newer" else 1,
+            "started" if layout == "started" else "applied",
         )
     before = (hashlib.sha256(db_path.read_bytes()).hexdigest(), db_path.stat().st_mtime_ns)
 
@@ -87,7 +89,7 @@ def test_status_classifies_without_changing_file_or_lock(
     if layout in ("newer", "foreign"):
         assert data["pending"] == []
     assert data["path"] == str(db_path)
-    assert data["head"] == 1
+    assert data["head"] == migrations.HEAD
     assert isinstance(data["records"], list)
     assert isinstance(data["pending"], list)
     assert isinstance(data["backups"], list)
@@ -95,13 +97,10 @@ def test_status_classifies_without_changing_file_or_lock(
     assert not (db_path.parent / constants.SCHEMA_MIGRATE_LOCK_NAME).exists()
 
 
-def test_status_distinguishes_non_rerunnable_started_step(db_path, monkeypatch):
-    step = migrations.Migration(2, "second", lambda connection: None, True, False)
-    monkeypatch.setattr(migrations, "MIGRATIONS", (*migrations.MIGRATIONS, step))
-    monkeypatch.setattr(migrations, "HEAD", 2)
+def test_status_distinguishes_non_rerunnable_started_step(db_path):
     with closing_transaction(sqlite3.connect(db_path)) as connection:
         connection.execute("CREATE TABLE terminals (id INTEGER)")
-    record(db_path, 2, "started", "backup.db", "second")
+    record(db_path, 2, "started", "backup.db", migrations.OWNERSHIP.name)
     result = invoke("status", "--json")
     assert result.exit_code == 0, result.output
     assert json.loads(result.output)["classification"] == (
@@ -115,7 +114,8 @@ def test_status_without_database(db_path):
     assert "no database yet" in result.output
     assert not db_path.exists()
     assert json.loads(invoke("status", "--json").output)["pending"] == [
-        {"version": 1, "name": "baseline_2_5"}
+        {"version": 1, "name": "baseline_2_5"},
+        {"version": 2, "name": migrations.OWNERSHIP.name},
     ]
 
 

@@ -1,4 +1,4 @@
-"""The inactive owner-column migration preserves the legacy rows and their keys."""
+"""The owner-column migration preserves legacy rows and their keys."""
 
 import json
 import sqlite3
@@ -128,10 +128,11 @@ def test_filled_releases_preserve_rows_and_add_references(release, release_db):
             assert [col[1] for col in found[len(names[table]) :]] == added, table
             for _, name, declared, not_null, default, pk in found[len(names[table]) :]:
                 assert declared == "TEXT" and pk == 0
-                if name == "run_name" or table in {"memory_usage_events", "memory_usage_notes"}:
+                if name == "run_name":
                     assert (not_null, default) == (0, None)
                 else:
-                    assert (not_null, default) == (1, "''")
+                    assert not_null == (table not in {"memory_usage_events", "memory_usage_notes"})
+                    assert default == repr(tenant if name == "tenant_id" else principal)
             new_indexes = index_layout(connection, table)
             if table == "workflow_run":
                 (key,) = [key for key in new_indexes if key[0] == RUN_NAME_INDEX]
@@ -410,7 +411,7 @@ def test_validation_refuses_damage_to_rows_and_ownership(migration_db, mutation,
 
 
 @pytest.mark.asyncio
-async def test_start_leaves_owner_columns_unregistered(release_db):
+async def test_version_one_start_skips_owner_columns(release_db):
     with (
         patch.object(schema_migrations, "add_owner_columns") as add_columns,
         _patched_lifespan(MagicMock(), []),
