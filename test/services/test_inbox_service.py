@@ -935,6 +935,7 @@ class TestDeliverPending:
             ),
             (TerminalInputBlockedReason.IDENTITY_PENDING, MessageStatus.PENDING, DELIVERY_DEFERRED),
             (TerminalInputBlockedReason.PROVIDER_ERROR, MessageStatus.FAILED, 0),
+            (TerminalInputBlockedReason.AGENT_CHANGED, MessageStatus.FAILED, 0),
         ],
     )
     @patch("cli_agent_orchestrator.services.inbox_service.update_message_status")

@@ -1155,7 +1155,7 @@ def _hermetic_cao_env(monkeypatch, tmp_path):
     monkeypatch.setattr(egress, "_settings_loader", load_settings)
     monkeypatch.setattr(settings_service, "SETTINGS_FILE", tmp_path / "settings.json")
     monkeypatch.setattr(settings_service, "_server_settings_cache", None)
-    monkeypatch.setattr(settings_service, "_server_settings_mtime_ns", -1)
+    monkeypatch.setattr(settings_service, "_server_settings_signature", None)
     # The server lock (#406) lives beside settings.json in the real home. Every
     # in-process ``lifespan`` run would otherwise contend with a cao-server the
     # developer has running, so each test locks its own file.

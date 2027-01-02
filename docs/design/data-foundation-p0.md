@@ -310,8 +310,9 @@ Sweeps:
 - **Startup.** **Superseded** in part: PR1 has one delete, for `spawn_edges` (12.0). The three deletes go in `cleanup_old_data` (`services/cleanup_service.py:83`, run at startup `api/main.py:1966`), as `DELETE ... WHERE created_at < cutoff`, each in its own try so one failure does not skip the rest. This matches the decision-record purge there (`cleanup_service.py:170-180`).
 - **Superseded** (12.1b, hourly prune row: a lifespan task prunes; the writer never does). **Hourly.** The `events` writer thread also prunes expired rows hourly, since `cleanup_old_data` runs only at startup and events grow continuously.
 - **Live terminals.** An edge whose launch is still open (`launch_records.ended_at IS NULL`) is never swept, whatever its age. A long-lived supervisor keeps its link.
+- **Kept parents.** An ended launch's edge is also never swept while a kept edge names that launch as `parent_launch_id`. Added by item 1 (#1667); see 12.1, retention row.
 
-`launch_records` stays never-deleted (`clients/database.py:533-543`). A swept edge leaves the launch row intact, and `parent_launch_id` may then point to a launch with no edge. Readers treat that as "parent known, edge expired".
+`launch_records` stays never-deleted (`clients/database.py:533-543`). **Superseded** in part (12.1, retention row): a swept edge still leaves the launch row intact, but a sweep no longer removes a launch's edge while a kept edge names that launch as its parent. `parent_launch_id` can still point to a launch with no edge when the launch was recorded before `spawn_edges` existed, its edge insert failed, or its edge was swept before item 1. Readers treat that as "parent known, edge missing".
 
 ## 10. PR split and test plan
 
@@ -422,6 +423,7 @@ The follow-up needs:
 | `parent_launch_id` = the parent's newest `launch_records.id` (sections 3.1, 4.2) | The parent's newest launch that has not ended (`get_spawn_parent_info`); NULL when all its launches have ended | A reused id whose new launch failed to record would otherwise name the previous incarnation's launch and trace (Copilot on PR #1654) |
 | `_record_launch_best_effort` resolves the parent with one read of the parent's newest launch row (section 4.1) | `_create_terminal_unguarded` resolves the edge once, before it emits `terminal.created`, and passes it to `_record_launch_best_effort`. The resolver reads the parent's newest open launch and that launch's edge, and for a `workflow_run` parent the run's first edge | The same parent goes to the `terminal.created` event and the `spawn_edges` row |
 | The edge and the launch record commit together or not at all (section 4.1) | `create_launch_record` writes the edge in a savepoint (`db.begin_nested()`). A failed edge insert rolls back only the edge and logs a warning; the launch record still commits | A launch record is data CAO kept before this PR. A lineage failure must not lose it (PR #1654 review) |
+| The launch record and its edge are written after the provider has started, best effort (section 4.1) | A later change (`launch_uid`) writes both in `database.create_terminal`, in the transaction of the terminal row and before the provider starts. The edge keeps its savepoint. If the launch record cannot be written, the launch fails | Every launch, also one that fails to start, has one id that never repeats |
 | Structural invariant extends `test/test_launch_path_invariant.py` | `TestStructural` in `test/api/test_spawn_edges_paths.py` enumerates every in-process launch call under `src/`, requires `spawn_primitive=` on each, and pins the set of sites | Kept beside the path-by-path behavioural tests it guards; `test_launch_path_invariant.py` is unchanged |
 
 ### 12.1b Removed before merge (event store, moved to #1658)

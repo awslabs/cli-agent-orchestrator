@@ -261,7 +261,8 @@ async def backlog_request(
 ) -> Dict[str, Any]:
     """File a backlog request as this agent: add, propose, set_check, depend, undepend, hold,
     release, park, unpark or prioritise. The server checks the role: a worker may only
-    propose, hold its own item and release its own holds."""
+    propose, hold its own item and release its own holds. With wakes active, the person ends
+    a wait on them by running ``cao backlog answer --workplace SLUG``."""
 
     def call() -> Dict[str, Any]:
         base = _base(workplace)

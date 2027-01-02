@@ -260,6 +260,7 @@ class TestCreateTerminal:
             initial_caller_id=None,
             delete_on_failure=False,
             provider="codex",
+            launch_uid=mock_db_create.call_args.kwargs["launch"].launch_uid,
         )
         # The scheduler is mocked in this test, so create_terminal releases the
         # process-local fences instead of leaking them into later tests.
@@ -479,6 +480,7 @@ class TestCreateTerminal:
             delegate_tools=["fs_read"],
             # Every Kiro row is written unverified (#1074).
             identity_verified=False,
+            launch=ANY,  # the launch record, in the same transaction (test_launch_uid.py)
         )
         assert mock_provider_manager.create_provider.call_args.args[5] == ["fs_read"]
 
