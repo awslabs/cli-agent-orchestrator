@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import getpass
 import json
-import multiprocessing
 import os
 import socket
 import subprocess
@@ -284,6 +283,34 @@ def test_prime_gives_the_first_real_sample_a_cpu_value(
     clock["t"] += 31
     (entry,) = hr.refresh_host_now()
     assert entry["cpu_percent"] == 25
+
+
+def test_cpu_percent_follows_the_counters(monkeypatch: pytest.MonkeyPatch) -> None:
+    """From psutil's counters to the entry's number, on a host with 4 CPUs."""
+    from collections import namedtuple
+
+    Times = namedtuple("Times", "user system idle iowait")
+    clock = {"t": 1000.0}
+    counters = Times(900.0, 300.0, 5000.0, 100.0)
+    monkeypatch.setattr(hr.time, "monotonic", lambda: clock["t"])
+    monkeypatch.setattr(hr.psutil, "cpu_times", lambda: counters)
+    hr.prime_host_sampler()
+    seen = []
+    # (user, system, idle, iowait) seconds added in each window of 30 s, and the % they make.
+    windows = [
+        ((4, 2, 108, 6), 5),  # quiet
+        ((90, 18, 9, 3), 90),  # busy
+        ((100, 20, 0, 0), 100),  # full
+        ((70, 10, 37, 3), 67),  # 2 of every 3 seconds: rounded, not cut off
+        ((26, 4, 90, -2), 25),  # iowait may step back a little: 30 of 118
+        ((4, 2, 108, 6), 5),  # quiet again
+    ]
+    for used, _ in windows:
+        counters = Times(*(old + new for old, new in zip(counters, used)))
+        clock["t"] += 30
+        (entry,) = hr.refresh_host_now()
+        seen.append(entry["cpu_percent"])
+    assert seen == [percent for _, percent in windows]
 
 
 def test_stale_window_drops_cpu_and_reprimes(
@@ -758,41 +785,20 @@ def test_memory_within_three_points_of_memavailable_formula() -> None:
     assert abs(entry["memory_used_percent"] - expected) <= 3
 
 
-def _burn(seconds: float) -> None:
-    end = time.monotonic() + seconds
-    while time.monotonic() < end:
-        pass
+def _proc_stat_busy() -> float:
+    """Busy CPU seconds since boot, read straight from the kernel."""
+    with open("/proc/stat") as f:
+        ticks = [int(value) for value in f.readline().split()[1:9]]
+    user, nice, system, _idle, _iowait, irq, softirq, steal = ticks
+    return (user + nice + system + irq + softirq + steal) / os.sysconf("SC_CLK_TCK")
 
 
 @LINUX_ONLY
-def test_busy_children_raise_cpu_over_idle_baseline() -> None:
-    """Deterministic stand-in for a ``top`` comparison, which is flaky and not a gate."""
-    usable = len(os.sched_getaffinity(0))
-    visible = os.cpu_count() or usable
-    if usable != visible:
-        pytest.skip(f"cpuset-limited ({usable} of {visible} CPUs usable): host CPU % is not ours")
-
-    def window(burn: bool) -> Optional[int]:
-        first = hr._read_cpu_times()
-        procs = [
-            multiprocessing.Process(target=_burn, args=(2.0,)) for _ in range(usable if burn else 0)
-        ]
-        for p in procs:
-            p.start()
-        time.sleep(2.0)
-        for p in procs:
-            p.join()
-        second = hr._read_cpu_times()
-        assert first is not None and second is not None
-        return hr.cpu_percent_from_times(first, second, 2.0)
-
-    for _ in range(3):  # retry on a fresh window: a noisy neighbour can spoil one
-        idle, busy = window(False), window(True)
-        if idle is not None and busy is not None and busy >= idle + 30:
-            return
-    # The +30 margin did not hold on a loaded runner. The property that matters is that
-    # busy children read as busier than the idle window, by at least a floor of 10 points.
-    assert idle is not None and busy is not None, "no CPU reading"
-    assert (
-        busy >= idle + 10
-    ), f"busy children did not raise CPU over idle (idle={idle}, busy={busy})"
+def test_busy_time_lies_between_two_reads_of_proc_stat() -> None:
+    """Only busy time: the kernel may lower iowait, so idle and total have no firm bound."""
+    before = _proc_stat_busy()
+    reading = hr._read_cpu_times()
+    after = _proc_stat_busy()
+    assert reading is not None, "no CPU reading"
+    # A margin of one second: between two reads the kernel can drop a tick it had counted.
+    assert before - 1 <= reading[0] <= after + 1

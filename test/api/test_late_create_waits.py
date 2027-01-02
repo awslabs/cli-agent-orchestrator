@@ -42,7 +42,10 @@ def provider(isolated_memory_db, monkeypatch):
     monkeypatch.setattr(svc, "status_monitor", monitor)
     monkeypatch.setattr(svc, "_last_response", lambda _t: "its last words")
     monkeypatch.setattr(svc, "_deliver", lambda *_a: None)
-    return provider
+    yield provider
+    # A delete stops the worker's pipe reader and its watchdog entry. Most tests here
+    # delete no worker, and the watchdog would then read the next tests' terminals.
+    assert all([ts.fifo_manager.stop_reader(worker) for worker in db.list_terminal_ids()])
 
 
 def _create(client, task=TASK, **more):
