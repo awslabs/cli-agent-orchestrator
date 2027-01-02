@@ -6,7 +6,7 @@ CAO stores user configuration in a single file, `~/.aws/cli-agent-orchestrator/s
 CLI flag  >  CAO_* environment variable  >  settings.json  >  built-in default
 ```
 
-`ConfigService` (`services/config_service.py`) is the single reader/writer behind this precedence chain. `agents`, `skills`, `server`, `memory`, `terminal`, `apps`, `act`, `telemetry`, and `data_foundation` are fully wired: setting any of their keys in `settings.json` (or the mapped `CAO_*` env var) has a real runtime effect. `network` and `auth` are schema-only for now — see the "env-var only" callouts in those sections below and in the env-var reference.
+`ConfigService` (`services/config_service.py`) is the single reader/writer behind this precedence chain. `agents`, `skills`, `server`, `memory`, `terminal`, `apps`, `act`, `telemetry`, `workspace_trust`, and `data_foundation` are fully wired: setting any of their keys in `settings.json` (or the mapped `CAO_*` env var) has a real runtime effect. `network` and `auth` are schema-only for now — see the "env-var only" callouts in those sections below and in the env-var reference.
 
 > `.env` file handling (`utils/env.py`, forwarded provider env vars) is a separate, out-of-scope surface — unaffected by this doc.
 
@@ -148,6 +148,9 @@ re-enable events to resume pruning previously recorded rows. See [event-store.md
   },
   "telemetry": {
     "enabled": false
+  },
+  "workspace_trust": {
+    "auto_accept": true
   },
   "data_foundation": {
     "spawn_edges": {"retention_days": 90}
@@ -582,6 +585,18 @@ Default-off. See [../src/cli_agent_orchestrator/ext_apps/apps.py](../src/cli_age
 
 `telemetry.enabled` (default `false`, no environment variable) lets `cao-telemetry-receiver` keep the
 metadata of Claude Code's log records in a local file. See [telemetry](telemetry.md).
+
+### Workspace trust (`workspace_trust`)
+
+Some agent CLIs ask whether you trust a folder before they work in it.
+
+| Setting | Default | Description |
+|---------|---------|--------------|
+| `auto_accept` | `true` | Whether CAO accepts that dialog for you. With `false`, a launch in a folder that is not trusted yet fails, and CAO sends no key to the dialog. Only `true` or `false`. There is no environment variable for it. Only the Codex provider reads it so far; see [Workspace Trust](codex-cli.md#workspace-trust). |
+
+An agent profile can set [`workspace_trust_auto_accept: false`](agent-profile.md) to restrict one agent. A profile cannot lift a server-wide `false`.
+
+If `settings.json` is present but unreadable, or the value is not `true` or `false`, CAO treats the setting as `false` and logs an error.
 
 ### Data Foundation (`data_foundation`)
 

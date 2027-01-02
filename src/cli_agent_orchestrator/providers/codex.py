@@ -34,7 +34,10 @@ from cli_agent_orchestrator.providers.base import (
     ComposerPasteToken,
     ProviderExitedError,
 )
-from cli_agent_orchestrator.services.settings_service import get_server_settings
+from cli_agent_orchestrator.services.settings_service import (
+    get_server_settings,
+    workspace_trust_auto_accept,
+)
 from cli_agent_orchestrator.utils import agent_profiles
 from cli_agent_orchestrator.utils.mcp_resolution import (
     CAO_AUTH_LOCAL_TOKEN_ENV,
@@ -341,6 +344,14 @@ LOGIN_MENU_FOOTER = TRUST_PROMPT_FOOTER
 UPDATE_DIALOG_PATTERN = r"Update available!\s+[\w.+-]+\s+->\s+[\w.+-]+"
 UPDATE_DIALOG_MENU_PATTERN = r"Skip until next version"
 STARTUP_PROMPT_BOTTOM_LINES = 15
+# What Codex draws under the composer only after its folder-trust check: a status line with
+# a path or the context left, or the 0.180 agents hint. A path can contain spaces and a
+# warning can follow it. A path of one part must end its field, and "/mcp" is never one, so
+# that "· /mcp to view" in a warning does not count. See _startup_is_complete.
+STARTUP_COMPLETE_ROW_PATTERN = (
+    r"·[ \t]+(?:~(?:[/ \t]|$)|/[^\s/]+/|/(?!mcp\b)[^\s/]*(?:[ \t]*(?:·|$)|[ \t]{2}))"
+    r"|context left|\d{1,3}%\s+left|← for agents"
+)
 # How many times initialize()'s post-readiness check re-reads a frame that
 # resolves to "transitional" (a header mid-redraw) before failing the start.
 # 6 reads 0.5s apart give a redraw ~3s to complete -- generous for a TUI
@@ -1552,6 +1563,26 @@ def _has_startup_idle_composer(clean_output: str) -> bool:
     return False
 
 
+def _startup_is_complete(clean_output: str) -> bool:
+    """Whether the frame shows that Codex is past the point where it asks for folder trust.
+
+    An idle composer does not show it. Codex 0.180 draws a composer with a lone
+    "? for shortcuts" under it, and only then the trust dialog: under 1 s later on an
+    idle host, and over 6 s later on a loaded one. After that point it adds a
+    "permissions:" row to the banner (``--yolo`` only) and STARTUP_COMPLETE_ROW_PATTERN
+    under the composer. One of those is required, so an unknown layout, or a warning next
+    to the hint, reads as not complete.
+    """
+    bottom_region = "\n".join(clean_output.splitlines()[-STARTUP_PROMPT_BOTTOM_LINES:])
+    if re.search(r"^[│ \t]*permissions:[ \t]+\S", bottom_region, re.MULTILINE):
+        return True
+    composer = _composer_position(bottom_region)
+    if composer is None:
+        return False
+    below = bottom_region[composer:].partition("\n")[2]
+    return re.search(STARTUP_COMPLETE_ROW_PATTERN, below, re.MULTILINE) is not None
+
+
 def _find_assistant_marker(text: str) -> Optional[re.Match[str]]:
     """Find the first ASSISTANT_PREFIX_PATTERN match in ``text`` whose line
     is not an MCP tool-call marker.
@@ -1774,6 +1805,15 @@ class CodexProvider(BaseProvider):
         # from CAO's own data rather than from pane text the terminal may have
         # wrapped mid-path (#967).
         self._launched_codex_profile: Optional[str] = None
+        # workspace_trust_auto_accept of the profile the last _build_codex_command()
+        # launched with.
+        self._profile_trust_auto_accept: Optional[bool] = None
+        # Whether CAO may accept the trust dialog of this launch. initialize() decides it
+        # once, from the server setting and the profile.
+        self._may_accept_trust = True
+        # True from initialize() until startup is seen to be complete, and only when CAO may
+        # not accept the dialog. See _hold_ready_status.
+        self._trust_check_pending = False
         # Explicit per-call override for profile.model, see _build_codex_command.
         self._model = model
         # A decided effort for this launch only (#1068 C, #1083): the launch plan's
@@ -2014,6 +2054,7 @@ class CodexProvider(BaseProvider):
                 raise ProviderError(f"Failed to load agent profile '{self._agent_profile}': {e}")
 
         validate_profile_context("codex", profile)
+        self._profile_trust_auto_accept = profile.workspace_trust_auto_accept if profile else None
         self._launched_codex_profile = None
         if profile and profile.codexProfile and not yolo:
             self._launched_codex_profile = profile.codexProfile
@@ -2300,6 +2341,35 @@ class CodexProvider(BaseProvider):
             command = f"{command} {developer_instructions_fragment}"
         return command
 
+    def _hold_ready_status(self, status: TerminalStatus) -> TerminalStatus:
+        """Report a ready status as PROCESSING until the trust check of this launch is over.
+
+        The composer that Codex draws before its trust dialog reads as IDLE. The inbox
+        delivers on IDLE, and the Enter of that message would accept the dialog.
+        """
+        # subset-ok: only idle and completed let the inbox deliver
+        if self._trust_check_pending and status in (TerminalStatus.IDLE, TerminalStatus.COMPLETED):
+            return TerminalStatus.PROCESSING
+        return status
+
+    def _workspace_trust_error(self, seen: str) -> ProviderError:
+        """The launch failure when CAO may not accept a trust dialog (#2227).
+
+        ``seen`` is a sentence that says what the pane shows.
+        """
+        if workspace_trust_auto_accept():
+            setting = f"workspace_trust_auto_accept: false in agent profile '{self._agent_profile}'"
+        else:
+            setting = "the server setting workspace_trust.auto_accept"
+        detail = (
+            f"{seen} CAO may not accept a workspace-trust dialog: automatic acceptance is "
+            f"turned off by {setting}. To launch here, run `codex` in the folder once as the "
+            "user that runs cao-server, answer what it asks, and launch again. See "
+            "'Workspace Trust' in docs/codex-cli.md."
+        )
+        logger.error("Terminal %s: %s", self.terminal_id, detail)
+        return ProviderError(detail)
+
     async def _handle_trust_prompt(
         self,
         idle_gap: Optional[float] = None,
@@ -2360,7 +2430,13 @@ class CodexProvider(BaseProvider):
              v0.98+: "allow Codex to work in this folder"
              v0.130+ (git worktree): "Do you trust the contents of this directory?"
              v0.156+: "Trust this folder?"
-           Dismissed with Enter (default = allow).
+           Dismissed with Enter (default = allow). When workspace_trust.auto_accept or
+           the profile turns that off, no key is sent and ProviderError is raised: the
+           launch fails instead of holding the dialog, because a declined dialog leaves
+           codex running on a screen CAO does not recognise (seen on 0.180). The handler
+           then also settles only on a frame that _startup_is_complete() accepts, and
+           not on the login menu: a dialog that follows would meet the first task, whose
+           Enter accepts it.
 
         2. Update-available dialog (defense-in-depth; normally suppressed via
            -c check_for_update_on_startup=false at launch):
@@ -2404,6 +2480,10 @@ class CodexProvider(BaseProvider):
             last_state = live
 
             if live == "trust" and not trust_dismissed:
+                if not self._may_accept_trust:
+                    raise self._workspace_trust_error(
+                        "Codex asks whether to trust this workspace folder."
+                    )
                 from cli_agent_orchestrator.services.status_monitor import status_monitor
 
                 headers = [
@@ -2442,9 +2522,13 @@ class CodexProvider(BaseProvider):
                 )
                 # TUI rendering latency: '3' highlights the menu item, Enter confirms.
                 await asyncio.sleep(0.3)
-                await asyncio.to_thread(
-                    get_backend().send_special_key, self.session_name, self.window_name, "Enter"
-                )
+                # '3' can close the menu by itself, and a trust dialog can be next: this Enter
+                # would accept it, even if the pane still shows the menu when it is sent. So
+                # it is not sent with auto-accept off; a menu that then stays fails the launch.
+                if self._may_accept_trust:
+                    await asyncio.to_thread(
+                        get_backend().send_special_key, self.session_name, self.window_name, "Enter"
+                    )
                 update_dismissed = True
                 any_prompt_handled = True
                 last_prompt_time = time.monotonic()  # reset idle timer
@@ -2462,6 +2546,15 @@ class CodexProvider(BaseProvider):
             # complete block) is held the same way: nothing is sent to it above,
             # and nothing may return on it here.
             has_dialog = live in ("trust", "update", "transitional")
+
+            if not self._may_accept_trust:
+                if live == "login":
+                    raise self._workspace_trust_error(
+                        "Codex shows its sign-in menu, and can ask for folder trust after it."
+                    )
+                if not has_dialog and not _startup_is_complete(clean_output):
+                    await asyncio.sleep(1.0)
+                    continue
 
             # The idle gap is judged on THIS frame, after the block decision, not
             # at the top of the loop before a read. Judged first, the mandatory
@@ -2621,7 +2714,13 @@ class CodexProvider(BaseProvider):
         # wins over the server default. Read straight from settings, as this used
         # to be, a containerized profile that declared 180 got 60 in
         # wait_for_shell, the startup-prompt handler and the readiness wait alike.
-        init_timeout = self.get_init_timeout(self._try_load_profile())
+        timeout_profile = self._try_load_profile()
+        init_timeout = self.get_init_timeout(timeout_profile)
+        # Held from here, not from the launch: a `❯` shell prompt reads as IDLE, and the
+        # monitor would keep that verdict into the launch.
+        self._trust_check_pending = not workspace_trust_auto_accept(
+            timeout_profile.workspace_trust_auto_accept if timeout_profile else None
+        )
         if not await wait_for_shell(self.terminal_id, timeout=init_timeout):
             raise TimeoutError(f"Shell initialization timed out after {init_timeout}s")
 
@@ -2660,6 +2759,8 @@ class CodexProvider(BaseProvider):
         # --disable shell_snapshot: avoid TTY input conflicts (SIGTTIN) in tmux
         #   caused by the shell_snapshot subprocess inheriting stdin.
         command = self._build_codex_command()
+        self._may_accept_trust = workspace_trust_auto_accept(self._profile_trust_auto_accept)
+        self._trust_check_pending = not self._may_accept_trust
         status_monitor.notify_input_sent(self.terminal_id)
         await asyncio.to_thread(
             get_backend().send_keys, self.session_name, self.window_name, command
@@ -2700,6 +2801,12 @@ class CodexProvider(BaseProvider):
             config_error = await self._find_startup_config_error()
             if config_error:
                 raise ProviderError(config_error)
+            if not self._may_accept_trust:
+                raise self._workspace_trust_error(
+                    f"Codex did not show within {init_timeout}s that it is past its trust check."
+                )
+
+        self._trust_check_pending = False
 
         # WAITING_USER_ANSWER is included here specifically for the first-run login/auth
         # menu (see LOGIN_MENU_PATTERN's own comment) — an account with no credentials
@@ -2758,6 +2865,8 @@ class CodexProvider(BaseProvider):
                 break
             await asyncio.sleep(0.5)
             startup_state = await self._current_startup_state()
+        if startup_state == "trust" and not self._may_accept_trust:
+            raise self._workspace_trust_error("Codex asks whether to trust this workspace folder.")
         if startup_state in ("trust", "update", "transitional"):
             raise TimeoutError(
                 f"Codex initialization ended with a startup dialog on screen ({startup_state}); "
@@ -2877,7 +2986,7 @@ class CodexProvider(BaseProvider):
         # on herdr the buffer is never fed, so buffer parsing can't leave UNKNOWN.
         native = self._resolve_native_status(output)
         if native is not None:
-            return native
+            return self._hold_ready_status(native)
 
         # herdr never pushes a buffer (pipe_pane is a no-op there); read live
         # pane content instead of falling through to "no output" on every call.
@@ -2916,7 +3025,7 @@ class CodexProvider(BaseProvider):
             and self._exited_to_shell(fresh=ready_verdict)
         ):
             return TerminalStatus.ERROR
-        return status
+        return self._hold_ready_status(status)
 
     def _exited_to_shell(self, *, fresh: bool) -> bool:
         """Return True when the pane is back at the shell that ran before Codex.

@@ -709,6 +709,25 @@ class TestGrokNativeWorkflowsParsing:
         assert profile.grokNativeWorkflows is None
 
 
+class TestWorkspaceTrustAutoAccept:
+    """``workspace_trust_auto_accept`` takes only a YAML boolean (#2227)."""
+
+    @staticmethod
+    def _text(value: str) -> str:
+        return f"---\nname: w\ndescription: d\nworkspace_trust_auto_accept: {value}\n---\nPrompt"
+
+    @pytest.mark.parametrize("value, expected", [("true", True), ("false", False)])
+    def test_boolean_is_read(self, value, expected):
+        assert parse_agent_profile_text(self._text(value), "w").workspace_trust_auto_accept is (
+            expected
+        )
+
+    @pytest.mark.parametrize("value", ['"false"', "0"])
+    def test_other_types_are_refused(self, value):
+        with pytest.raises(ValueError, match="workspace_trust_auto_accept"):
+            parse_agent_profile_text(self._text(value), "w")
+
+
 class TestMcpServersNonFiniteNumbers:
     """A non-finite number in ``mcpServers`` is refused once, when the profile loads (#1831).
 

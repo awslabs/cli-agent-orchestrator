@@ -1087,3 +1087,70 @@ def test_provider_context_server_setting(_isolated_settings, key, valid, invalid
     assert ConfigService.get(path) == valid
     ConfigService.set(path, None)
     assert ConfigService.get(path) is None
+
+
+class TestWorkspaceTrustAutoAccept:
+    """``workspace_trust.auto_accept`` (#2227): on by default, off when it cannot be read."""
+
+    @staticmethod
+    def _effective() -> set:
+        """The value from each reader; they must never disagree."""
+        return {
+            settings_service.workspace_trust_auto_accept(),
+            ConfigService.get("workspace_trust.auto_accept"),
+            ConfigService.list_all()["workspace_trust.auto_accept"],
+            ConfigService.get_config().workspace_trust.auto_accept,
+        }
+
+    @pytest.mark.parametrize("content", [None, "{}", '{"workspace_trust": {}}'])
+    def test_defaults_to_on(self, content):
+        if content is not None:
+            settings_service.SETTINGS_FILE.write_text(content)
+        assert self._effective() == {True}
+
+    @pytest.mark.parametrize("value", [True, False])
+    def test_round_trips(self, value):
+        ConfigService.set("workspace_trust.auto_accept", value)
+        assert self._effective() == {value}
+
+    @pytest.mark.parametrize(
+        "content",
+        [
+            "{not json",
+            "[]",
+            '{"workspace_trust": false}',
+            '{"workspace_trust": null}',
+            '{"workspace_trust": {"auto_accept": "true"}}',
+            '{"workspace_trust": {"auto_accept": 1}}',
+            '{"workspace_trust": {"auto_accept": null}}',
+        ],
+    )
+    def test_an_unusable_setting_turns_it_off_and_logs(self, content, caplog):
+        settings_service.SETTINGS_FILE.write_text(content)
+        with caplog.at_level(logging.ERROR):
+            assert settings_service.workspace_trust_auto_accept() is False
+        assert "workspace_trust" in caplog.text
+        assert self._effective() == {False}
+
+    @pytest.mark.parametrize(
+        "path, value",
+        [
+            ("workspace_trust.auto_accept", "false"),
+            ("workspace_trust.auto_accept", 0),
+            ("workspace_trust", {"auto_accept": False}),
+            ("workspace_trust.codex", False),
+        ],
+    )
+    def test_set_takes_only_true_or_false_for_the_one_key(self, path, value):
+        with pytest.raises(ValueError, match="workspace_trust.auto_accept"):
+            ConfigService.set(path, value)
+        assert self._effective() == {True}
+
+    @pytest.mark.parametrize("profile, expected", [(None, True), (True, True), (False, False)])
+    def test_a_profile_restricts_an_open_server(self, profile, expected):
+        assert settings_service.workspace_trust_auto_accept(profile) is expected
+
+    @pytest.mark.parametrize("profile", [None, True, False])
+    def test_a_profile_cannot_lift_a_server_restriction(self, profile):
+        ConfigService.set("workspace_trust.auto_accept", False)
+        assert settings_service.workspace_trust_auto_accept(profile) is False
