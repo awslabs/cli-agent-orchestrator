@@ -20,6 +20,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from cli_agent_orchestrator.api.main import app, lifespan
+from cli_agent_orchestrator.clients.database import LaunchSchemaError
 from cli_agent_orchestrator.plugins import PluginRegistry
 from cli_agent_orchestrator.utils import server_lock
 from cli_agent_orchestrator.utils.server_lock import ServerLockHeldError, acquire_server_lock
@@ -131,3 +132,21 @@ async def test_lifespan_falls_back_to_configured_port_without_main(
         _patch_startup_side_effects(stack)
         async with lifespan(app):
             assert json.loads(lock_path.read_text())["port"] == 6543
+
+
+@pytest.mark.asyncio
+async def test_an_incomplete_database_is_not_served_and_the_lock_is_free_again(
+    tmp_path: Path, monkeypatch
+) -> None:
+    lock_path = tmp_path / "home" / "server.lock"
+    monkeypatch.setattr(server_lock, "SERVER_LOCK_FILE", lock_path)
+
+    with ExitStack() as stack:
+        init_db = _patch_startup_side_effects(stack)
+        init_db.side_effect = LaunchSchemaError("no space; then start CAO again")
+        with pytest.raises(LaunchSchemaError, match="start CAO again"):
+            async with lifespan(app):
+                pytest.fail("lifespan must not serve an incomplete database")
+
+    # The next start is not told that another server owns the home.
+    acquire_server_lock(port=1, path=lock_path).release()

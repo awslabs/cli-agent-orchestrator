@@ -17,7 +17,7 @@ from cli_agent_orchestrator.services.done_checks import git as git_facts
 from cli_agent_orchestrator.services.settings_service import get_event_settings
 from cli_agent_orchestrator.utils.backlog_mode import attempts_active
 
-from . import conductor, history, person_rows, projector, requests, store, tasks, wakes
+from . import conductor, history, overview, person_rows, projector, requests, store, tasks, wakes
 from .migration import connect
 from .models import (
     CONDUCTOR_KINDS,
@@ -327,6 +327,8 @@ class RefreshCoordinator:
                 if self.wakes is not None:
                     # Per workplace, `wake` is the detail; it carries the mode as `wake.mode`.
                     result["wake"] = wakes.workplace_status(connection, slug, self.wakes, now)
+                    if result["wake"]["conductor_gate"] != "live":
+                        result["wake"]["conductor_action"] = conductor.bind_command(slug)
                     calls = self._hook_calls.get(slug)
                     # In a dry run it appears with the first call: the hook is optional there.
                     if calls is not None or not self.wakes.simulated:
@@ -349,6 +351,26 @@ class RefreshCoordinator:
                 for item in page["items"]:
                     item["late"] = late.get(item["item_id"])
             return page
+
+    def workplaces(self) -> dict:
+        return {"workplaces": [{"slug": slug} for slug in self._slugs()]}
+
+    def overview(self, slug: str, *, reader: Principal | None = LOCAL_OPERATOR) -> dict:
+        """Every open item and the last ones done, from one read transaction. Writes nothing."""
+        with connect(self.database, "read") as connection:
+            body = overview.read(
+                connection,
+                slug,
+                now_ms(),
+                attempts=self.attempts is not None,
+                settings=self.wakes,
+                reader=reader,
+            )
+            if self.wakes is not None:
+                late = wakes.late_items(connection, slug, self.wakes)
+                for item in body["open"]:
+                    item["late"] = late.get(item["item_id"])
+            return body
 
     def show(self, slug: str, item_id: str) -> dict:
         with connect(self.database, "read") as connection:
@@ -449,10 +471,15 @@ class RefreshCoordinator:
         with connect(self.database, "read") as connection:
             return wakes.ledger(connection, slug, after, limit)
 
-    def needs_you(self, slug: str) -> dict:
+    def needs_you(self, slug: str, *, user_holds: bool = False) -> dict:
         """Slice 3 (3a-2): what waits for a person here, in a read transaction. Writes nothing."""
         assert self.wakes is not None
         with connect(self.database, "read") as connection:
+            if user_holds:
+                return {
+                    "user_holds": True,
+                    "items": person_rows.active_user_holds(connection, slug),
+                }
             return {"items": person_rows.rows(connection, slug, self.wakes)}
 
     def shared_needs_you(self) -> list[dict]:
@@ -501,7 +528,7 @@ class RefreshCoordinator:
             snapshot.external_ttl_ms = attempts.external_ttl_ms
         fence = RefreshFence.from_snapshot(snapshot)
         sampled = now_ms()
-        plan = requests.plan_requests(snapshot, sampled)
+        plan = requests.plan_requests(snapshot, sampled, operator_user_holds=self.wakes is not None)
         observations, git_unknown = projector.prepare_facts(plan, sampled, git_budget)
         mirror = _mirror_enabled()
         if self.pause_before_write is not None:
@@ -509,6 +536,9 @@ class RefreshCoordinator:
         with connect(self.database, "write") as connection:
             now = now_ms()
             fence.check(connection, slug)
+            prior_binding = (
+                conductor.binding_row(connection, slug) if self.wakes is not None else None
+            )
             counts, material = projector.project(
                 connection,
                 snapshot,
@@ -517,6 +547,7 @@ class RefreshCoordinator:
                 now,
                 mirror=mirror,
             )
+            binding = conductor.binding_row(connection, slug) if prior_binding is not None else None
             duration = (time.monotonic_ns() - started) // 1_000_000
             last = snapshot.workplace.heartbeat_at
             heartbeat = last is None or now >= last + HEARTBEAT_MS
@@ -539,6 +570,18 @@ class RefreshCoordinator:
             )
             self._committed[slug] = store.workplace(connection, slug).input_revision
         # After the commit, so an attempt that is retried or gives up logs nothing.
+        if (
+            prior_binding is not None
+            and binding is not None
+            and prior_binding["launch_id"] == binding["launch_id"]
+            and prior_binding["observed"] != binding["observed"]
+            and binding["observed"] in conductor.LOST_STATES
+        ):
+            logger.warning(
+                "Backlog conductor needs rebinding: workplace=%s state=%s",
+                slug,
+                binding["observed"],
+            )
         self._log_git_unknown(slug, git_unknown)
         if any(outcome.reason == "invalid_intent" for outcome in plan.outcomes):
             logger.warning("Backlog request rejected: invalid_intent")

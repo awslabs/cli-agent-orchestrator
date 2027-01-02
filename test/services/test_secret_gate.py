@@ -25,6 +25,7 @@ _POSITIVE = [
     ("bearer_token", "Authorization: Bearer abcdef0123456789ABCDEF"),
     ("github_pat", "ghp_" + "a" * 36),
     ("gitlab_pat", "glpat-" + "x" * 20),
+    ("cao_run_token", "cao-run-" + "aB3_" * 10 + "x-9"),
 ]
 
 
@@ -440,3 +441,49 @@ class TestFindSecretMatches:
         text = Text(f"{self.AWS}{end}" * 2_000)
         assert len(find_secret_matches(text)) == matches
         assert read and sum(read) < 5 * len(text)
+
+
+# ---------------------------------------------------------------------------
+# CAO run tokens (issue #829)
+# ---------------------------------------------------------------------------
+class TestCaoRunToken:
+    """The pattern is written out in ``secret_gate`` because that module imports
+    nothing from CAO. These tests are what ties it to ``security/run_tokens.py``."""
+
+    def test_the_pattern_matches_what_run_tokens_mints(self):
+        from cli_agent_orchestrator.security import run_tokens
+        from cli_agent_orchestrator.services import secret_gate
+
+        pattern = dict(secret_gate._SECRET_PATTERNS)["cao_run_token"]
+        token = run_tokens.mint("run-secret-gate", "1")
+        try:
+            assert token.startswith(run_tokens.RUN_TOKEN_PREFIX)
+            assert pattern.pattern.startswith(run_tokens.RUN_TOKEN_PREFIX)
+            assert pattern.fullmatch(token), "a change to the token's shape must change the pattern"
+        finally:
+            run_tokens.revoke(token)
+
+    @pytest.mark.parametrize(
+        "template",
+        [
+            "{token}",
+            "{{'CAO_WORKFLOW_RUN_TOKEN': '{token}', 'HOME': '/home/x'}}",
+            "environ({{'CAO_WORKFLOW_RUN_TOKEN': '{token}'}})",
+            'export CAO_WORKFLOW_RUN_TOKEN="{token}"',
+        ],
+        ids=["bare", "dict-repr", "os-environ-repr", "export"],
+    )
+    def test_a_printed_token_is_found_and_redacted(self, template):
+        from cli_agent_orchestrator.services.secret_gate import redact_secrets
+
+        token = "cao-run-" + "Zq7-" * 10 + "_aB"
+        content = template.format(token=token)
+
+        assert scan_for_secrets(content) is not None
+        redacted, fired = redact_secrets(content)
+        assert token not in redacted
+        assert "cao_run_token" in fired
+
+    def test_a_shorter_run_is_not_a_run_token(self):
+        assert scan_for_secrets("see cao-run-" + "a" * 42 + " in the docs") is None
+        assert scan_for_secrets("the cao-run- prefix") is None

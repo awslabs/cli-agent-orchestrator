@@ -13,8 +13,8 @@ import sqlite3
 from datetime import datetime, timezone
 from typing import Any
 
-from . import facts, store, tasks, wakes
-from .models import LOCAL_OPERATOR
+from . import conductor, facts, store, tasks, wakes
+from .models import LOCAL_OPERATOR, Principal
 
 # The listing order. An item keeps the first reason it meets.
 REASONS = (
@@ -24,6 +24,7 @@ REASONS = (
     "approval_required",
     "person_accept",
     "delivered_check_failing",
+    "dependency_cancelled",
     "user_hold",
     "late",
 )
@@ -39,7 +40,7 @@ def command(leaf: str, slug: str, *arguments: str, group: str | None = None) -> 
     A key may start with `-`, so it never reads as an option. A group may be any text, so one that
     doesn't look like an id is left for the reader to fill in.
     """
-    end = ["--"] if arguments and arguments[0].startswith("-") else []
+    end = ["--"] if any(argument.startswith("-") for argument in arguments) else []
     line = shlex.join(["cao", "backlog", leaf, "--workplace", slug, *end, *arguments])
     if group is None:
         return line
@@ -67,7 +68,7 @@ def shared(row: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _own_leaf(leaf: dict) -> bool:
+def own_leaf(leaf: dict) -> bool:
     return bool(leaf["kind"] == "person_accepted@1" and leaf["who"] == LOCAL_OPERATOR.identity)
 
 
@@ -77,7 +78,7 @@ def _passes_on_acceptance(check: dict) -> bool:
         return any(_passes_on_acceptance(child) for child in check["any"])
     if "all" in check:
         return all(_passes_on_acceptance(child) for child in check["all"])
-    return _own_leaf(check)
+    return own_leaf(check)
 
 
 def acceptance_matters(check: Any, failed: int) -> bool:
@@ -88,14 +89,26 @@ def acceptance_matters(check: Any, failed: int) -> bool:
     """
     if not isinstance(check, dict):
         return False
-    own = sum(_own_leaf(leaf) for leaf in facts.leaves(check))
+    own = sum(own_leaf(leaf) for leaf in facts.leaves(check))
     return own > 0 and (failed <= own or _passes_on_acceptance(check))
 
 
 def rows(
-    connection: sqlite3.Connection, slug: str, settings: wakes.WakeSettings
+    connection: sqlite3.Connection,
+    slug: str,
+    settings: wakes.WakeSettings | None,
+    *,
+    attempts: bool = True,
+    reader: Principal | None = LOCAL_OPERATOR,
 ) -> list[dict[str, Any]]:
-    """The workplace's needs-you rows: by reason in ``REASONS`` order, then time, then key."""
+    """The workplace's needs-you rows: by reason in ``REASONS`` order, then time, then key.
+
+    With no ``settings`` wakes are off, and the reasons that a wake pass finds are left out. The
+    attempts table exists only once attempts were on, so ``attempts`` says if it may be read.
+
+    A row has an ``action`` only if ``reader`` may run it. The local operator may run them all, and
+    a ``reader`` of None may change nothing. When wakes are off, filers may release their holds.
+    """
     store.workplace(connection, slug)
     found: list[tuple[int, int, str, dict[str, Any]]] = []
     listed: set[str] = set()
@@ -108,6 +121,7 @@ def rows(
         *,
         group: str | None = None,
         extra: dict[str, Any] | None = None,
+        filer: str | None = None,
     ) -> None:
         subject = f"{item['item_id']}:{reason}" if item is not None else reason
         suffix = f":{group}" if group is not None else ""
@@ -120,10 +134,13 @@ def rows(
         if item is not None:
             listed.add(item["item_id"])
             row |= {"item_id": item["item_id"], "key": item["item_key"]}
-        row |= {"reason": reason, "who": "user", "action": action} | (extra or {})
+        row |= {"reason": reason, "who": "user"}
+        if reader == LOCAL_OPERATOR or (reader is not None and reader.identity == filer):
+            row["action"] = action
+        row |= extra or {}
         found.append((REASONS.index(reason), since, item["item_key"] if item else "", row))
 
-    items = _items(connection, slug)
+    items = _items(connection, slug, attempts)
     # The next three read different rules or checks, so no item meets two of them.
     _approvals(items, slug, add)
     for item in items:
@@ -136,12 +153,31 @@ def rows(
                 item,
             )
     for item in items:
-        if _failing_delivery(item):
+        if attempts and _failing_delivery(item):
             add(
                 "delivered_check_failing",
                 item["delivered_at"],
                 command("close-attempt", slug, item["item_key"], item["attempt_id"]),
                 item,
+            )
+    if settings is not None:
+        by_id = {item["item_id"]: item for item in items}
+        for blocker in _cancelled_prerequisites(connection, slug):
+            blocked = by_id.get(blocker["item_id"])
+            if blocked is None or blocked["item_id"] in listed:
+                continue
+            key = blocker["item_key"]
+            hold_id = blocker["hold_id"]
+            add(
+                "dependency_cancelled",
+                max(blocker["cancelled_at"], blocked["entered_at"]),
+                (
+                    command("release", slug, blocked["item_key"], hold_id)
+                    if hold_id is not None
+                    else command("undepend", slug, blocked["item_key"], key)
+                ),
+                blocked,
+                extra={"cancelled_prerequisite": key},
             )
     holds = _user_holds(connection, slug)
     for item in items:
@@ -151,12 +187,22 @@ def rows(
             hold = active[0]
             release = command("release", slug, item["item_key"], hold["hold_id"])
             # An agent may have written the ask, and people paste `action` into a shell.
-            add("user_hold", hold["created_at"], release, item, extra={"ask": hold["ask"]})
+            add(
+                "user_hold",
+                hold["created_at"],
+                release,
+                item,
+                extra={"ask": hold["ask"]},
+                filer=hold["created_by"] if settings is None else None,
+            )
 
+    if settings is None:
+        return _in_order(found)
     late = wakes.late_items(connection, slug, settings)
-    unbound_since = _unbound_since(connection, slug)
-    if not any(item["state"] == "ready" for item in items):
-        unbound_since = None
+    gate, _ = wakes.conductor_gate(connection, slug)
+    has_ready = any(item["state"] == "ready" for item in items)
+    has_work = any(item["rule"] not in ("approval_required", "parked") for item in items)
+    unbound_since = _unbound_since(connection, slug, gate) if gate != "live" and has_work else None
     folded = 0
     for item in items:
         mark = late.get(item["item_id"])
@@ -173,20 +219,24 @@ def rows(
         extra = {"simulated": True} if settings.simulated else None
         add("late", mark["since"], command("show", slug, item["item_key"]), item, extra=extra)
     if unbound_since is not None:
+        bind = conductor.bind_command(slug)
         add(
             "conductor_unbound",
             unbound_since,
-            f"cao conductor backlog set --workplace {slug} <session>",
-            extra={"ready_count": folded} if folded else None,
+            f"{bind} <session>" if has_ready else bind,
+            extra={"ready_count": folded} if folded or not has_ready else None,
         )
     paused = wakes.paused(connection, slug, settings)
     if paused is not None:
         add(*paused, command("wakes", slug))
-    found.sort(key=lambda entry: entry[:3])
-    return [row for *_, row in found]
+    return _in_order(found)
 
 
-def _items(connection: sqlite3.Connection, slug: str) -> list[sqlite3.Row]:
+def _in_order(found: list[tuple[int, int, str, dict[str, Any]]]) -> list[dict[str, Any]]:
+    return [row for *_, row in sorted(found, key=lambda entry: entry[:3])]
+
+
+def _items(connection: sqlite3.Connection, slug: str, attempts: bool) -> list[sqlite3.Row]:
     """Open items by key, each with when it entered its rule and when its attempt was delivered.
 
     ``state_changed`` is recorded whenever the rule changes, so the latest one dates the current
@@ -198,18 +248,24 @@ def _items(connection: sqlite3.Connection, slug: str) -> list[sqlite3.Row]:
                     WHERE h.workplace=i.workplace AND h.item_id=i.item_id
                       AND h.kind='backlog.{kind}' ORDER BY h.sequence DESC LIMIT 1)"""
 
+    attempt = "a.attempt_id" if attempts else "NULL"
+    live = (
+        """LEFT JOIN backlog_attempts a
+              ON a.workplace=i.workplace AND a.item_id=i.item_id AND a.closed_at IS NULL"""
+        if attempts
+        else ""
+    )
     return connection.execute(
         f"""SELECT i.item_id, i.item_key, i.group_name, i.check_spec, i.check_hash,
                    p.state, p.rule, p.ready_since, p.check_result, p.check_event_id, p.hold_ids,
-                   a.attempt_id,
+                   {attempt} AS attempt_id,
                    COALESCE({latest("state_changed")}, p.computed_at) AS entered_at,
                    CASE WHEN p.rule='attempt_delivered'
                         THEN COALESCE({latest("attempt_delivered")}, p.computed_at)
                    END AS delivered_at
             FROM backlog_items i
             JOIN backlog_projection p ON p.workplace=i.workplace AND p.item_id=i.item_id
-            LEFT JOIN backlog_attempts a
-              ON a.workplace=i.workplace AND a.item_id=i.item_id AND a.closed_at IS NULL
+            {live}
             WHERE i.workplace=? AND p.state NOT IN ('done','cancelled') ORDER BY i.item_key""",
         (slug,),
     ).fetchall()
@@ -273,17 +329,61 @@ def _user_holds(connection: sqlite3.Connection, slug: str) -> dict[str, sqlite3.
     return {
         row["hold_id"]: row
         for row in connection.execute(
-            """SELECT hold_id, ask, created_at FROM backlog_holds
+            """SELECT hold_id, ask, created_at, created_by FROM backlog_holds
                WHERE workplace=? AND closed_at IS NULL AND who='user'""",
             (slug,),
         )
     }
 
 
-def _unbound_since(connection: sqlite3.Connection, slug: str) -> int | None:
-    """When a pass first found no live conductor, or None while one is live or no pass has."""
-    if wakes.conductor_gate(connection, slug)[0] == "live":
-        return None
+def active_user_holds(connection: sqlite3.Connection, slug: str) -> list[dict[str, Any]]:
+    """List every projected user hold, even when a single item has several."""
+    store.workplace(connection, slug)
+    return [
+        dict(row)
+        for row in connection.execute(
+            """SELECT i.item_key AS key, i.title, h.hold_id, h.ask
+               FROM backlog_projection p
+               JOIN backlog_items i ON i.workplace=p.workplace AND i.item_id=p.item_id
+               JOIN json_each(p.hold_ids) active
+               JOIN backlog_holds h ON h.workplace=p.workplace AND h.hold_id=active.value
+               WHERE p.workplace=? AND p.state NOT IN ('done','cancelled')
+                 AND h.who='user' AND h.closed_at IS NULL
+               ORDER BY h.created_at, i.item_key, h.hold_id""",
+            (slug,),
+        )
+    ]
+
+
+def _cancelled_prerequisites(connection: sqlite3.Connection, slug: str) -> list[sqlite3.Row]:
+    return connection.execute(
+        """WITH blockers(item_id, prerequisite_id, hold_id) AS (
+               SELECT item_id, prerequisite_id, NULL
+               FROM backlog_dependencies WHERE workplace=?
+               UNION ALL
+               SELECT p.item_id, h.referenced_item_id, h.hold_id
+               FROM backlog_projection p
+               JOIN json_each(p.hold_ids) active
+               JOIN backlog_holds h ON h.workplace=p.workplace AND h.hold_id=active.value
+               WHERE p.workplace=? AND p.state NOT IN ('done','cancelled')
+                 AND h.referenced_item_id IS NOT NULL AND h.closed_at IS NULL
+           )
+           SELECT b.item_id, b.hold_id, i.item_key, p.cancelled_at
+           FROM blockers b
+           JOIN backlog_items i ON i.workplace=? AND i.item_id=b.prerequisite_id
+           JOIN backlog_projection p ON p.workplace=i.workplace AND p.item_id=i.item_id
+           WHERE p.state='cancelled'
+           ORDER BY p.cancelled_at, i.item_key, b.hold_id""",
+        (slug, slug, slug),
+    ).fetchall()
+
+
+def _unbound_since(connection: sqlite3.Connection, slug: str, gate: str) -> int | None:
+    """When a refresh recorded a lost binding or a wake pass found no conductor."""
+    if gate in conductor.LOST_STATES:
+        binding = conductor.binding_row(connection, slug)
+        if binding is not None and binding["observed"] in conductor.LOST_STATES:
+            return int(binding["observed_at"])
     row = connection.execute(
         "SELECT unbound_since FROM backlog_wake_workplace WHERE workplace=?", (slug,)
     ).fetchone()

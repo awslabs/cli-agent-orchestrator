@@ -101,7 +101,7 @@ portable and make profile listings useful.
 - `native_agent` (string): Claude Code native-agent name.
 - `codexProfile` (string): named Codex configuration profile.
 - `codexConfig` (object): inline Codex configuration overrides.
-- `claudeConfig` (object): inline Claude Code launch flags; `{"effort":
+- `claudeConfig` (object): inline Claude Code launch settings; `{"effort":
   "<low|medium|high|xhigh>"}` maps to `--effort <level>` and
   `{"fallback_model": "<model>"}` to `--fallback-model <model>`. The Claude
   analog of `codexConfig`; the top-level `model` field still maps to `--model`.
@@ -120,6 +120,44 @@ Provider support for pass-through fields differs. Use the focused guides for
 [GitHub Copilot CLI](copilot-cli.md), [OpenCode CLI](opencode-cli.md),
 [Cursor CLI](cursor-cli.md), and [Grok Build CLI](grok-cli.md) instead of
 relying on a duplicated compatibility catalog here.
+
+### Cache lifetime and compaction
+
+Claude Code's `claudeConfig.prompt_cache_ttl` accepts `5m` or `1h` for the
+main conversation. Choose `1h` when the same conversation regularly resumes
+after the five-minute cache expires and before an hour has passed. A one-hour
+cache write costs more. For short workers and sessions that rarely return
+within an hour, leave the cache lifetime unset or choose `5m` to override
+a longer server default.
+
+Set `claudeConfig.auto_compact_tokens` to an integer of at least 100,000 to
+choose Claude Code's auto-compaction window. Set
+`codexConfig.model_auto_compact_token_limit` to a positive integer to
+choose Codex's compaction threshold. Codex has no documented cache lifetime
+setting. CAO validates context settings for the selected provider and logs a
+warning for context settings from another provider's section.
+
+Omit a field or use `null` to inherit its [CAO server default](configuration.md#server-server).
+If that is also unset, the provider handles the setting. Changes apply on the
+next launch.
+
+An explicit cache lifetime requires Claude Code 2.1.242 or later. An explicit
+auto-compaction window requires 2.1.221 or later. When either setting applies,
+CAO checks the version and environment switches in the shell that will launch
+Claude. CAO stops the launch if it cannot read the version, the CLI is older
+than required, or a conflicting switch is active.
+
+`DISABLE_PROMPT_CACHING` conflicts with either cache lifetime, and
+`FORCE_PROMPT_CACHING_5M` conflicts with `1h`. `DISABLE_AUTO_COMPACT` and
+`DISABLE_COMPACT` conflict with an explicit compaction window. Model-specific
+cache-disable switches log a warning.
+
+CAO checks the shell only. The same variables in the `env` block of a Claude Code
+settings file [win over CAO's values](configuration.md#server-server), and CAO doesn't check
+that file.
+
+See [Lower the cost of long-running agents](long-running-agents.md), or let an agent
+follow the [setup guide](setup/lower-cost.md).
 
 ## Tool restrictions
 

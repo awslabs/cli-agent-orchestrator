@@ -50,14 +50,13 @@ from cli_agent_orchestrator.providers.kiro_capabilities import (
     kiro_effort,
 )
 from cli_agent_orchestrator.providers.kiro_identity import (
-    PLAN_MODE_AGENT,
+    HeaderView,
     KiroAgentIdentityError,
-    fallback_notice,
-    header_agents,
     header_model,
     identity_readable,
-    in_plan_mode,
+    read_header,
     require_header_identity,
+    require_running_agent,
 )
 from cli_agent_orchestrator.providers.kiro_launch_home import (
     CAO_MCP_SERVER,
@@ -344,6 +343,11 @@ PERMISSION_DIALOG_BOTTOM_LINES = 20
 # kiro-cli TUI change, say) is refused rather than trusted.
 IDENTITY_HEADER_READS = 5
 IDENTITY_HEADER_READ_INTERVAL_S = 0.5
+# Reads before each send (KiroCliProvider.check_running_agent, #1135): 4 reads,
+# 1.5 s of waiting plus four screen reads, so about 2 s at most and only when the
+# header does not name the agent. That covers a redraw or a panel that is just
+# closing. The inbox reads once: it tries a queued message again later anyway.
+RUNNING_HEADER_READS = 4
 
 # =============================================================================
 # Kiro v3 dialogs (#1167). Used for v3 terminals only; v2 parsing is unchanged.
@@ -473,6 +477,39 @@ def kiro_v3_startup_selector(output: str) -> bool:
     return not any(re.search(NEW_TUI_IDLE_PATTERN, line) for line in lines[footers[-1] + 1 :])
 
 
+# kiro-cli 3.14.0 shows this picker at startup on both engines when
+# chat.startFullscreen has not been saved (#2143). Match the whole block.
+_FULLSCREEN_INTRO_TITLE = re.compile(r"\A\s*Fullscreen is here\. We suggest it:\s*$")
+_FULLSCREEN_INTRO_OPTIONS = (
+    re.compile(r"^\s*(?:❯\s*)?Use fullscreen\s*$"),
+    re.compile(r"^\s*(?:❯\s*)?Skip for now\s*$"),
+    re.compile(r"^\s*(?:❯\s*)?Keep inline, don't ask again\s*$"),
+)
+_FULLSCREEN_INTRO_FOOTER = re.compile(r"\A\s*esc to skip · ↑↓ to navigate · ↵ to select\s*$")
+
+
+def _refuse_fullscreen_intro(output: str) -> None:
+    """Raise, sending no key, if the bottom of the screen is the fullscreen picker."""
+    lines = [line.rstrip() for line in strip_terminal_escapes(output).splitlines() if line.strip()]
+    lines = lines[-V3_DIALOG_BOTTOM_LINES:]
+    titles = [i for i, line in enumerate(lines) if _FULLSCREEN_INTRO_TITLE.match(line)]
+    if not titles:
+        return
+    title = titles[-1]
+    last_option = _options_follow(lines, title, _FULLSCREEN_INTRO_OPTIONS)
+    if last_option is None:
+        return
+    if not any(_FULLSCREEN_INTRO_FOOTER.match(line) for line in lines[last_option + 1 :]):
+        return
+    if any(re.search(NEW_TUI_IDLE_PATTERN, line) for line in lines[title + 1 :]):
+        return
+    raise KiroV3LaunchError(
+        "kiro_startup_fullscreen_dialog",
+        "kiro-cli showed the 'Fullscreen is here' picker at startup; it was not answered "
+        "and no task was sent. Run 'kiro-cli settings chat.startFullscreen false' and relaunch.",
+    )
+
+
 # Reads of the pane during the v3 attestation (#1167), about 2.5 s each time
 # (6 reads, 5 intervals): for the typed palette, for a panel's frame after
 # Enter or after a Down scrolls ``/tools``, and for the prompt after Escape
@@ -546,6 +583,15 @@ ERROR_INDICATORS = [
 ]
 
 
+def _on_event_loop() -> bool:
+    """True when the calling thread runs an asyncio event loop."""
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return False
+    return True
+
+
 class KiroCliProvider(BaseProvider):
     """Provider for Kiro CLI tool integration.
 
@@ -559,6 +605,11 @@ class KiroCliProvider(BaseProvider):
         _agent_profile: Name of the Kiro agent profile to use
         _idle_prompt_pattern: Regex pattern for detecting IDLE state
     """
+
+    # get_status() reads an open permission dialog as WAITING_USER_ANSWER from
+    # the bottom lines of the buffer (v2: Checks 2 and 3; v3: kiro_v3_dialog),
+    # so an unarmed PROCESSING after a waiting prompt means it was answered.
+    waiting_release_on_processing = True
 
     @classmethod
     def honors_model(
@@ -890,33 +941,17 @@ class KiroCliProvider(BaseProvider):
         Raises:
             KiroAgentIdentityError: ``identity_mismatch`` or ``header_not_found``.
         """
-        backend = get_backend()
         observed: List[str] = []
         plan_mode = False
         fallback: Optional[str] = None
         for attempt in range(IDENTITY_HEADER_READS):
             if attempt:
                 await asyncio.sleep(IDENTITY_HEADER_READ_INTERVAL_S)
-            try:
-                screen = await asyncio.to_thread(
-                    backend.get_history,
-                    self.session_name,
-                    self.window_name,
-                    strip_escapes=True,
-                    visible_only=True,
-                )
-            except Exception as exc:  # noqa: BLE001 - an unread screen is not identity
-                logger.debug("kiro_cli: screen read for the identity check failed: %s", exc)
+            view = await asyncio.to_thread(self._read_header)
+            if view is None:
                 continue
-            observed = header_agents(screen) if isinstance(screen, str) else []
-            if fallback is None and isinstance(screen, str):
-                fallback = fallback_notice(screen, self._agent_profile)
-            plan_mode = (
-                bool(observed)
-                and self._agent_profile != PLAN_MODE_AGENT
-                and isinstance(screen, str)
-                and in_plan_mode(screen)
-            )
+            observed, plan_mode = view.agents, view.plan_mode
+            fallback = fallback or view.fallback
             if identity_readable(observed) and not plan_mode:
                 break
         try:
@@ -929,6 +964,42 @@ class KiroCliProvider(BaseProvider):
             )
             raise
         self.identity_verified = True
+
+    def _read_header(self) -> Optional[HeaderView]:
+        """Read the rendered screen once for the TUI header; None if the read failed."""
+        try:
+            screen = get_backend().get_history(
+                self.session_name, self.window_name, strip_escapes=True, visible_only=True
+            )
+        except Exception as exc:  # noqa: BLE001 - an unread screen is not identity
+            logger.debug("kiro_cli: screen read for the identity check failed: %s", exc)
+            return None
+        return read_header(screen if isinstance(screen, str) else "", self._agent_profile)
+
+    def check_running_agent(self, *, wait: bool = True, hidden_ok: bool = False) -> None:
+        """Raise unless the header still names this terminal's agent (#1135).
+
+        Reads the screen again for about 2 s when the header is hidden or names
+        another agent (``RUNNING_HEADER_READS``). It reads only once without
+        ``wait``, with ``hidden_ok``, and on an event loop, where waiting would
+        stop every other terminal.
+
+        Raises:
+            KiroAgentIdentityError: ``agent_changed`` or ``header_not_found``.
+        """
+        once = hidden_ok or not wait or _on_event_loop()
+        reads = 1 if once else RUNNING_HEADER_READS
+        for attempt in range(reads):
+            if attempt:
+                time.sleep(IDENTITY_HEADER_READ_INTERVAL_S)
+            view = self._read_header()
+            try:
+                require_running_agent(self._agent_profile, view.current if view else None)
+                return
+            except KiroAgentIdentityError as exc:
+                refusal = exc
+        if not hidden_ok or refusal.kind == "agent_changed":
+            raise refusal
 
     async def _wait_ready_accepting_trust_dialog(self) -> bool:
         """Wait for the agent prompt, auto-answering the trust-all-tools dialog.
@@ -973,6 +1044,7 @@ class KiroCliProvider(BaseProvider):
                 TerminalStatus.WAITING_USER_ANSWER,
             },
             timeout=init_timeout,
+            on_poll=self._refuse_v2_fullscreen_intro,
         )
         if not ready:
             return False
@@ -1056,7 +1128,17 @@ class KiroCliProvider(BaseProvider):
             self.terminal_id,
             {TerminalStatus.IDLE, TerminalStatus.COMPLETED},
             timeout=remaining,
+            on_poll=self._refuse_v2_fullscreen_intro,
         )
+
+    async def _refuse_v2_fullscreen_intro(self) -> None:
+        """Refuse at once if v2 startup shows the fullscreen picker (#2143)."""
+        try:
+            screen = await self._read_screen()
+        except Exception as exc:  # noqa: BLE001 - preserve the v2 wait on an unread screen
+            logger.debug("kiro_cli: screen read for the fullscreen picker failed: %s", exc)
+            return
+        _refuse_fullscreen_intro(screen)
 
     async def _wait_ready_refusing_v3_dialogs(self) -> bool:
         """Wait for a v3 prompt; refuse, sending no key, on any startup dialog (#1167).
@@ -1099,6 +1181,7 @@ class KiroCliProvider(BaseProvider):
         for any other dialog or selector. The creation path then closes the window.
         """
         screen = await self._read_screen()
+        _refuse_fullscreen_intro(screen)
         dialog = kiro_v3_dialog(screen)
         if dialog == "trust":
             raise KiroV3LaunchError(
@@ -1626,12 +1709,17 @@ class KiroCliProvider(BaseProvider):
             # report stays last while Kiro redraws its spinner ("Thinking...") or
             # "Kiro is working" footer. Processing text drawn after the report, with
             # no dialog text drawn after that, means the prompt has been answered.
+            # Only the last processing match after the report decides, so look for
+            # dialog text once, after that match.
             answered_prompt_resumed = False
+            last_working_end: Optional[int] = None
             for working in re.finditer(TUI_PROCESSING_PATTERN, clean_output):
                 if working.start() > last.end():
-                    answered_prompt_resumed = not re.search(
-                        TUI_PERMISSION_PATTERN, clean_output[working.end() :]
-                    )
+                    last_working_end = working.end()
+            if last_working_end is not None:
+                answered_prompt_resumed = not re.search(
+                    TUI_PERMISSION_PATTERN, clean_output[last_working_end:]
+                )
             if (
                 fields["state"] == "blocked"
                 and fields.get("kind") == "permission"

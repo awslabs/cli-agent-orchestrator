@@ -31,6 +31,10 @@ from typing import Any, Callable, Dict, List, Literal, Optional, Tuple
 from pydantic import BaseModel, Field
 
 from cli_agent_orchestrator.constants import CAO_HOME_DIR
+from cli_agent_orchestrator.models.provider_context import (
+    SERVER_CONTEXT_DEFAULTS,
+    validate_context_value,
+)
 from cli_agent_orchestrator.services import settings_service
 from cli_agent_orchestrator.services.memory_injection_v2 import PROVIDER_BUDGETS
 from cli_agent_orchestrator.services.vault.config import VaultConfig
@@ -62,6 +66,9 @@ class ServerConfig(BaseModel):
     mcp_request_timeout: int = 30
     event_bus_max_queue_size: int = 1024
     provider_init_timeout: int = 60
+    claude_prompt_cache_ttl: Optional[Literal["5m", "1h"]] = None
+    claude_auto_compact_tokens: Optional[int] = None
+    codex_auto_compact_tokens: Optional[int] = None
     startup_prompt_handler_timeout: int = 20
 
 
@@ -176,6 +183,12 @@ class ActConfig(BaseModel):
     enabled: bool = False
 
 
+class TelemetryConfig(BaseModel):
+    """``telemetry``: the CLIs' own telemetry in one local file (docs/telemetry.md)."""
+
+    enabled: bool = False
+
+
 class DataFoundationSpawnEdgesConfig(BaseModel):
     """``data_foundation.spawn_edges``: lineage retention (rows are always written)."""
 
@@ -237,6 +250,7 @@ class CAOConfig(BaseModel):
     terminal: TerminalConfig = Field(default_factory=TerminalConfig)
     apps: AppsConfig = Field(default_factory=AppsConfig)
     act: ActConfig = Field(default_factory=ActConfig)
+    telemetry: TelemetryConfig = Field(default_factory=TelemetryConfig)
     data_foundation: DataFoundationConfig = Field(default_factory=DataFoundationConfig)
     network: NetworkConfig = Field(default_factory=NetworkConfig)
     auth: AuthConfig = Field(default_factory=AuthConfig)
@@ -280,6 +294,7 @@ _OWNED_DEFAULTS: Dict[str, Any] = {
     "apps.enabled": False,
     "apps.static_dir": None,
     "act.enabled": False,
+    "telemetry.enabled": False,
     "data_foundation.spawn_edges.retention_days": 90,
     "auth.jwks_uri": "",
     "auth.audience": "",
@@ -794,7 +809,14 @@ def _set_value(path: str, value: Any) -> Any:
         _check_data_foundation_value(path, value)
     if path.split(".")[0] == "act" and (path != "act.enabled" or not isinstance(value, bool)):
         raise ValueError("act has one setting: act.enabled, true or false")
+    if path.split(".")[0] == "telemetry" and (
+        path != "telemetry.enabled" or not isinstance(value, bool)
+    ):
+        raise ValueError("telemetry has one setting: telemetry.enabled, true or false")
 
+    section, _, key = path.partition(".")
+    if section == "server" and key in SERVER_CONTEXT_DEFAULTS:
+        validate_context_value(key, value, path)
     keys = _LEGACY_KEY_MAP.get(path, tuple(path.split(".")))
     _mutate_raw(lambda data: _set_nested(data, keys, value))
     return value
@@ -850,6 +872,7 @@ def _set_validated_terminal_value(path: str, value: Any) -> Any:
 
 _ALL_PATHS = sorted(
     set(_PATH_TO_ENV.keys())
+    | {f"server.{key}" for key in SERVER_CONTEXT_DEFAULTS}
     | {f"memory.injection.{key}" for key in settings_service.MEMORY_INJECTION_DEFAULTS}
     | {f"memory.injection.{key}" for key in _INJECTION_V2_DEFAULTS}
     | {
@@ -888,6 +911,7 @@ _ALL_PATHS = sorted(
         "terminal.idle_timeout.enabled",
         "terminal.idle_timeout.idle_minutes",
         "act.enabled",
+        "telemetry.enabled",
     }
 )
 
@@ -975,6 +999,9 @@ class ConfigService:
                     "server.event_bus_max_queue_size", default=1024
                 ),
                 provider_init_timeout=_get_value("server.provider_init_timeout", default=60),
+                claude_prompt_cache_ttl=_get_value("server.claude_prompt_cache_ttl"),
+                claude_auto_compact_tokens=_get_value("server.claude_auto_compact_tokens"),
+                codex_auto_compact_tokens=_get_value("server.codex_auto_compact_tokens"),
                 startup_prompt_handler_timeout=_get_value(
                     "server.startup_prompt_handler_timeout", default=20
                 ),
@@ -1035,6 +1062,7 @@ class ConfigService:
                 static_dir=_get_value("apps.static_dir", default=None),
             ),
             act=ActConfig(enabled=_get_value("act.enabled") is True),
+            telemetry=TelemetryConfig(enabled=_get_value("telemetry.enabled") is True),
             data_foundation=_data_foundation_config(),
             network=NetworkConfig(
                 allowed_hosts=_get_value("network.allowed_hosts", default=[]),

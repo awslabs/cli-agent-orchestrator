@@ -57,7 +57,7 @@ from cli_agent_orchestrator.clients.database import (
 )
 from cli_agent_orchestrator.models.workflow import StepState
 from cli_agent_orchestrator.models.workflow_runtime import RunState, WorkflowRunResult
-from cli_agent_orchestrator.services import script_runner, workflow_journal
+from cli_agent_orchestrator.services import script_runner, secret_gate, workflow_journal
 from cli_agent_orchestrator.services.script_runner import (
     ScriptLintError,
     ScriptRunRecord,
@@ -729,10 +729,12 @@ def test_ring_memory_and_redaction_passes_stay_bounded(monkeypatch: pytest.Monke
 
     def counting(text: str):
         passes.append(len(text))
-        assert len(passes) <= 10
+        # The sum is the bound: it limits the time, because later passes are over less and
+        # less text. The count holds for this input only. Other input can need more passes.
+        assert len(passes) <= 40 and sum(passes) <= 12 * (cap + 8_192)
         return redact_secrets(text)
 
-    monkeypatch.setattr(script_runner, "redact_secrets", counting, raising=False)
+    monkeypatch.setattr(secret_gate, "redact_secrets", counting)
     cap = script_runner.WORKFLOW_SCRIPT_LOG_CAP
     ring = _RingBuffer(cap)
     # One match that spans thousands of line ends, so no cut before its value is safe.
@@ -1572,10 +1574,14 @@ async def test_cancel_drive_race_drive_yields_to_cancelled(monkeypatch: pytest.M
     ``record.cancelled`` BEFORE interpreting ``rc`` and defer to the CANCELLED
     result cancel_script_run already journaled — never overwrite it with
     FAILED.
+
+    The cancel lands while the script is running: after the spawn, before the
+    exit is read. A record that is already cancelled when the drive starts never
+    spawns at all and does not reach that check.
     """
     monkeypatch.setattr(script_runner, "_reconcile_orphans", _noop_sweep)
     proc = _FakeProcess(exit_rc=1)  # would-be FAILED if cancel had not already fired
-    _install_fake_spawn(monkeypatch, proc)
+    captured = _install_fake_spawn(monkeypatch, proc)
 
     _seed_script_run("run-race", generation="1")
     record = _make_record("run-race", process=None, generation="1")
@@ -1597,9 +1603,18 @@ async def test_cancel_drive_race_drive_yields_to_cancelled(monkeypatch: pytest.M
             record.finished_at,
         )
 
-    await _cancel_mid_flight()
+    process_wait = proc.wait
+
+    async def _wait_while_cancel_lands() -> int:
+        if not record.cancelled:
+            await _cancel_mid_flight()
+        return await process_wait()
+
+    monkeypatch.setattr(proc, "wait", _wait_while_cancel_lands)
     result = await script_runner._drive_process(record, "/tmp/wf.py", env)
 
+    assert "args" in captured, "the script must have been spawned before the cancel landed"
+    assert proc.returncode == 1
     assert result.state == RunState.CANCELLED
     assert result.kind == "cancelled"
     row = workflow_journal.get_run("run-race")

@@ -83,28 +83,20 @@ unaffected.
     Its keys are `kind`, `id` (the terminal id) and `waiting_since`.
     **`waiting_since` is approximate.** It is the first row of the latest unbroken run of
     `waiting_user_answer` rows in `launch_status_events`, counting only rows written since the
-    terminal's current launch, so a reused terminal id does not inherit an old wait. That
-    protection does not hold if the launch's own record failed to write (the write is best
-    effort), and then an old wait can be inherited. The time can be wrong in two directions.
+    terminal's current launch, so a reused terminal id does not inherit an old wait. The time
+    can be wrong in two directions.
 
     **Too early.** The wait computed from it is too long, so the real wait is at most that long.
-    Three causes:
+    Two causes:
 
-    - the failed write of the launch's own record, described above;
     - a status write was lost (a failed write is not retried), so the next question joins the
       earlier run;
     - an answer was followed at once by a new question, so no other status was recorded between
       them.
 
     **Too late, or `null`.** The wait computed from it is too short, so the real wait is at least
-    that long. Two causes:
-
-    - a server restart whose first reading is another status, such as `unknown`, which breaks the
-      run and starts the time again at the later row;
-    - the same terminal id was used before and that earlier launch was never closed, which loses a
-      status row written while the provider was still initializing (the launch record is written
-      after initialization, and the window opens at it). This happens only after a 32-bit terminal
-      id collision with an earlier unclosed launch.
+    that long. The cause is a server restart whose first reading is another status, such as
+    `unknown`, which breaks the run and starts the time again at the later row.
 
     After a restart whose first reading is `waiting_user_answer` again the time is expected to be
     kept; that is inferred from the code, not checked on a live server.
@@ -188,9 +180,11 @@ In this table, `WPATH` is `/backlog/workplaces/{workplace}`.
 | Method | Path | Result |
 |---|---|---|
 | GET | `/backlog/status` | Activation or `?workplace=SLUG` refresh status |
+| GET | `/backlog/workplaces` | The registered workplaces by name, as `{"workplaces": [{"slug": ...}]}` |
 | POST | `/backlog/workplaces` | Register the supplied `slug` and `root` |
 | GET | `WPATH` | Workplace registration |
 | GET | `WPATH/github` | Stored [GitHub facts](backlog.md#github-checks), wanted PRs and stuck items |
+| GET | `WPATH/overview` | [Every open item with what it waits for](#backlog-overview), and the last 10 done |
 | GET | `WPATH/items` | Projected items, with optional `key`, `state`, `after`, and `limit` |
 | GET | `WPATH/items/{item_id}` | One item and its check receipt |
 | GET | `WPATH/items/{item_id}/history` | Item metadata events with an `after` cursor and `limit` |
@@ -230,6 +224,16 @@ read routes and the claim are added. Items in the list and `show` also gain `lat
 | POST | `WPATH/wakes/withdraw` | Only with `backlog.wake.message` on: takes back the [message](backlog.md#waking-an-idle-conductor) that waits to be typed. `{"withdrawn": true, "wake_id": ...}`, or `false` and null when none waits. 403 for a request with a `caller_id`, or one that is not from the local operator |
 | GET | `WPATH/needs-you` | [What waits for a person](backlog.md#what-needs-you) in this workplace, as `{"items": [...]}` |
 
+`GET WPATH/needs-you?user_holds=true` lists every active user hold for
+`cao backlog answer`, as
+`{"user_holds": true, "items": [{"key": ..., "title": ..., "hold_id": ..., "ask": ...}]}`.
+The read requires direct local operator access and refuses a request with
+`caller_id`. The CLI sends a confirmed release through `POST WPATH/requests`.
+When wakes are `on` or `dry_run`, releasing a user hold requires the local operator.
+
+Without a live conductor binding, workplace status has `wake.conductor_gate`
+of `unbound`, `ended` or `missing` and `wake.conductor_action` with the binding command.
+
 With attempts active, `GET /backlog/status` adds `attempts` (`effective` or
 `read_only`), and workplace status adds `live_attempts` and `heavy_live`. An
 out-of-range setting reports `"attempts": "invalid_settings"` and otherwise
@@ -248,6 +252,57 @@ The item routes use opaque item UUIDs. Resolve display keys with the exact
 The `unpark` request takes `key`. New requests return 202 pending. A replay returns the
 stored receipt: 202 while the request is still pending, and 200 once it is
 applied or rejected. An incompatible replay or stale refresh returns 409.
+
+#### Backlog overview
+
+`GET WPATH/overview` is for a page that shows the open items and refreshes often. One read
+transaction builds the answer, so its counts and rows agree. It writes nothing, and it takes the
+access rule of the other backlog reads: the same readers, with the same scopes, as the single item.
+
+| Field | Meaning |
+|---|---|
+| `workplace`, `computed_at`, `counts` | The name, when the last refresh ran (epoch ms, or null before the first), and the number of items per state |
+| `needs_you` | Everything that waits for the user, with no cap |
+| `open` | Up to 500 items that are not `done` or `cancelled`, highest priority first, then by key |
+| `open_truncated` | True when there are more open items than that. `counts` is always complete |
+| `done` | The last 10 done items, newest first: `item_id`, `key`, `title` and `done_at` |
+
+Each open item has `item_id`, `key`, `title`, `group`, `state`, `rule`, `ready_since` and
+`park_reason` as the single item shows them, and:
+
+| Field | Meaning |
+|---|---|
+| `since` | When the item got its current `rule` (epoch ms) |
+| `ask` | What its check asks the local operator to accept, or null |
+| `dependencies`, `dependency_count` | The first 5 prerequisites that aren't done, as `key` and `title`, and how many there are |
+| `holds`, `hold_count` | The first 5 active holds, as the single item shows them, and how many there are |
+| `pull_requests` | For `github_pending` and `ci_repo_wide`, the pull requests that its check names, as `repo` and `pr`. Otherwise empty |
+| `attempt` | The live attempt's `kind`, `status`, `opened_at` and `assigned_at` (null before a worker has the task), or null |
+| `agent` | The worker's `terminal_id` and `profile`, while the task is still assigned to the worker that CAO verified and its launch is live. Otherwise null |
+| `late` | Only while [wakes](backlog.md#late-items) are active: as in the item list |
+
+`needs_you` has the rows of [`needs-you`](backlog.md#what-needs-you), in the same order, without the
+late items: their own rows show `late`. It is there with wakes off too, without the reasons that
+only a wake pass finds. A row for an item also has its `title`, and:
+
+| Field | Meaning |
+|---|---|
+| `ask` | For `person_accept`, what the check asks |
+| `approves` | For `approval_required`, how many items the approval covers |
+| `without_check` | For `approval_required`, the title of a covered item that has no check, or null. The server refuses the approval until it has one |
+
+A row has an `action` only if the server would accept that command from this reader. The local
+operator gets every command, except an approval that `without_check` blocks. With an identity
+provider, a login gets only the `release` of a hold that it filed itself, and only with write or
+admin scope. All its other rows come without `action`: the server takes a release from the filer or
+the local operator, and the other commands from the local operator only.
+
+The caps are 500 items in `open`, 5 `dependencies` and 5 `holds` on each of them, and 10 items in
+`done`. `needs_you` has no cap, so the answer grows with what waits for the user. It can also show
+a hold on the user that the single item leaves out, because that read stops at 200 holds.
+
+Titles, asks, reasons, groups and hold texts were written by people or agents. Show them as
+plain text.
 
 ### Profiles, providers, and settings
 
@@ -440,6 +495,68 @@ See [Skills](skills.md) for discovery, installation, and catalog behavior.
   if you need a different order.
 - `/terminals/{terminal_id}*` inspects terminals, sends input or keys, reads
   output and working-directory state, exits providers, and deletes terminals.
+- `GET /terminals/{terminal_id}` returns 404 only when the terminal has no stored
+  row. A row that exists but cannot be read is a 500 whose `detail` names the
+  terminal and the column, so do not treat it as a deleted terminal. That covers a
+  JSON column that does not parse, a `last_active` that is not a timestamp, and a
+  value the response model refuses. Some damaged values read as unset instead, and a
+  few give a 500 without those names; both are listed below. For the first two, these routes under
+  `/terminals/{terminal_id}` answer the same 500: `/output`, `/input`, `/key`,
+  `/exit`, `/reattach`, `/siblings`, `/working-directory`, `/answer-options`,
+  `/answer`, `/inbox/messages/read` and `DELETE`. `/ws` rejects the handshake with it.
+  `/reattach` does so for any such column, even one it does not use itself, because
+  reading the terminal's status afterwards needs the whole row.
+  `initial_delivery` is the exception: a damaged one fails only the routes that return
+  it, which are `GET /terminals/{terminal_id}` and the three `PATCH` routes below. CAO
+  replaces a damaged `initial_delivery` when `cao-server` starts, when a create with
+  the same idempotency key is repeated, or when a delivery that still runs ends.
+  - What `GET /terminals/{terminal_id}` makes of a stored value depends on the column.
+    SQL `NULL` always reads as unset (the field is `null`, no error), and so does JSON
+    `null`, except in `initial_delivery`:
+
+    | Column | Also reads as unset | Named 500 |
+    |---|---|---|
+    | `allowed_tools`, `group` | an empty string or empty BLOB | text or a BLOB that does not parse; JSON that is not a list of strings |
+    | `metadata` | an empty string or empty BLOB | text or a BLOB that does not parse; JSON that is not an object |
+    | `delegate_tools` | any BLOB, whatever it holds | text that does not parse, an empty string included; JSON that is not a list of strings |
+    | `initial_delivery` | nothing else | text that does not parse, an empty string included; JSON that is not an object, `null` included; any BLOB |
+    | `memory_briefing` | any BLOB, whatever it holds | text that does not parse, an empty string included; JSON that is not an object |
+    | `deferred_init_failure` | any BLOB, whatever it holds; JSON that is not an object | text that does not parse, an empty string included |
+    | `last_active` | nothing else | an empty string, any other text that is not a timestamp, a number, any BLOB |
+
+    So a damaged value can hide: a terminal whose `deferred_init_failure` is a BLOB does
+    not look failed.
+  - `PATCH .../description`, `.../group` and `.../metadata` save the change, then
+    answer 500 when a JSON column they did not just set does not parse, or when the
+    response model refuses the row, so a 500 there does not mean that nothing changed. A damaged
+    `last_active` is the exception for `group` and `metadata`: they answer 500
+    without saving, and `detail` does not say which column is damaged. `description`
+    saves in that case too.
+  - These routes also answer 500, but do not name the column: `GET .../memory-context`
+    for a damaged `last_active` (malformed JSON does not fail it), and `GET /sessions/{session_name}/terminals` and `GET /needs-you`
+    for a damaged `last_active` or `deferred_init_failure` of any terminal they list
+    (an empty `deferred_init_failure` reads as unset there). `GET /needs-you` sends no `detail` at all.
+  - A few extreme values are still a 500, but `detail` does not name both the terminal
+    and its column as above, or there is no `detail`:
+    - A `last_active` with a UTC offset that moves it outside the years 1 to 9999, such as
+      `0001-01-01 00:00:00+05:00`. Any other impossible date, such as year 10000 or
+      month 13, gives the named error.
+    - A value of type TEXT that is not valid UTF-8, in any column. SQLite cannot return the row,
+      so `PATCH .../group` and `.../metadata` save nothing, and `GET /needs-you` answers 503.
+      The same bytes stored as a BLOB follow the table above; in `last_active` they
+      make `GET /needs-you` a 500 without `detail`, not a 503.
+    - An object in `metadata`, `initial_delivery`, `deferred_init_failure` or `memory_briefing`
+      nested too deep to send back but not too deep to parse (300 to 9,000 levels in a test on
+      Python 3.12). It is a 500 without `detail` on the routes that send the column back.
+      Deeper JSON (30,000 levels in the same test) does not parse, and gives the named error.
+  - Some routes still answer 404 for malformed text in a row that exists:
+    `POST .../inbox/messages` for `last_active` (a number or a BLOB there is a 500;
+    either way no message is stored, so a worker cannot reply to a supervisor whose
+    `last_active` is damaged), and `GET` and
+    `DELETE /sessions/{session_name}` for `last_active` or `deferred_init_failure` of
+    any terminal in the session. `/input`, `/exit` and `/output?mode=last` answer 404
+    when the stored provider is unknown, or when the stored `engine` of a Kiro
+    terminal is.
 - `POST /terminals/{terminal_id}/reattach` (tmux) re-attaches a live terminal's
   output pipeline (FIFO reader, `pipe-pane`, status primed from the visible pane)
   without restarting the server, for a window whose pipe is gone, e.g. one an
@@ -466,6 +583,16 @@ See [Skills](skills.md) for discovery, installation, and catalog behavior.
   meanwhile, whatever `status` says), `true` after, `null` for other providers
   and for Kiro terminals older than the record. See
   [Kiro CLI](kiro-cli.md).
+- Terminal responses carry `launch_uid`, a random UUID for the launch that made
+  the terminal. A terminal id can be used again later; a `launch_uid` never is.
+  It is also in `GET /sessions/{session_name}/terminals`, in
+  [Terminal lineage](#terminal-lineage) and in `cao session status`. It is
+  `null` (unknown) for a terminal made before the field existed. CAO saves the
+  launch in the same step as the terminal, before it starts the agent CLI. If it
+  cannot save it, it does not start the agent, and the create answers `500` with
+  `CAO could not save this launch in its database, so it did not start the agent:`
+  and the database error, after the usual `Failed to create session:` or
+  `Failed to create terminal:`.
 - Terminal responses carry `delegate_tools`, the terminal's recorded delegation
   ceiling. `POST /sessions/{session_name}/terminals` requires `caller_id` (403
   without it) and checks the requested `allowed_tools` (client string or profile
@@ -668,9 +795,12 @@ it started. It reads the `spawn_edges` lineage that every launch records (see
 | `down` | `true` | Include the launches this one started, their children, and so on. |
 | `depth` | `10` | Levels to walk in each direction, from `1` to `25`. Anything else is a `422`. |
 
-The root is the terminal id's newest open launch, or its newest launch when
-none is open, so an agent that has ended still shows its team. A terminal id
-with no launch record is a `404`.
+The root is the launch that the terminal's record names (its `launch_uid`),
+also when that launch has ended: an older open launch of the same terminal id
+is not used instead. When there is no terminal record, or it has no
+`launch_uid`, the root is the terminal id's newest open launch, or its newest
+launch when none is open. So an agent that has ended still shows its team. A
+terminal id with no launch record is a `404`.
 
 The response is `{"root", "nodes", "truncated"}`. `root` is the root node's
 `id`. `nodes` is a flat list, ordered by `level` and then by launch. Siblings
@@ -681,20 +811,29 @@ apply to its kind is `null`:
   `null`.
 - `level`: `0` at the root, `1` for its children and `-1` for its parent.
 - `kind`, one of:
-  - `launch`: one launch, with `launch_id`, `terminal_id`, `run_id`,
+  - `launch`: one launch, with `launch_id`, `launch_uid`, `terminal_id`, `run_id`,
     `primitive`, `parent_source`, `root_reason`, `session_name`,
-    `target_name`, `provider`, `started_at`, `ended_at`, `end_reason`,
-    `alive` and `has_edge`. `primitive` says how the launch was started, one
+    `target_name`, `provider`, `started_at`, `start_confirmed_at`, `ended_at`,
+    `end_reason`, `alive` and `has_edge`. `primitive` says how the launch was started, one
     of the values in [section 4.3 of the design](design/data-foundation-p0.md#43-primitive).
     `root_reason` says why a launch with no parent is a root (`operator`,
     `scheduled_flow`, `remote_inbound` or `unknown`), and is `null` for a
-    launch that has a parent.
+    launch that has a parent. `launch_uid` is the launch's random UUID, or `null`
+    for a launch recorded before the field existed.
   - `run`: the workflow run that a step hangs under when no terminal started
     it, with `run_id`.
   - `unresolved`: a parent terminal that the child's edge names without a
     launch, with `terminal_id` and `reason` `unknown`. The parent had no open
     launch when the child was created. Its terminal id can have other launches,
     so the route on that id may still return a team. The walk up stops there.
+
+A launch is recorded before its agent CLI starts, so one that is still starting
+is in the result with `alive` `true`. One that failed to start stays in the
+result with `end_reason` `launch_failed`. `start_confirmed_at` is when CAO saw
+the agent ready. A launch that has a `launch_uid`, but no `start_confirmed_at`
+and no `ended_at`, is still starting, or the server stopped or the create
+request was cancelled while it was starting. CAO does not know then whether the
+agent came up.
 
 A launch with no edge of its own has `has_edge` `false`. Its edge was pruned
 after `data_foundation.spawn_edges.retention_days`, it was recorded before
@@ -856,9 +995,13 @@ more than 16 paths, or `produces` with `use_worktree` or `reuse_terminal_id` ret
   in-band provider refusals (`provider_error` -> 502), declared files that
   fail their check (`produces_failed` -> 502), and timeouts (`timeout` ->
   504); callers branch on `kind`, not the numeric status alone. A reused Kiro
-  terminal (`reuse_terminal_id`) whose identity check is still running answers
-  `identity_pending` -> 409 with `retryable: true`: nothing was typed, so retry
-  the same call once it is ready.
+  terminal (`reuse_terminal_id`) whose identity check is still running, or whose
+  screen hides the row that names the agent, answers `identity_pending` -> 409
+  with `retryable: true`: nothing was typed, so retry the same call once it is
+  ready. One that now runs another agent, for example plan mode, answers
+  `agent_changed` -> 409 with `retryable: false`: nothing was typed, and a person
+  has to switch the agent back first. See
+  [Kiro CLI](kiro-cli.md#troubleshooting), item 7.
 - `GET /handoff-results/{job_id}` retrieves the persisted record for that
   `job_id`. `state` is one of `running` (step still in progress), `completed`
   (result in `last_message`), or `error` (failure in `error_message`). `404`
@@ -968,7 +1111,16 @@ The spec-route scope checks apply when authentication is enabled.
   step is then bounded by that terminal's recorded delegation ceiling. It is persisted on
   the run's journal row, so a resume re-binds to the original caller. A script-tier
   `POST /terminals/run-step` whose run has no live record (server restarted) is
-  refused with 403.
+  refused with 403. When authentication is enabled, the script sends the run token
+  the server gave it (`CAO_WORKFLOW_RUN_TOKEN`) as its bearer. That token is valid
+  on this route only and for its own run and generation only: a request that names
+  another run is refused with 403, and a token that is no longer valid (the script
+  exited, the run was cancelled or resumed, or the server restarted) with 401. Under
+  a run token the body cannot change the caller either: a `caller_id` other than the
+  run's own starter, a `caller_ceiling` on a run that has a starter, and the handoff
+  fields (`orchestration_type`, `delegation_message`, `claim_id`, `job_id`) are
+  refused with 403. See
+  [Servers with API authentication](workflow-scripts-authoring-guide.md#servers-with-api-authentication).
 - `POST /workflows/runs:submit` starts a run **asynchronously**: it returns `202` with
   `{run_id, state, links}` as soon as the run is durably journaled, then drives the run in
   the background. The `links` map always carries `self`/`status`/`result`/`cancel`;
@@ -1020,7 +1172,8 @@ The spec-route scope checks apply when authentication is enabled.
      `cao workflow result <run_id>`, `GET /workflows/runs` and the result that MCP
      `workflow_wait` returns still show the row's non-terminal state, and
      `cao workflow events` keeps following the run. Ctrl-C stops `cao workflow wait`
-     or `cao workflow events` without cancelling the run.
+     or `cao workflow events` without cancelling the run, and so does
+     `--timeout <seconds>` on `cao workflow wait`.
   2. Note the terminal state now. It is held only in memory: after a restart the
      status route reads the row again and reports the run as running.
   3. Cancel and delete are refused until a restart: `cao workflow cancel` answers
@@ -1028,7 +1181,8 @@ The spec-route scope checks apply when authentication is enabled.
      /workflows/runs/{run_id}` answers `409` because the row is not.
   4. Fix what made the write fail (the logged error names it), then restart
      cao-server. Until step 5, the status route reports the run as running, so
-     `cao workflow wait` on it polls until you press Ctrl-C.
+     `cao workflow wait` on it polls until you press Ctrl-C or its `--timeout`
+     expires.
   5. Cancel the run. The row is marked `cancelled`, even for a run that had
      completed, and the status and result routes then agree.
      - Script run: `cao workflow cancel <run_id>` marks the row `cancelled` at any
@@ -1326,6 +1480,8 @@ WebSocket close frame. The handler uses these server-side refusal codes:
 - `4403`: the browser Origin is not allowed.
 - `4401`: authentication is enabled and the token is missing, invalid, or
   grants neither `cao:write` nor `cao:admin`.
+- `4409`: the Kiro terminal's deferred initialization failed and CAO reclaimed
+  its untrusted runtime.
 
 After the connection is accepted:
 

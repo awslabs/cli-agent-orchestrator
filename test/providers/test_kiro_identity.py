@@ -636,16 +636,14 @@ class TestKiroAgentDefined:
 
 
 class TestKiroAgentDirs:
-    def test_workspace_install_home_and_kiro_home_are_searched(self, tmp_path, monkeypatch):
+    def test_install_home_and_kiro_home_are_searched(self, tmp_path, monkeypatch):
         monkeypatch.setenv("HOME", str(tmp_path / "home"))
         monkeypatch.setenv("KIRO_HOME", str(tmp_path / "server-kiro"))
         dirs = kiro_agent_dirs(
-            str(tmp_path / "repo"),
             tmp_path / "installed",
             {"KIRO_HOME": str(tmp_path / "pane-kiro")},
         )
         assert dirs == [
-            tmp_path / "repo" / ".kiro" / "agents",
             tmp_path / "installed",
             tmp_path / "home" / ".kiro" / "agents",
             tmp_path / "pane-kiro" / "agents",
@@ -656,7 +654,7 @@ class TestKiroAgentDirs:
         """kiro-cli reads a relative KIRO_HOME as ~/.kiro, which is already searched."""
         monkeypatch.setenv("HOME", str(tmp_path))
         monkeypatch.setenv("KIRO_HOME", "relative/kiro")
-        dirs = kiro_agent_dirs(str(tmp_path), tmp_path / ".kiro" / "agents")
+        dirs = kiro_agent_dirs(tmp_path / ".kiro" / "agents")
         assert dirs == [tmp_path / ".kiro" / "agents"]
 
 

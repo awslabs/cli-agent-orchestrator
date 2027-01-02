@@ -92,6 +92,11 @@ class TerminalBackend(ABC):
     multiplexer APIs.
     """
 
+    #: Whether the program in front of a pane tells how a launch is going. If
+    #: False, the shell in front never ends a start, and another program in
+    #: front never proves one. An exit is then seen only after the start.
+    foreground_shows_start = True
+
     # --- Session lifecycle ---
 
     @abstractmethod
@@ -421,7 +426,8 @@ class TerminalBackend(ABC):
                 nothing load-bearing from it (see codex._find_config_rejection).
             input_pane: If True, return ``""`` when ``send_keys`` would type into
                 another pane than the one read here, as in a tmux window that a person
-                has split. The herdr backends ignore it.
+                has split, and only then: a screen without text gives a line break.
+                The herdr backends ignore it.
 
         Returns:
             Terminal output as a string

@@ -121,6 +121,16 @@ def _intent_actor(request: Request) -> Principal:
     return Principal(identity, "authenticated", "http")
 
 
+def _may_write_as(request: Request, scopes: list[str]) -> Principal | None:
+    """Who a write by this reader would be recorded as, or None if it would be refused."""
+    if auth.SCOPE_WRITE not in scopes and auth.SCOPE_ADMIN not in scopes:
+        return None
+    try:
+        return _intent_actor(request)
+    except HTTPException:
+        return None
+
+
 def _value(adapter: TypeAdapter[T], value: object) -> T:
     try:
         return adapter.validate_python(value, strict=True)
@@ -220,6 +230,11 @@ def _router(loop: RefreshLoop | None) -> APIRouter:
         )
         return JSONResponse(result, status_code=201 if created else 200)
 
+    @router.get("/workplaces", dependencies=[READ])
+    def workplaces(request: Request):
+        _read_access(request)
+        return _call(engine.workplaces)
+
     @router.get(WPATH, dependencies=[READ])
     def workplace_info(request: Request, workplace: str):
         _read_access(request)
@@ -229,6 +244,12 @@ def _router(loop: RefreshLoop | None) -> APIRouter:
     def github(request: Request, workplace: str):
         _read_access(request)
         return _call(engine.github, _value(SLUG_ADAPTER, workplace))
+
+    @router.get(WPATH + "/overview")
+    def overview(request: Request, workplace: str, scopes: list[str] = READ):
+        _read_access(request)
+        slug = _value(SLUG_ADAPTER, workplace)
+        return _call(engine.overview, slug, reader=_may_write_as(request, scopes))
 
     @router.get(WPATH + "/items", dependencies=[READ])
     def items(
@@ -458,9 +479,14 @@ def _router(loop: RefreshLoop | None) -> APIRouter:
                 return _call(engine.wake_withdraw, _value(SLUG_ADAPTER, workplace))
 
         @router.get(WPATH + "/needs-you", dependencies=[READ])
-        def needs_you(request: Request, workplace: str):
-            _read_access(request)
-            return _call(engine.needs_you, _value(SLUG_ADAPTER, workplace))
+        def needs_you(request: Request, workplace: str, user_holds: bool = False):
+            if user_holds:
+                if "caller_id" in request.query_params:
+                    raise HTTPException(403, "advisory local operator required")
+                _operator(request)
+            else:
+                _read_access(request)
+            return _call(engine.needs_you, _value(SLUG_ADAPTER, workplace), user_holds=user_holds)
 
     @router.get(WPATH + "/conductor", dependencies=[READ])
     def conductor_info(request: Request, workplace: str):

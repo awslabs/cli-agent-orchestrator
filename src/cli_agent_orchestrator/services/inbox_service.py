@@ -42,6 +42,7 @@ from cli_agent_orchestrator.constants import (
     INBOX_SUBMIT_CONFIRMATION,
     INBOX_SUBMIT_MAX_RESUBMITS,
     INBOX_SWEEP_FANOUT,
+    INBOX_TYPING_MAX_QUIET_TIMES,
     INBOX_TYPING_QUIET_SECONDS,
 )
 from cli_agent_orchestrator.models.inbox import (
@@ -273,8 +274,9 @@ class InboxService:
         # and is not reaped: terminal ids are bounded by session lifecycle.
         self._delivery_locks_guard = threading.Lock()
         self._delivery_locks: Dict[str, threading.Lock] = {}
-        # The last message held for a typing person, per terminal, to log it only once.
-        self._held_message: Dict[str, int] = {}
+        # The last message held for a typing person, per terminal: its id, the time from which
+        # its wait counts, and whether the end of that wait is logged.
+        self._held_message: Dict[str, Tuple[int, float, bool]] = {}
         # Created on first use by deliver_pending_in_background.
         self._background_pool_guard = threading.Lock()
         self._background_pool: Optional[ThreadPoolExecutor] = None
@@ -374,6 +376,7 @@ class InboxService:
         report_to_sender: Optional[int] = None,
         hand_off: Optional[DeliveryHandOff] = None,
         wait_for_lock: bool = True,
+        deferred_pane_hold_check: Optional[Callable[[str], None]] = None,
     ) -> int:
         """Deliver what waits for a ready terminal: one paste, of one or several messages.
 
@@ -388,6 +391,14 @@ class InboxService:
         With ``wait_for_lock=False``, for a caller on the event loop, a delivery lock
         that is not free also gives DELIVERY_DEFERRED, at once. Nothing is read then,
         so this result does not say that a message waits.
+
+        ``deferred_pane_hold_check`` replaces the blocking clear-pane check when the
+        readiness gate is closed. The herdr TUI event reader uses it to schedule that
+        read off its asyncio loop; the tmux and herdr-app paths keep the synchronous
+        check because their deliveries already run on worker threads.
+        The scheduled read normally runs after this attempt has ended its retry mark, so
+        while the terminal stays busy a herdr TUI event does not write the 10-minute
+        warning of a hold. A delivery that reads inline does: in practice the next sweep.
 
         Status comes from the StatusMonitor (the event-driven source of truth).
         Delivery normally happens on IDLE/COMPLETED; providers that accept input
@@ -450,6 +461,7 @@ class InboxService:
                     on_outcome=on_outcome,
                     report_to_sender=report_to_sender,
                     hand_off=hand_off,
+                    deferred_pane_hold_check=deferred_pane_hold_check,
                 )
             finally:
                 # Only the attempt that got the lock may end the retry it marked.
@@ -469,6 +481,7 @@ class InboxService:
         on_outcome: Optional[OutcomeCallback] = None,
         report_to_sender: Optional[int] = None,
         hand_off: Optional[DeliveryHandOff] = None,
+        deferred_pane_hold_check: Optional[Callable[[str], None]] = None,
     ) -> int:
         """Return 0 if empty or failed, DELIVERY_DEFERRED if deferred, or the delivered count.
 
@@ -528,7 +541,10 @@ class InboxService:
                 ):
                     eager_eligible = False
             if not eager_eligible:
-                end_pane_hold_if_clear(terminal_id)
+                if deferred_pane_hold_check is None:
+                    end_pane_hold_if_clear(terminal_id)
+                else:
+                    deferred_pane_hold_check(terminal_id)
                 return DELIVERY_DEFERRED
             eager = True
 
@@ -552,7 +568,8 @@ class InboxService:
             return DELIVERY_DEFERRED
 
         # Before the first step with an effect: a held message is left as it is.
-        if self._person_is_typing(terminal_id, messages[0].id):
+        waits = self._person_is_typing(terminal_id, messages[0].id)
+        if waits:
             return DELIVERY_DEFERRED
 
         if not eager and list_open_message_edges([messages[0].id]):
@@ -594,7 +611,9 @@ class InboxService:
         typed = combined = batch[0].message
         try:
             typed = _text_to_type(batch[0], now)
-            if confirm:
+            # None: the box can't be read, so the message goes alone. A second look could show
+            # a draft, and the message would go into it all the same.
+            if confirm and waits is not None:
                 batch = self._next_batch(terminal_id, batch[0], now, tag)
         except Exception as exc:  # noqa: BLE001 - the stored text is still deliverable
             logger.warning(f"Could not prepare what waits for {terminal_id}: {exc}")
@@ -843,11 +862,10 @@ class InboxService:
         sent_at = status_monitor.last_input_at(terminal_id)
         if sent_at is None or sent_at > typed_at:  # a key or a direct send since, not ours
             return False
-        return time.monotonic() - sent_at < INBOX_SUBMIT_CONFIRM_TIMEOUT
+        return time.monotonic() < sent_at + INBOX_SUBMIT_CONFIRM_TIMEOUT
 
-    @staticmethod
     def _next_batch(
-        terminal_id: str, first: InboxMessage, now: datetime, tag: str
+        self, terminal_id: str, first: InboxMessage, now: datetime, tag: str
     ) -> List[InboxMessage]:
         """The oldest waiting messages that may share one paste; ``first`` alone if none may.
 
@@ -858,7 +876,9 @@ class InboxService:
         turn (#1936), so a question has a turn of its own.
 
         Only where captures show the input box, and only into an empty one: then
-        a lost Enter can be told from a draft that was there before.
+        a lost Enter can be told from a draft that was there before. A draft also
+        starts the time of a held message again (``_person_is_typing``), because
+        this send can still fail, and the message then waits again.
         """
         if not _can_share_a_turn(first, now) or get_backend().batches_inbox_messages() is not True:
             return [first]
@@ -876,17 +896,25 @@ class InboxService:
             if size > INBOX_BATCH_MAX_CHARS:
                 break
             batch.append(message)
-        if len(batch) < 2 or terminal_service.input_box_is_empty(terminal_id) is not True:
+        if len(batch) < 2:
             return [first]
-        return batch
+        empty = terminal_service.input_box_is_empty(terminal_id)
+        held, _, logged = self._held_message.get(terminal_id, (None, 0.0, False))
+        if empty is False and held == first.id:
+            self._held_message[terminal_id] = (first.id, time.monotonic(), logged)
+        return batch if empty is True else [first]
 
-    def _person_is_typing(self, terminal_id: str, message_id: int) -> bool:
-        """Whether a person used the terminal's window just now, and may have a draft there.
+    def _person_is_typing(self, terminal_id: str, message_id: int) -> Optional[bool]:
+        """Whether a message waits: a person used the window just now, and may have a draft there.
 
         A paste would join that draft, and its Enter would submit both. A box that is
         known to be empty holds no draft, if it is in the pane that gets the paste. One that
-        cannot be read may hold one. ``message_id`` is the message that has to wait: the log
-        names it once.
+        cannot be read may hold one: ``message_id`` then waits for a limited time, see
+        INBOX_TYPING_MAX_QUIET_TIMES. It counts from the first check that holds the message,
+        and again from each check that sees a draft, or another pane that gets the paste.
+        The log names the message once when its wait starts, and once more if the limit ends it.
+
+        None if only that limit ends the wait: the box may still hold a draft.
         """
         backend = get_backend()
         # A backend with an event inbox cannot tell: spare it the read of the database.
@@ -906,10 +934,13 @@ class InboxService:
                 type(exc).__name__,
             )
             return False
-        if terminal_service.input_box_is_empty(terminal_id, input_pane=True):
+        empty = terminal_service.input_box_is_empty(terminal_id, input_pane=True)
+        if empty:
             return False
-        if self._held_message.get(terminal_id) != message_id:
-            self._held_message[terminal_id] = message_id
+        now = time.monotonic()
+        held, since, logged = self._held_message.get(terminal_id, (None, now, False))
+        if held != message_id:
+            since, logged = now, False
             logger.info(
                 "Message %s waits: a person used the window of terminal %s in the last %s s, "
                 "and its input box is not known to be empty",
@@ -917,7 +948,19 @@ class InboxService:
                 terminal_id,
                 INBOX_TYPING_QUIET_SECONDS,
             )
-        return True
+        elif empty is False:
+            since = now
+        over = now - since >= INBOX_TYPING_MAX_QUIET_TIMES * INBOX_TYPING_QUIET_SECONDS
+        if over and not logged:
+            logger.info(
+                "Message %s waits no longer: for %d s no check saw a draft, and CAO cannot read "
+                "the input box of terminal %s",
+                message_id,
+                now - since,
+                terminal_id,
+            )
+        self._held_message[terminal_id] = (message_id, since, logged or over)
+        return None if over else True
 
     def _put_back(
         self, terminal_id: str, messages: List[InboxMessage], report: OutcomeCallback

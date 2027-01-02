@@ -351,6 +351,7 @@ pub(crate) const DISPLAY_ORDER: [CommandId; COMMAND_COUNT] = [
     CommandId::BacklogCloseAttempt,
     CommandId::BacklogWakes,
     CommandId::BacklogNeedsYou,
+    CommandId::BacklogAnswer,
     CommandId::ConductorBacklogSet,
     CommandId::ConductorBacklogClear,
     CommandId::TerminalRestore,
@@ -379,6 +380,7 @@ pub(crate) const DISPLAY_ORDER: [CommandId; COMMAND_COUNT] = [
     CommandId::WorkflowWait,
     CommandId::WorkflowValidate,
     CommandId::WorkplaceInit,
+    CommandId::WorktreesClean,
 ];
 
 // Count the variants where they are declared, preserving the array's compile-time length check.
@@ -671,6 +673,7 @@ command_ids! {
     BacklogCloseAttempt,
     BacklogWakes,
     BacklogNeedsYou,
+    BacklogAnswer,
     ConductorBacklogSet,
     ConductorBacklogClear,
 
@@ -731,6 +734,8 @@ command_ids! {
     WorkflowValidate,
     /// `cao workplace init`
     WorkplaceInit,
+    /// `cao worktrees clean`
+    WorktreesClean,
 }
 
 /// The one place a command's row is written.
@@ -2293,6 +2298,15 @@ fn entry(id: CommandId) -> Command {
             params: &[],
             handoff_reason: None,
         },
+        CommandId::BacklogAnswer => Command {
+            id: CommandId::BacklogAnswer,
+            parent: Some("backlog"),
+            leaf_name: "answer",
+            summary: "Review and release holds that are waiting for you.",
+            policy: Policy::Hidden,
+            params: &[],
+            handoff_reason: None,
+        },
         CommandId::ConductorBacklogSet => Command {
             id: CommandId::ConductorBacklogSet,
             parent: Some("conductor backlog"),
@@ -2470,6 +2484,7 @@ fn entry(id: CommandId) -> Command {
             policy: Policy::Handoff,
             params: &[
                 Param { name: "run_id", required: true, kind: ParamKind::Text },
+                Param { name: "--timeout", required: false, kind: ParamKind::Text },
                 Param { name: "--json", required: false, kind: ParamKind::Flag },
             ],
             handoff_reason: Some(
@@ -2547,6 +2562,16 @@ fn entry(id: CommandId) -> Command {
             policy: Policy::Hidden,
             params: &[],
             handoff_reason: None,
+        },
+        CommandId::WorktreesClean => Command {
+            id: CommandId::WorktreesClean,
+            parent: Some("worktrees"),
+            leaf_name: "clean",
+            summary: "List leftover CAO worktrees, or remove them with --yes.",
+            policy: Policy::Hidden,
+            params: &[Param { name: "--yes", required: false, kind: ParamKind::Flag }],
+            handoff_reason: None,
+            // HIDE: local git operation, no HTTP route; destructive without --yes guard in TUI
         },
     }
 }
@@ -2847,6 +2872,7 @@ mod tests {
                     CommandId::BacklogCloseAttempt => CommandId::BacklogCloseAttempt,
                     CommandId::BacklogWakes => CommandId::BacklogWakes,
                     CommandId::BacklogNeedsYou => CommandId::BacklogNeedsYou,
+                    CommandId::BacklogAnswer => CommandId::BacklogAnswer,
                     CommandId::ConductorBacklogSet => CommandId::ConductorBacklogSet,
                     CommandId::ConductorBacklogClear => CommandId::ConductorBacklogClear,
                     CommandId::WorkflowApprove => CommandId::WorkflowApprove,
@@ -2867,6 +2893,7 @@ mod tests {
                     CommandId::WorkflowWait => CommandId::WorkflowWait,
                     CommandId::WorkflowValidate => CommandId::WorkflowValidate,
                     CommandId::WorkplaceInit => CommandId::WorkplaceInit,
+                    CommandId::WorktreesClean => CommandId::WorktreesClean,
                 }
             }
 
@@ -3009,6 +3036,7 @@ mod tests {
                 CommandId::BacklogCloseAttempt,
                 CommandId::BacklogWakes,
                 CommandId::BacklogNeedsYou,
+                CommandId::BacklogAnswer,
                 CommandId::ConductorBacklogSet,
                 CommandId::ConductorBacklogClear,
                 CommandId::TerminalRestore,
@@ -3037,6 +3065,7 @@ mod tests {
                 CommandId::WorkflowWait,
                 CommandId::WorkflowValidate,
                 CommandId::WorkplaceInit,
+                CommandId::WorktreesClean,
             ]
             .into_iter()
             .map(identity)

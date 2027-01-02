@@ -134,14 +134,25 @@ ENUM_SUBSET_ALLOWLIST = {
         "PROCESSING, UNKNOWN",
     ): "not-yet-settled pair: UNKNOWN is treated as still-starting, not as done",
     # ---- input refusals the inbox keeps pending ----
-    # TerminalInputBlockedReason has four members. The two named are the refusals
-    # a later delivery can clear; PROVIDER_ERROR and INIT_FAILED are permanent, and
-    # a member added later is failed too until someone decides it is transient.
+    # TerminalInputBlockedReason has five members. The two named are the refusals
+    # a later delivery can clear; PROVIDER_ERROR, INIT_FAILED and AGENT_CHANGED are
+    # permanent, and a member added later is failed too until someone decides it is
+    # transient.
     (
         "cli_agent_orchestrator/services/inbox_service.py",
         "TerminalInputBlockedReason",
         "IDENTITY_PENDING, WAITING_USER_ANSWER",
     ): "transient refusals (#896, #1074): a dialog closes, an identity check completes",
+    (
+        "cli_agent_orchestrator/services/terminal_service.py",
+        "TerminalInputBlockedReason",
+        "AGENT_CHANGED, IDENTITY_PENDING",
+    ): "the Kiro header refusals (#1135): no prompt is open, so the text names none",
+    (
+        "cli_agent_orchestrator/api/main.py",
+        "TerminalInputBlockedReason",
+        "AGENT_CHANGED, IDENTITY_PENDING",
+    ): "the Kiro header refusals (#1135): a conflict with the terminal, not a timeout",
     # ---- workflow / run state ----
     # RunState has four members (RUNNING, COMPLETED, FAILED, CANCELLED). Each
     # subset below is the complement of RUNNING in some combination, which is
@@ -165,7 +176,7 @@ ENUM_SUBSET_ALLOWLIST = {
         "cli_agent_orchestrator/services/workflow_service.py",
         "RunState",
         "CANCELLED, COMPLETED, FAILED",
-    ): "every terminal RunState (the complement of RUNNING)",
+    ): (2, "every terminal RunState (the complement of RUNNING)"),
     (
         "cli_agent_orchestrator/services/workflow_service.py",
         "RunState",

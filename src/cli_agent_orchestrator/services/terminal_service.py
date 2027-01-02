@@ -47,7 +47,7 @@ from typing import (
 
 import requests
 from pydantic import ValidationError
-from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import OperationalError, SQLAlchemyError
 
 from cli_agent_orchestrator.backends.base import (
     InputNotSentError,
@@ -65,18 +65,17 @@ from cli_agent_orchestrator.clients.database import delete_terminals_by_session 
 from cli_agent_orchestrator.clients.database import (
     LAUNCH_TARGET_KINDS,
     SPAWN_PRIMITIVES,
+    LaunchInput,
     SpawnEdgeInput,
+    TerminalRecordCorruptError,
     close_open_edges_for_terminal,
+    confirm_launch_started,
     count_runtime_allocated_terminals,
     create_inbox_message,
 )
-from cli_agent_orchestrator.clients.database import create_launch_record as db_create_launch_record
 from cli_agent_orchestrator.clients.database import create_terminal as db_create_terminal
 from cli_agent_orchestrator.clients.database import delete_idempotency_key
 from cli_agent_orchestrator.clients.database import delete_terminal as db_delete_terminal
-from cli_agent_orchestrator.clients.database import (
-    finalize_launch_record_if_terminal_gone as db_finalize_launch_record_if_terminal_gone,
-)
 from cli_agent_orchestrator.clients.database import (
     finalize_launch_records as db_finalize_launch_records,
 )
@@ -131,6 +130,7 @@ from cli_agent_orchestrator.models.kiro_engine import (
     resolve_kiro_engine,
 )
 from cli_agent_orchestrator.models.provider import ProviderType
+from cli_agent_orchestrator.models.provider_context import validate_profile_context
 from cli_agent_orchestrator.models.terminal import (
     ProviderExitedInputBlockedError,
     Terminal,
@@ -801,25 +801,18 @@ def _failed_replay_error(
         get_terminal(terminal_id)
     except ValueError:
         return IdempotentCreateFailed(message)
+    except TerminalRecordCorruptError as exc:
+        # The row exists, so it was retained, but a DELETE reads it and fails too.
+        return IdempotentCreateFailed(
+            f"{message}; its terminal record was retained but cannot be deleted until it "
+            f"is repaired: {exc}",
+            terminal_id=terminal_id,
+        )
     return IdempotentCreateFailed(
         f"{message}; its terminal record was retained because provider cleanup was "
         "deferred: delete it using this terminal_id",
         terminal_id=terminal_id,
     )
-
-
-class TerminalRecordCorruptError(Exception):
-    """A stored terminal row exists but does not satisfy the ``Terminal`` model.
-
-    Review on PR #634. Raised in place of the bare pydantic
-    ``ValidationError`` so the failure cannot be mistaken for a client error:
-    ``ValidationError`` subclasses ``ValueError``, so letting it escape would
-    surface as 400 from ``create_session`` and 404 from
-    ``create_terminal_in_session`` -- both of which blame the caller for a
-    corrupt server-side row. As a plain ``Exception`` it reaches each
-    endpoint's catch-all and is reported as a 500, which is what a
-    server-data fault is, and needs no new ``except`` arm to do it.
-    """
 
 
 # Upper bound (bytes) on a single offset-ranged read of a terminal log
@@ -882,13 +875,6 @@ def _classify_launch_target_kind(
     return "installed"
 
 
-# Issue #1082, provisional: the end reason of a launch whose terminal row a
-# teardown removed before the launch record existed. That teardown had nothing
-# to stamp and its own reason is no longer known, so CAO closes the record as
-# its own cleanup of state nobody owns any more.
-_UNSTAMPED_TEARDOWN_END_REASON = "stale_cleanup"
-
-
 def _terminal_parent_payload(edge: SpawnEdgeInput) -> Dict[str, Any]:
     """The ``parent`` object of a ``terminal.created`` event (``TerminalParent``)."""
     return {
@@ -901,34 +887,22 @@ def _terminal_parent_payload(edge: SpawnEdgeInput) -> Dict[str, Any]:
     }
 
 
-def _record_launch_best_effort(**values: Any) -> Optional[int]:
-    """Write issue #1082's content-free launch record. Never raises or blocks.
+class LaunchNotSavedError(RuntimeError):
+    """The terminal row and its launch record could not be written, so nothing was started."""
 
-    Returns the new record's id, or None if nothing was written. A failure
-    here must never fail or alter the launch it describes.
-    ``db_create_launch_record`` already swallows its own exceptions; this
-    wrapper additionally protects against a bad caller-side value (e.g. a
-    non-JSON-serializable ``record_ids``) blowing up before that function's
-    own try/except is reached.
 
-    Also the one place that checks ``target_kind`` against
-    ``LAUNCH_TARGET_KINDS`` before it reaches the row. An unknown value fails
-    closed: it is logged and the row is written with no kind (``None``)
-    rather than with a value the vocabulary does not recognize.
+def _known_launch_target_kind(target_kind: str) -> Optional[str]:
+    """``target_kind``, or None (logged) when it is not one of ``LAUNCH_TARGET_KINDS``.
+
+    A launch is never refused for a kind the vocabulary does not recognize.
     """
-    target_kind = values.get("target_kind")
-    if target_kind is not None and target_kind not in LAUNCH_TARGET_KINDS:
-        logger.warning(
-            f"Launch record target_kind {target_kind!r} is not one of "
-            f"LAUNCH_TARGET_KINDS {LAUNCH_TARGET_KINDS}; recording no kind"
-        )
-        values["target_kind"] = None
-    try:
-        record_id = db_create_launch_record(**values)
-    except Exception:
-        logger.warning("Launch record create failed", exc_info=True)
-        return None
-    return record_id if isinstance(record_id, int) else None
+    if target_kind in LAUNCH_TARGET_KINDS:
+        return target_kind
+    logger.warning(
+        f"Launch record target_kind {target_kind!r} is not one of "
+        f"LAUNCH_TARGET_KINDS {LAUNCH_TARGET_KINDS}; recording no kind"
+    )
+    return None
 
 
 def _new_trace_id() -> str:
@@ -1053,31 +1027,19 @@ def _resolve_spawn_parent_unguarded(
     )
 
 
-def _close_launch_if_row_gone_best_effort(record_id: int) -> None:
-    """Close a just-written launch record whose row a teardown removed first.
-
-    Issue #1082. ``db_finalize_launch_record_if_terminal_gone`` already
-    swallows its own exceptions; this second layer matters because the call
-    sits inside the create's ``try``, where any exception would roll back a
-    launch that succeeded.
-    """
-    try:
-        db_finalize_launch_record_if_terminal_gone(
-            record_id, end_reason=_UNSTAMPED_TEARDOWN_END_REASON
-        )
-    except Exception:
-        logger.warning("Launch record finalize failed for record %s", record_id, exc_info=True)
-
-
-def _finalize_launch_best_effort(terminal_id: str, *, end_reason: str) -> None:
+def _finalize_launch_best_effort(
+    terminal_id: str, *, end_reason: str, launch_uid: Optional[str] = None
+) -> None:
     """Finalize a launch record outside a row delete (issue #1082).
 
+    ``launch_uid`` is the one the caller got at create or read with the row; None
+    only for a row from before it existed (``finalize_launch_records``).
+
     ``db_finalize_launch_records`` already swallows its own exceptions; this
-    second layer keeps a bad value from failing the caller, as
-    ``_record_launch_best_effort`` does for the write.
+    second layer keeps a bad value from failing the caller.
     """
     try:
-        db_finalize_launch_records([terminal_id], end_reason)
+        db_finalize_launch_records([terminal_id], end_reason, {terminal_id: launch_uid})
     except Exception:
         logger.warning("Launch record finalize failed for %s", terminal_id, exc_info=True)
 
@@ -1813,6 +1775,7 @@ def _roll_back_cancelled_create(
     window_name: str,
     *,
     created_session: bool,
+    launch_uid: Optional[str] = None,
 ) -> None:
     """Undo a create whose awaiter was cancelled AFTER the worker succeeded.
 
@@ -1868,6 +1831,8 @@ def _roll_back_cancelled_create(
             cleanup_complete = provider_manager.cleanup_provider(terminal_id) is not False
         except Exception:
             cleanup_complete = True
+        # Also when the row is kept below: this launch never started.
+        _finalize_launch_best_effort(terminal_id, end_reason="launch_failed", launch_uid=launch_uid)
         if not cleanup_complete:
             logger.warning(
                 "Cancelled-create rollback deferred provider cleanup for %s; "
@@ -1883,7 +1848,7 @@ def _roll_back_cancelled_create(
             )
             return
         try:
-            db_delete_terminal(terminal_id, end_reason="launch_failed")
+            db_delete_terminal(terminal_id, end_reason="launch_failed", launch_uid=launch_uid)
         except Exception:
             logger.exception(
                 f"Rollback: failed to delete registry row {terminal_id} " "after a cancelled create"
@@ -1933,6 +1898,7 @@ async def _finish_and_roll_back_cancelled_create(
     create_worker: "asyncio.Task[Tuple[str, bool, bool]]",
     session_name: str,
     terminal_id: str,
+    launch_uid: str,
 ) -> None:
     """Await the un-cancellable create worker, then compensate its outcome.
 
@@ -1951,6 +1917,7 @@ async def _finish_and_roll_back_cancelled_create(
         terminal_id,
         window_name,
         created_session=session_created,
+        launch_uid=launch_uid,
     )
 
 
@@ -1962,6 +1929,7 @@ def _roll_back_failed_create(
     session_created: bool,
     window_created: bool,
     worktree_repo_root: Optional[str],
+    launch_uid: Optional[str] = None,
 ) -> None:
     """Undo everything a failed ``create_terminal`` built, in dependency order.
 
@@ -2040,7 +2008,7 @@ def _roll_back_failed_create(
             ephemeral_service.release(terminal_id, "launch_failed")
         try:
             if terminal_id is not None:
-                db_delete_terminal(terminal_id, end_reason="launch_failed")
+                db_delete_terminal(terminal_id, end_reason="launch_failed", launch_uid=launch_uid)
         except Exception:
             pass  # Ignore cleanup errors
     elif terminal_id is not None:
@@ -2048,6 +2016,7 @@ def _roll_back_failed_create(
             "Create rollback deferred Grok cleanup for %s; retaining terminal metadata for retry",
             terminal_id,
         )
+        _finalize_launch_best_effort(terminal_id, end_reason="launch_failed", launch_uid=launch_uid)
     if worktree_repo_root is not None and terminal_id is not None:
         try:
             worktree_service.remove_worktree(worktree_repo_root, terminal_id)
@@ -3155,9 +3124,9 @@ async def _create_terminal_unguarded(
             _repair_damaged_initial_delivery(existing_terminal_id)
             try:
                 row = get_terminal(existing_terminal_id)
-            except ValueError as exc:
-                # A row that is there but cannot be read raises a ValueError too
-                # (a JSONDecodeError is one). Only a missing row is absent: for
+            except (ValueError, TerminalRecordCorruptError) as exc:
+                # A row that is there but cannot be read raises
+                # TerminalRecordCorruptError. Only a missing row is absent: for
                 # the other one the worker may be live, and a second one would
                 # run the same task.
                 if existing_terminal_id in list_terminal_ids():
@@ -3267,6 +3236,8 @@ async def _create_terminal_unguarded(
             )
 
     terminal_id: Optional[str] = None
+    # This launch's own id. Unlike the terminal id it never repeats.
+    launch_uid = str(uuid.uuid4())
     sync_init_waiter: Optional[_SyncInitWaiter] = None
     created_terminal_facts: Optional[Dict[str, Any]] = None
     # The window name the failure handler rolls back. ``window_name`` itself is
@@ -3333,6 +3304,7 @@ async def _create_terminal_unguarded(
         # depends on which CLI runs uses the launch provider (#1099).
         requested_provider = provider
         provider = resolve_launch_provider(launch_plan, provider)
+        validate_profile_context(provider, profile, warn_ignored=True)
         decision_not_honored = False
         launch_model = resolve_launch_model(model, profile, launch_plan)
         launch_effort = resolve_launch_effort(launch_plan)
@@ -3826,8 +3798,8 @@ async def _create_terminal_unguarded(
         # Step 1c: a Kiro launch must name an agent kiro-cli will load. kiro-cli
         # does not refuse an unknown --agent; it starts its built-in kiro_default
         # with every built-in tool (#1074). Refused here, before any window or
-        # row exists, from the launch cwd (workspace agents live under it). The
-        # provider re-checks the pane header before any task is typed.
+        # row exists, like a workspace agent of the same name, which would win
+        # (#1130). The provider re-checks the header before any task is typed.
         # Provisional (#1074): installed launches refuse rather than warn.
         #
         # A Kiro helper replaces this check (#1167 Phase 2): it has no installed
@@ -3864,8 +3836,7 @@ async def _create_terminal_unguarded(
                 # #1167: from the same cwd and env, a v3 launch needs the default
                 # Kiro home, an installed agent file that passes the validator
                 # for this launch's grant, and a workspace whose .kiro/ v3 would
-                # not load as configuration. First, so a missing file refuses
-                # with the v3 install remedy rather than the v2 resolver's.
+                # not load as configuration. It covers the v2 check below.
                 from cli_agent_orchestrator.services import install_service
 
                 await asyncio.to_thread(
@@ -3877,9 +3848,13 @@ async def _create_terminal_unguarded(
                     kiro_v3_admission.schema,
                     Path(install_service.KIRO_AGENTS_DIR),
                 )
-            await asyncio.to_thread(
-                require_kiro_agent_resolves, agent_profile, resolved_working_directory, check_env
-            )
+            else:
+                await asyncio.to_thread(
+                    require_kiro_agent_resolves,
+                    agent_profile,
+                    resolved_working_directory,
+                    check_env,
+                )
 
         # Normalize the session name BEFORE anything keys off it: the lifecycle
         # lock below is per session NAME, so it must be taken on the SAME string
@@ -4004,6 +3979,24 @@ async def _create_terminal_unguarded(
         session_incarnation_id: str | None = None
 
         role_labels = _role_labels(agent_profile, caller_id)
+        # Data Foundation P0: the parent is resolved once, for both the
+        # spawn_edges row and the terminal.created event below.
+        spawn_edge = _resolve_spawn_parent(
+            caller_id=caller_id,
+            delegating_terminal_id=delegating_terminal_id,
+            env_vars=env_vars,
+            launched_from_terminal_id=launched_from_terminal_id,
+            spawn_primitive=spawn_primitive,
+            caller_ceiling=caller_ceiling,
+            lineage_run_id=lineage_run_id,
+        )
+        launch_input = LaunchInput(
+            launch_uid=launch_uid,
+            target_kind=_known_launch_target_kind(_classify_launch_target_kind(source, env_vars)),
+            provider_session_id=resume_session_id or fresh_claude_session_id,
+            record_ids=launch_plan.record_ids if launch_plan is not None else (),
+            spawn_edge=spawn_edge,
+        )
 
         def _create_session_or_window_locked() -> Tuple[str, bool, bool]:
             """Runs under the lifecycle lock on a worker thread.
@@ -4201,8 +4194,12 @@ async def _create_terminal_unguarded(
                             if defer_init and initial_message
                             else {}
                         ),
+                        # The launch record is part of the same INSERT transaction, so
+                        # no agent CLI ever runs without one: if it cannot be written,
+                        # the launch stops here.
+                        launch=launch_input,
                     )
-                except BaseException:
+                except BaseException as exc:
                     _clear_deferred_init_external_owner_active(terminal_id)
                     _clear_identity_check_in_flight(terminal_id)
                     _roll_back_backend_create_locked(
@@ -4210,6 +4207,11 @@ async def _create_terminal_unguarded(
                         created_window_name,
                         created_session=created_session,
                     )
+                    if isinstance(exc, SQLAlchemyError):
+                        raise LaunchNotSavedError(
+                            "CAO could not save this launch in its database, so it did not "
+                            f"start the agent: {getattr(exc, 'orig', None) or exc}"
+                        ) from exc
                     raise
                 # Steps 4/5/6: register the FIFO reader and the provider while
                 # STILL holding the lock that made the row visible (#1458). They
@@ -4286,7 +4288,9 @@ async def _create_terminal_unguarded(
         except asyncio.CancelledError:
             if not create_worker.cancelled():
                 compensator = asyncio.ensure_future(
-                    _finish_and_roll_back_cancelled_create(create_worker, session_name, terminal_id)
+                    _finish_and_roll_back_cancelled_create(
+                        create_worker, session_name, terminal_id, launch_uid
+                    )
                 )
                 try:
                     await asyncio.shield(compensator)
@@ -4356,6 +4360,7 @@ async def _create_terminal_unguarded(
                 initial_caller_id=caller_id,
                 delete_on_failure=deferred_delete_on_failure,
                 provider=provider,
+                launch_uid=launch_uid,
                 **launch_options,
             )
             # A handful of unit/integration seams patch the private scheduler
@@ -4375,6 +4380,7 @@ async def _create_terminal_unguarded(
                     # and a failure here fails the create (#1074).
                     await _record_kiro_identity_verified(terminal_id, provider_instance)
                     await _audit_kiro_attestation(terminal_id, provider_instance)
+                confirm_launch_started(launch_uid)
             finally:
                 # Init has ended in this process, verified or not: any later
                 # refusal of an unverified row is permanent.
@@ -4419,6 +4425,7 @@ async def _create_terminal_unguarded(
             description=description,
             deferred_init_failure=None,
             session_incarnation_id=session_incarnation_id,
+            launch_uid=launch_uid,
             # What the row holds when this returns (#1131): a synchronous Kiro
             # create gets here only after its passed check was recorded; a
             # deferred one was inserted False and is still being checked. Other
@@ -4438,17 +4445,6 @@ async def _create_terminal_unguarded(
         logger.info(
             f"Created terminal: {terminal_id} in session: {session_name} (new_session={new_session})"
             f"{' ephemeral=true' if terminal.ephemeral else ''}"
-        )
-        # Data Foundation P0: the parent is resolved once, for both the
-        # terminal.created event and the spawn_edges row written below.
-        spawn_edge = _resolve_spawn_parent(
-            caller_id=caller_id,
-            delegating_terminal_id=delegating_terminal_id,
-            env_vars=env_vars,
-            launched_from_terminal_id=launched_from_terminal_id,
-            spawn_primitive=spawn_primitive,
-            caller_ceiling=caller_ceiling,
-            lineage_run_id=lineage_run_id,
         )
         from cli_agent_orchestrator.services.event_store import emit
 
@@ -4511,32 +4507,6 @@ async def _create_terminal_unguarded(
             launch_status="launched",
             not_honored=decision_not_honored,
         )
-        # Issue #1082: on the synchronous path the provider is up by now; on
-        # the deferred path init is only scheduled, and a failed init later
-        # finalizes this record as ``launch_failed``. Deliberately not
-        # offloaded with ``to_thread``: no await may separate scheduling the
-        # deferred init from this write, or a fast init failure could finalize
-        # before the record exists and leave it open for good.
-        launch_record_id = _record_launch_best_effort(
-            terminal_id=terminal.id,
-            session_name=session_name,
-            provider=provider,
-            target_name=agent_profile,
-            target_kind=_classify_launch_target_kind(source, env_vars),
-            launched_model=launch_model,
-            model_honored=model_honored,
-            provider_session_id=resume_session_id or fresh_claude_session_id,
-            record_ids=launch_plan.record_ids if launch_plan is not None else (),
-            caller_id=caller_id,
-            spawn_edge=spawn_edge,
-        )
-        # A teardown does not wait for a create: one that deleted the row
-        # before the record existed (during init, or between the row commit
-        # and this write) had nothing to stamp. Re-read the row once the
-        # record exists and close the record if the row is gone. A teardown
-        # after this check finds the record and stamps its own reason.
-        if launch_record_id is not None:
-            _close_launch_if_row_gone_best_effort(launch_record_id)
         if sync_init_waiter is not None:
             sync_init_waiter.settle()
         if memory_pack is not None:
@@ -4566,7 +4536,7 @@ async def _create_terminal_unguarded(
             ),
         )
         if not isinstance(e, ephemeral_service.EphemeralPolicyError):
-            logger.error(f"Failed to create terminal: {e}")
+            logger.error(f"Failed to create terminal {terminal_id} (launch {launch_uid}): {e}")
         # Everything this call built is torn down by ONE owned operation
         # (``_roll_back_failed_create``) on ONE worker thread, and the await
         # is not cancellable: if the create request is cancelled while the
@@ -4587,6 +4557,7 @@ async def _create_terminal_unguarded(
                 session_created=session_created,
                 window_created=window_created,
                 worktree_repo_root=worktree_repo_root,
+                launch_uid=launch_uid,
             )
         finally:
             if sync_init_waiter is not None:
@@ -4939,6 +4910,40 @@ def terminal_input_refusal(
         "Refusing to deliver input.",
         reason=TerminalInputBlockedReason.INIT_FAILED,
     )
+
+
+def _refuse_if_agent_changed(
+    terminal_id: str,
+    provider: Any,
+    metadata: Optional[Dict[str, Any]],
+    *,
+    wait: bool = True,
+    hidden_ok: bool = False,
+) -> None:
+    """Raise ``TerminalInputBlockedError`` when the pane may run another agent now (#1135).
+
+    Only for a row that records a passed identity check: a Kiro row from before
+    that record was never checked, and stays as it is. ``AGENT_CHANGED`` when the
+    header names another agent, ``IDENTITY_PENDING`` when it cannot be read. A
+    pane that is back at its shell has no header either; that refusal wins,
+    because waiting cannot help there. Blocks for about 2 s at most in normal use,
+    and for one read without ``wait`` or with ``hidden_ok`` (a hidden header passes).
+    """
+    if provider is None or not metadata or metadata.get("identity_verified") is not True:
+        return
+    try:
+        provider.check_running_agent(wait=wait, hidden_ok=hidden_ok)
+    except KiroAgentIdentityError as exc:
+        _refuse_if_pane_back_at_shell(terminal_id, provider, metadata)
+        changed = exc.kind == "agent_changed"
+        raise TerminalInputBlockedError(
+            f"Terminal {terminal_id}: {exc}",
+            reason=(
+                TerminalInputBlockedReason.AGENT_CHANGED
+                if changed
+                else TerminalInputBlockedReason.IDENTITY_PENDING
+            ),
+        ) from exc
 
 
 def _identity_verified_now(terminal_id: str) -> bool:
@@ -5425,6 +5430,7 @@ async def recover_interrupted_deferred_init_external_owners() -> bool:
             typed=may_be_typed,
             delete_on_failure=False,
             provider_hint=metadata.get("provider"),
+            launch_uid=metadata.get("launch_uid"),
         )
     return complete_scan
 
@@ -5778,6 +5784,7 @@ def reattach_terminal(terminal_id: str, *, adopt: bool = False) -> Dict[str, Any
 
     Raises:
         ValueError: No terminal row has this id.
+        TerminalRecordCorruptError: The row exists but cannot be read.
         TerminalReattachError: The backend has no pipe-pane, the row is not
             eligible, or the window cannot be proven to be this terminal's.
     """
@@ -5787,9 +5794,12 @@ def reattach_terminal(terminal_id: str, *, adopt: bool = False) -> Dict[str, Any
             "this backend delivers output through its own events; there is no pipe to re-attach"
         )
 
-    row = next((r for r in list_all_terminals() if r.get("id") == terminal_id), None)
+    # This terminal's row only: another terminal's damaged row must not fail it.
+    row = get_terminal_metadata(terminal_id)
     if row is None:
         raise ValueError(f"Terminal '{terminal_id}' not found")
+    kept = get_kept_terminal(terminal_id)
+    row["kept_until"] = kept["kept_until"] if kept is not None else None
     session_name = str(row.get("tmux_session") or "")
     window_name = str(row.get("tmux_window") or "")
     if not session_name or not window_name:
@@ -6083,8 +6093,13 @@ async def _surface_deferred_init_failure(
     provider_hint: str | None = None,
     rule: str | None = None,
     typed: bool = False,
+    launch_uid: str | None = None,
 ) -> bool:
     """Persist/notify one init failure and apply lifecycle ownership.
+
+    ``launch_uid`` names the launch that failed. A restart (kind ``interrupted_init``)
+    is no evidence about the agent itself: it may be up, so its launch is ended only
+    when CAO closed its window here.
 
     ``typed`` is passed to ``_persist_initial_delivery``: True when the task was,
     or may have been, typed into the pane at least once before this failure.
@@ -6191,14 +6206,17 @@ async def _surface_deferred_init_failure(
             message=message,
             typed=typed,
         )
-    if not terminal_missing:
+    if not terminal_missing and (kind != "interrupted_init" or reclaimed):
         # Issue #1082: the launch ended here, whoever owns the row's teardown.
         # A retained external-owner tombstone (or a deferred Grok cleanup)
         # would otherwise keep the record open until some later delete stamped
         # an unrelated reason. First reason wins, so the CAO-owned teardown
         # below cannot overwrite it.
         await asyncio.to_thread(
-            _finalize_launch_best_effort, terminal_id, end_reason="launch_failed"
+            _finalize_launch_best_effort,
+            terminal_id,
+            end_reason="launch_failed",
+            launch_uid=launch_uid,
         )
     notification = _sanitize_deferred_failure_message(message)
     if delete_worker:
@@ -6335,7 +6353,7 @@ def _capture_current_composer_region(
 ) -> Optional[str]:
     """The text in the CLI's input box, or None if it cannot be read.
 
-    With ``input_pane``, it can be read only in the pane that the next paste reaches.
+    With ``input_pane``, another pane that would get the next paste counts as a box with text.
     """
     try:
         metadata = get_terminal_metadata(terminal_id)
@@ -6352,6 +6370,8 @@ def _capture_current_composer_region(
             visible_only=True,
             input_pane=input_pane,
         )
+        if input_pane and not viewport:
+            return "(another pane)"
         if _current_pane_hold(terminal_id) is not None:
             # A provider can find a dialog while it looks for its input box, and then
             # reports only that there is no box.
@@ -6362,12 +6382,13 @@ def _capture_current_composer_region(
         return None
 
 
-def input_box_is_empty(terminal_id: str, *, input_pane: bool = False) -> bool:
-    """True only when the CLI's input box is on screen and holds nothing.
+def input_box_is_empty(terminal_id: str, *, input_pane: bool = False) -> Optional[bool]:
+    """True only when the CLI's input box is on screen and holds nothing; None if CAO can't read it.
 
-    With ``input_pane``, also only when the next paste reaches that box.
+    With ``input_pane``, False also when the next paste reaches another pane.
     """
-    return _capture_current_composer_region(terminal_id, input_pane=input_pane) == ""
+    box = _capture_current_composer_region(terminal_id, input_pane=input_pane)
+    return None if box is None else box == ""
 
 
 def _normalized_box_text(text: str) -> str:
@@ -6441,7 +6462,7 @@ def inbox_draft_pending(terminal_id: str) -> Optional[bool]:
     """
     try:
         provider = provider_manager.get_provider(terminal_id)
-    except ValueError:
+    except (ValueError, TerminalRecordCorruptError):
         return False
     if getattr(provider, "requires_whole_draft_for_inbox", False) is not True:
         return False
@@ -6594,7 +6615,9 @@ def redeliver_dropped_message_with_boundary(
     into. The bare Enter does NOT go through ``dispatch_input``, so it checks
     ``_dialog_blocks_orchestrated_input`` itself and sends nothing when a dialog
     is open (#896) -- otherwise the one recovery that submits without pasting
-    would be the one recovery that can answer a human's question.
+    would be the one recovery that can answer a human's question. It is sent on
+    status ERROR, but ``send_special_key`` raises ``ProviderExitedInputBlockedError``
+    when the pane is back at its launch shell (#2166).
 
     Returns ``(started, boundary)``. ``started`` is True when the worker was
     found already running and nothing was sent; False when a redelivery was
@@ -6698,6 +6721,12 @@ def redeliver_dropped_message_with_boundary(
             "Delivery to %s unsubmitted (Enter swallowed); " "re-submitting via Enter (attempt %d)",
             terminal_id,
             attempt,
+        )
+        # This Enter hands over the task, so another agent refuses it (#1135). A hidden
+        # header does not: the task was typed after a full check, and without this Enter
+        # it could stay in the box.
+        _refuse_if_agent_changed(
+            terminal_id, provider, get_terminal_metadata(terminal_id), hidden_ok=True
         )
         boundary = status_monitor.output_generation(terminal_id)
         send_special_key(terminal_id, "Enter")
@@ -7094,9 +7123,13 @@ def _schedule_deferred_init(
     delete_on_failure: bool | None = None,
     launch_plan: "LaunchPlan | None" = None,
     provider: Optional[str] = None,
+    launch_uid: Optional[str] = None,
 ) -> asyncio.Task | None:
     """Kick off provider.initialize() in the background and, on success,
     deliver the initial message via dispatch_input.
+
+    ``launch_uid`` is the id create_terminal gave this launch. The confirmed start
+    and a failure are written to exactly that launch, whoever has the terminal id then.
 
     ``provider`` is the terminal's provider type (create_terminal passes it).
     For ``kiro_cli`` the passed identity check is recorded on the row right
@@ -7145,6 +7178,7 @@ def _schedule_deferred_init(
                 # False and no input reaches the pane (#1074).
                 await _record_kiro_identity_verified(terminal_id, provider_instance)
                 await _audit_kiro_attestation(terminal_id, provider_instance)
+            confirm_launch_started(launch_uid)
             shell_command = provider_instance.shell_baseline
             if isinstance(shell_command, str) and shell_command:
                 update_terminal_shell_command(terminal_id, shell_command)
@@ -7321,6 +7355,7 @@ def _schedule_deferred_init(
                             registry=registry,
                             typed=task_dispatched,
                             delete_on_failure=delete_on_failure,
+                            launch_uid=launch_uid,
                         )
                         return
                 if not started:
@@ -7360,6 +7395,7 @@ def _schedule_deferred_init(
                         registry=registry,
                         typed=task_dispatched,
                         delete_on_failure=delete_on_failure,
+                        launch_uid=launch_uid,
                     )
                     return
                 # Post-dispatch evidence observed (and, for strict providers, no
@@ -7381,6 +7417,7 @@ def _schedule_deferred_init(
                 registry=registry,
                 typed=task_dispatched,
                 delete_on_failure=delete_on_failure,
+                launch_uid=launch_uid,
             )
         except ProviderExitedInputBlockedError as e:
             # Caught BEFORE the TerminalInputBlockedError branch below, whose
@@ -7424,6 +7461,7 @@ def _schedule_deferred_init(
                 registry=registry,
                 typed=task_dispatched,
                 delete_on_failure=delete_on_failure,
+                launch_uid=launch_uid,
             )
         except TerminalInputBlockedError as e:
             # The worker initialized but is parked on an interactive prompt
@@ -7450,12 +7488,19 @@ def _schedule_deferred_init(
                 log_state = "task typed into the pane at least once, re-send refused"
             else:
                 log_state = "task not yet delivered"
+            # No prompt is open: the header names another agent, or none (#1135).
+            header_refusal = e.reason in (
+                TerminalInputBlockedReason.AGENT_CHANGED,
+                TerminalInputBlockedReason.IDENTITY_PENDING,
+            )
+            remedy = "an answer in the terminal" if unreported else "answer_user_prompt"
             logger.warning(
-                "Deferred init for terminal %s: worker is waiting on a user "
-                "prompt; %s. Leaving worker alive for %s. (%s)",
+                "Deferred init for terminal %s: worker refused input (%s); %s. "
+                "Leaving worker alive for %s. (%s)",
                 terminal_id,
+                e.reason.value if e.reason else "no reason given",
                 log_state,
-                "an answer in the terminal" if unreported else "answer_user_prompt",
+                "someone to check which agent it runs" if header_refusal else remedy,
                 e,
             )
             await _clear_deferred_init_external_owner(terminal_id)
@@ -7508,17 +7553,9 @@ def _schedule_deferred_init(
                     "send_message) -- it is not automatically re-delivered once the "
                     "prompt is answered."
                 )
-            await asyncio.to_thread(
-                _persist_initial_delivery,
-                terminal_id,
-                "failed",
-                kind="waiting_user_answer",
-                message=delivery_state + delivery_remedy,
-                typed=task_dispatched,
-            )
-            await asyncio.to_thread(
-                _notify_caller_of_deferred_failure,
-                terminal_id,
+            kind = "waiting_user_answer"
+            message = delivery_state + delivery_remedy
+            notice = (
                 notice_state
                 + (
                     "The prompt has to be answered in the worker's terminal itself "
@@ -7527,7 +7564,38 @@ def _schedule_deferred_init(
                     if unreported
                     else "Use answer_user_prompt to clear the prompt, then"
                 )
-                + notice_resend,
+                + notice_resend
+            )
+            if header_refusal and e.reason:
+                kind = e.reason.value
+                message = notice = f"The first task was refused ({log_state}). {e}"
+                if task_dispatched:
+                    # The refusal's own text says "did not type" and "send again". That is
+                    # true for the re-send only: the task itself is in the pane (#882).
+                    why = "CAO cannot read which Kiro agent is running"
+                    if e.reason == TerminalInputBlockedReason.AGENT_CHANGED:
+                        why = "the terminal now runs another Kiro agent"
+                        if isinstance(e.__cause__, KiroAgentIdentityError):
+                            why += f", '{e.__cause__.observed}' and not '{e.__cause__.agent}'"
+                    message = notice = (
+                        f"The first task was typed into worker {terminal_id}'s pane at least "
+                        "once, but CAO could not confirm that it started, and a retry was "
+                        f"refused: {why}. The task may still be in the input box, or it may "
+                        "have run. Check the input box and the worker's output before you send "
+                        "the task again."
+                    )
+            await asyncio.to_thread(
+                _persist_initial_delivery,
+                terminal_id,
+                "failed",
+                kind=kind,
+                message=message,
+                typed=task_dispatched,
+            )
+            await asyncio.to_thread(
+                _notify_caller_of_deferred_failure,
+                terminal_id,
+                notice,
                 registry,
                 delete_worker=False,
             )
@@ -7564,6 +7632,7 @@ def _schedule_deferred_init(
                 registry=registry,
                 typed=may_be_typed,
                 delete_on_failure=delete_on_failure,
+                launch_uid=launch_uid,
                 provider_hint=provider_hint,
                 rule=_kiro_refusal_rule(e),
             )
@@ -7822,7 +7891,12 @@ def with_live_status(rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
 
 
 def get_terminal(terminal_id: str) -> Dict:
-    """Get terminal data."""
+    """Get terminal data.
+
+    Raises:
+        ValueError: the terminal has no stored row.
+        TerminalRecordCorruptError: the row exists but cannot be read.
+    """
     try:
         metadata = get_terminal_metadata(terminal_id)
         if not metadata:
@@ -7924,6 +7998,7 @@ def get_terminal(terminal_id: str) -> Dict:
             "deferred_init_failure": deferred_failure,
             "initial_delivery": metadata.get("initial_delivery"),
             "session_incarnation_id": metadata.get("session_incarnation_id"),
+            "launch_uid": metadata.get("launch_uid"),
             "status": status,
             "status_generation": status_generation,
             "output_generation": output_generation,
@@ -8050,6 +8125,9 @@ def send_input(
     sender_id: str | None = None,
     orchestration_type: OrchestrationType | None = None,
     redelivery: bool = False,
+    *,
+    is_task: bool = False,
+    allow_failed_turn: bool = False,
     frozen_memory: str | None = None,
 ) -> bool:
     """Send input to terminal via tmux paste buffer.
@@ -8061,7 +8139,7 @@ def send_input(
     dispatch, whose boundary is 0, would read as ``"success": 0``. A caller that
     must later prove the terminal produced output FOR THIS SEND (the deferred
     initial-message path) calls ``dispatch_input`` directly and keeps the
-    boundary it returns.
+    boundary it returns. ``allow_failed_turn`` is described there too.
     """
     dispatch_input(
         terminal_id,
@@ -8070,7 +8148,9 @@ def send_input(
         sender_id=sender_id,
         orchestration_type=orchestration_type,
         redelivery=redelivery,
+        is_task=is_task,
         frozen_memory=frozen_memory,
+        allow_failed_turn=allow_failed_turn,
     )
     return True
 
@@ -8085,7 +8165,8 @@ def _pane_back_at_shell(provider: Any, metadata: Dict[str, Any]) -> Optional[str
     providers that do not record a baseline keep the status-only guard. A
     failed lookup is also None -- it is not evidence of an exit, and the
     status guard still applies -- but it is logged, because silently skipping a
-    safety check is how #1018 happened in the first place.
+    safety check is how #1018 happened in the first place. Special keys have no
+    status guard to fall back on (see ``send_special_key``).
     """
     baseline = getattr(provider, "shell_baseline", None) if provider is not None else None
     if not isinstance(baseline, str) or not baseline:
@@ -8099,7 +8180,7 @@ def _pane_back_at_shell(provider: Any, metadata: Dict[str, Any]) -> Optional[str
     except Exception as exc:  # noqa: BLE001 - a failed probe must not block delivery
         logger.warning(
             "Could not read the pane's foreground process before delivering input (%r); "
-            "relying on the status guard alone",
+            "skipping the bare-shell check",
             exc,
         )
         return None
@@ -8108,7 +8189,51 @@ def _pane_back_at_shell(provider: Any, metadata: Dict[str, Any]) -> Optional[str
     return None
 
 
-def _refuse_if_provider_gone(terminal_id: str, provider: Any, metadata: Dict[str, Any]) -> None:
+def _runs_after_failed_turn(provider: Any, metadata: Dict[str, Any]) -> bool:
+    """Return True only when an ERROR is a failed turn of a CLI that still runs (#2132).
+
+    Needs both the provider's word that the ERROR is the agent's own turn report
+    (``error_is_failed_turn``) and a foreground process that is one of the
+    provider's ``foreground_commands`` and not the pre-launch shell. Fails
+    closed: a lookup that raises, or returns nothing or any other name, is
+    False, and the caller refuses as for every other ERROR (#1018).
+    """
+    if getattr(provider, "error_is_failed_turn", False) is not True:
+        return False
+    return _cli_in_foreground(provider, metadata)
+
+
+def _cli_in_foreground(provider: Any, metadata: Dict[str, Any]) -> bool:
+    """Return True only when the pane's foreground process is exactly the provider's CLI."""
+    try:
+        current = get_backend().get_pane_current_command(
+            metadata["tmux_session"], metadata["tmux_window"]
+        )
+    except Exception as exc:  # noqa: BLE001 - no answer is not proof that the CLI runs
+        logger.warning(
+            "Could not read the pane's foreground process after a failed turn (%r); "
+            "refusing input",
+            exc,
+        )
+        return False
+    shells = (provider.shell_baseline, metadata.get("shell_command"))
+    if current in provider.foreground_commands and current not in shells:
+        return True
+    logger.info(
+        "Refusing input after a failed turn: the pane's foreground process is %r, not one of %s",
+        current,
+        sorted(provider.foreground_commands),
+    )
+    return False
+
+
+def _refuse_if_provider_gone(
+    terminal_id: str,
+    provider: Any,
+    metadata: Dict[str, Any],
+    allow_failed_turn: bool = False,
+    passed_error: bool = False,
+) -> bool:
     """Raise ``TerminalInputBlockedError`` unless the terminal can safely receive typed input.
 
     Called immediately before the keystroke is sent (#1018). Two independent
@@ -8117,18 +8242,45 @@ def _refuse_if_provider_gone(terminal_id: str, provider: Any, metadata: Dict[str
     1. The monitor's current status is ERROR -- the same guard that already ran
        at the top of ``dispatch_input``, re-read now because the first read is
        stale by the time we type (the reporter measured 150 ms between readiness
-       and ERROR, and 700 ms more before the send).
+       and ERROR, and 700 ms more before the send). With ``allow_failed_turn``,
+       an ERROR that ``_runs_after_failed_turn`` accepts does not refuse. The
+       pane's foreground process must then be the CLI itself, also when the status
+       left ERROR after the first guard let the send through (``passed_error``).
     2. The pane's foreground process is the shell that was running before the
        CLI launched. This does not consult the provider's own ``get_status`` or
        its ``_initialized`` flag, so it holds during startup, after a restart,
        and for every provider that records a baseline, whatever its frame parser
        made of the pane.
+
+    Returns True when it let an ERROR through, else False.
     """
-    if status_monitor.get_status(terminal_id) == TerminalStatus.ERROR:
+    failed_turn = status_monitor.get_status(terminal_id) == TerminalStatus.ERROR
+    if failed_turn:
+        if not (allow_failed_turn is True and _runs_after_failed_turn(provider, metadata)):
+            raise ProviderExitedInputBlockedError(
+                f"Terminal {terminal_id} provider is in ERROR state "
+                "(provider process may have exited). Refusing to deliver input."
+            )
+    elif passed_error and not _cli_in_foreground(provider, metadata):
         raise ProviderExitedInputBlockedError(
-            f"Terminal {terminal_id} provider is in ERROR state "
-            "(provider process may have exited). Refusing to deliver input."
+            f"Terminal {terminal_id} left ERROR, but its foreground process could not be "
+            "confirmed as the provider's CLI. Refusing to deliver input."
         )
+    if failed_turn or passed_error:
+        # The CLI's own name was just read; another read could only accept more names.
+        return failed_turn
+    _refuse_if_pane_back_at_shell(terminal_id, provider, metadata)
+    return False
+
+
+def _refuse_if_pane_back_at_shell(
+    terminal_id: str, provider: Any, metadata: Dict[str, Any]
+) -> None:
+    """Raise ``ProviderExitedInputBlockedError`` when the pane is the pre-launch shell again.
+
+    Check 2 of ``_refuse_if_provider_gone``, on its own for ``send_special_key``,
+    which does not refuse on status ERROR (#2166).
+    """
     shell = _pane_back_at_shell(provider, metadata)
     if shell is not None:
         logger.error(
@@ -8187,15 +8339,20 @@ class DispatchBoundarySamples:
         return self.before_preparation if self.before_write is not None else None
 
 
-def _mark_dispatched(provider: BaseProvider, redelivery: bool) -> None:
+def _mark_dispatched(
+    provider: BaseProvider, redelivery: bool, after_failed_turn: bool = False
+) -> None:
     """Tell ``provider`` that CAO sends it input.
 
     :param provider: The terminal's provider.
     :param redelivery: The input re-sends the dispatch that CAO still waits on, so it starts
         no new logical turn.
+    :param after_failed_turn: The guard let the input through after a failed turn.
     """
     if redelivery:
         provider.mark_redelivery_received()
+    elif after_failed_turn:
+        provider.mark_failed_turn_retry()
     else:
         provider.mark_input_received()
 
@@ -8212,6 +8369,9 @@ def dispatch_input(
     refuse_if_waiting: bool = False,
     typed_text: str | None = None,
     published: Sequence[tuple[str, str]] | None = None,
+    *,
+    is_task: bool = False,
+    allow_failed_turn: bool = False,
 ) -> int:
     """Send input to terminal via tmux paste buffer and return its dispatch boundary.
 
@@ -8247,8 +8407,8 @@ def dispatch_input(
 
     ``frozen_memory`` is forwarded UNCHANGED to :func:`inject_memory_context` and
     is otherwise none of this function's business — not inspected, not validated,
-    not logged. It is last and defaulted so existing positional callers (notably
-    ``agent_step.run_agent_step``, which passes exactly two arguments) are
+    not logged. It is defaulted so existing positional callers (notably
+    ``agent_step.run_agent_step``, which passes two positional arguments) are
     unaffected.
 
     ``typed_text``, when given, is typed instead of ``message``, below any memory
@@ -8257,11 +8417,24 @@ def dispatch_input(
     for messages typed together. For those, ``published`` lists the (sender,
     stored text) of each, and each gets its own plugin event.
 
+    ``is_task`` is set by callers that send a task without an orchestration type
+    (flows, workflow steps, memory tasks): it is never an answer to an open dialog.
+
+    A terminal in ERROR refuses the input. ``allow_failed_turn`` makes one exception:
+    the provider reported a failed turn and still runs (``_runs_after_failed_turn``,
+    #2132). One caller sets it: ``api.main.send_terminal_input``, for a request with
+    ``allow_failed_turn=true`` and neither a sender nor an orchestration type, which
+    the web dashboard sends. A send that CAO or an agent makes must not: a task typed
+    again after its turn failed would run twice. So it has no effect with an
+    orchestration type or ``is_task``, and excludes ``redelivery``.
+
     Raises:
-        TerminalRowMissingError: The terminal has no metadata row. It is both
-            a ``ValueError`` and an ``InputNotSentError``.
+        TerminalRowMissingError: The terminal has no metadata row, or ``redelivery``
+            and ``allow_failed_turn`` are both set. It is both a ``ValueError`` and
+            an ``InputNotSentError``.
         TerminalInputBlockedError: The terminal refused input (a prompt, a
-            pending identity check, or a provider that exited).
+            pending identity check, another agent than the one it was started
+            with, or a provider that exited).
         TerminalNotFoundError: The backend could not resolve the pane.
         InputNotSentError: Any other failure before the backend's send call,
             so nothing was typed (reply-delivery-failure D4); the original
@@ -8270,9 +8443,15 @@ def dispatch_input(
         Exception: Any other failure in or after the send call, when some or
             all of the text may have reached the terminal.
     """
+    if orchestration_type is not None or is_task:
+        allow_failed_turn = False
+    passed_error = False
     # Set just before the backend's send call: a failure before it typed nothing.
     sending = False
+    exiting = False
     try:
+        if redelivery and allow_failed_turn:
+            raise ValueError("A redelivery cannot be allowed after a failed turn")
         metadata = get_terminal_metadata(terminal_id)
         if not metadata:
             raise TerminalRowMissingError(f"Terminal '{terminal_id}' not found")
@@ -8304,11 +8483,15 @@ def dispatch_input(
             # tells the deferred-init path this is a dead worker to tear down,
             # not a prompt to leave for the operator (#1018 review).
             if current_status == TerminalStatus.ERROR:
-                raise ProviderExitedInputBlockedError(
-                    f"Terminal {terminal_id} provider is in ERROR state "
-                    "(provider process may have exited). Refusing to deliver input.",
-                    reason=TerminalInputBlockedReason.PROVIDER_ERROR,
+                passed_error = allow_failed_turn is True and _runs_after_failed_turn(
+                    provider, metadata
                 )
+                if not passed_error:
+                    raise ProviderExitedInputBlockedError(
+                        f"Terminal {terminal_id} provider is in ERROR state "
+                        "(provider process may have exited). Refusing to deliver input.",
+                        reason=TerminalInputBlockedReason.PROVIDER_ERROR,
+                    )
 
             # Any orchestration type is machine-originated input (#896): an inbox
             # delivery is just as much so as an assign, and the dialog cannot
@@ -8380,6 +8563,22 @@ def dispatch_input(
                     dialog_unreported_by_status=True,
                 )
 
+            # The agent can have changed since the start (#1135). Before the memory
+            # step, so that a refusal does not spend the one-time memory block. An
+            # answer to an open dialog is not refused because the dialog hides the
+            # header, and only a direct exit command skips the check. An inbox message
+            # does not wait here: it stays queued and is tried again.
+            direct = not (orchestration_value or is_task or redelivery)
+            exiting = direct and provider is not None and message == provider.exit_cli()
+            if not exiting:
+                _refuse_if_agent_changed(
+                    terminal_id,
+                    provider,
+                    metadata,
+                    wait=orchestration_value != OrchestrationType.SEND_MESSAGE.value,
+                    hidden_ok=direct and current_status == TerminalStatus.WAITING_USER_ANSWER,
+                )
+
         # Inject memory context into the very first user message after init.
         # Phase 1 wires injection inline for every provider. The Kiro
         # AgentSpawn hook will replace this path once the plugin
@@ -8389,7 +8588,9 @@ def dispatch_input(
         # plugins/webhooks see what the caller sent — not the
         # internal <cao-memory> block that we paste into the TUI.
         original_message = message
-        message = inject_memory_context(message, terminal_id, frozen_memory)
+        # A direct exit command goes out as it is, with no memory block.
+        if not exiting:
+            message = inject_memory_context(message, terminal_id, frozen_memory)
         if typed_text is not None:
             # The injection only prepends, so what it added is all but the message.
             message = message[: len(message) - len(original_message)] + typed_text
@@ -8416,7 +8617,9 @@ def dispatch_input(
         # lookup is the slow step; the cost is that a refused send has
         # consumed the terminal's one-time memory block (#1018 review, P3-3).
         # A refusal here raises before any of that bookkeeping runs.
-        _refuse_if_provider_gone(terminal_id, provider, metadata)
+        after_failed_turn = _refuse_if_provider_gone(
+            terminal_id, provider, metadata, allow_failed_turn, passed_error
+        )
 
         # Check how many Enter keys the provider needs after paste
         enter_count = provider.paste_enter_count if provider else 1
@@ -8430,10 +8633,14 @@ def dispatch_input(
         # A provider that assumes PROCESSING on dispatch is marked first: a poll right after
         # notify_input_sent re-checks that PROCESSING with the provider, which must already
         # wait for this message's turn, not read the last turn's answer as COMPLETED.
+        # After a failed turn every provider is handled so: a caller that waits for this
+        # message would take the last turn's ERROR, still cached, as its failure (#2132).
         mark_first = False
-        if provider is not None and provider.assume_processing_on_dispatch is True:
+        if provider is not None and (
+            provider.assume_processing_on_dispatch is True or after_failed_turn is True
+        ):
             mark_first = True
-            _mark_dispatched(provider, redelivery)
+            _mark_dispatched(provider, redelivery, after_failed_turn is True)
             status_monitor.notify_input_sent(terminal_id, assume_processing=True)
         else:
             status_monitor.notify_input_sent(terminal_id)
@@ -8606,6 +8813,8 @@ def send_special_key(terminal_id: str, key: str) -> bool:
 
     Raises:
         ValueError: If terminal not found
+        ProviderExitedInputBlockedError: If the pane is back at the shell that
+            was running before the provider launched
     """
     try:
         metadata = get_terminal_metadata(terminal_id)
@@ -8618,6 +8827,15 @@ def send_special_key(terminal_id: str, key: str) -> bool:
         refusal = terminal_input_refusal(terminal_id, metadata)
         if refusal is not None:
             raise refusal
+
+        # A key can run what is on a bare shell's line (#2166). Unlike in
+        # dispatch_input, status ERROR does not refuse: a live CLI can read ERROR
+        # after a swallowed Enter, and still needs the recovery Enter and C-c.
+        try:
+            provider = provider_manager.get_provider(terminal_id)
+        except Exception:
+            provider = None
+        _refuse_if_pane_back_at_shell(terminal_id, provider, metadata)
 
         # Arm StatusMonitor stickiness: special keys (Enter on a permission
         # prompt, C-c interrupting work, C-d sending EOF) all initiate a new

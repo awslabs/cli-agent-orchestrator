@@ -97,6 +97,73 @@ else
 fi
 ```
 
+## Run only when there is news
+
+A flow's `script` checks for changes before CAO starts an agent. Make it
+executable and have it print one JSON object within 30 seconds. On
+`{"execute": false, "output": {}}`, CAO skips the launch and advances the
+schedule. Relative `script` paths start at the flow file's directory.
+
+Keep `cao-server` running with `python3` and Claude Code on its `PATH`. Save
+`report-news.md` and `check-news.py` in the same directory.
+
+```markdown
+---
+name: report-news
+schedule: "*/5 * * * *"
+agent_profile: developer
+provider: claude_code
+script: ./check-news.py
+---
+
+Read [[item]] and write a short report to [[item]].report.md. Then record
+[[number]] in [[cursor]]. Write the number to a temporary file beside the
+cursor and rename it over the cursor file.
+```
+
+Save this guard as `check-news.py`.
+
+```python
+#!/usr/bin/env python3
+import json
+from pathlib import Path
+
+news = Path(__file__).resolve().parent / "news"
+cursor = news / "last-reported.txt"
+try:
+    last = int(cursor.read_text(encoding="utf-8"))
+except FileNotFoundError:
+    last = 0
+
+number = last + 1
+item = news / f"{number}.txt"
+output = {"item": str(item), "number": number, "cursor": str(cursor)} if item.is_file() else {}
+print(json.dumps({"execute": bool(output), "output": output}))
+```
+
+Publish items in order (`1.txt`, `2.txt`, and so on). Rename each finished
+file into place and keep it unchanged. An item stays due until the cursor records it.
+
+On a run with news, CAO can close the previous flow session, including its
+workers. It skips the launch if the first terminal reports `processing`. An
+idle supervisor with active workers or an agent waiting for your answer can
+still be closed. Use this flow for work one agent can finish in one turn.
+
+If the agent stops before writing the cursor, a later run can start a new
+billable agent for the same item. Check `cao schedule list` and the reports.
+To stop a flow that keeps retrying, run `cao schedule disable report-news`.
+
+```bash
+mkdir -p news
+printf '%s\n' 'The weekly report is ready.' > news/1.tmp
+mv news/1.tmp news/1.txt
+chmod +x check-news.py
+cao install developer --provider claude_code
+cao schedule add report-news.md
+```
+
+For a long-running watcher, [use this guard with a timer that sends to an existing terminal](#use-the-same-check-with-an-existing-terminal).
+
 ## Flow commands
 
 ```bash
@@ -185,3 +252,37 @@ own `cao workflow approve <plan_id>` once `workflow.require_approval` is enabled
 The example also bounds its own noise: notifications are grouped into epochs with
 a 90-day re-entry cooldown and lifetime caps, so a permanently stale PR receives a
 small constant number of comments rather than one per run forever.
+
+## Use the same check with an existing terminal
+
+Save `wake-agent.py` beside `check-news.py` and run `chmod +x wake-agent.py`.
+Use `cao session list` to find the session name and its first terminal ID.
+With `cao` on the timer's `PATH`, run `./wake-agent.py "$session" "$terminal_id"`
+with those values. Use one timer for the queue and keep its runs from overlapping.
+Disable `report-news` if it is registered for the same queue.
+
+The script sends only when there is news and the terminal reports `idle` or
+`completed`. When the terminal is busy, the CLI returns an error and the item
+stays due. The agent writes the report, then updates the cursor. A send alone
+leaves the cursor at the last reported item.
+
+```python
+#!/usr/bin/env python3
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+session, terminal = sys.argv[1:]
+guard = Path(__file__).resolve().with_name("check-news.py")
+check = json.loads(subprocess.check_output([str(guard)], text=True))
+if check["execute"]:
+    item = check["output"]
+    message = (
+        f"Read {item['item']} and write a short report to {item['item']}.report.md. "
+        f"Write {item['number']} to a temporary file beside {item['cursor']}, "
+        f"then rename it over {item['cursor']}."
+    )
+    command = ["cao", "session", "send", session, message, "--terminal", terminal, "--async"]
+    sys.exit(subprocess.run(command).returncode)
+```

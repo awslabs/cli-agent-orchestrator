@@ -14,6 +14,23 @@ from cao_workflow.exceptions import ShimIdentityError
 _RUN_ID_VAR = "CAO_WORKFLOW_RUN_ID"
 _GENERATION_VAR = "CAO_WORKFLOW_GENERATION"
 _BASE_URL_VAR = "CAO_API_BASE_URL"
+# The server's name for this variable is ``RUN_TOKEN_ENV_VAR`` in
+# ``cli_agent_orchestrator/security/run_tokens.py``. The shim cannot import it
+# (BR-2), so the name is repeated here and a test pins the two together.
+_RUN_TOKEN_VAR = "CAO_WORKFLOW_RUN_TOKEN"
+# The bearer-token syntax of RFC 6750 section 2.1 (``b64token``): one or more of
+# these characters, then optional ``=`` padding. It is wider than what the
+# server mints today, so a later token format still passes, and it has no
+# whitespace, control or non-ASCII character. Spelled out (no ``re``/``string``
+# import) because the shim keeps to a short list of stdlib modules.
+_BEARER_TOKEN_CHARS = frozenset(
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~+/"
+)
+
+
+def _is_bearer_token(value: str) -> bool:
+    body = value.rstrip("=")
+    return bool(body) and all(char in _BEARER_TOKEN_CHARS for char in body)
 
 
 def _read_identity_env(surface: str) -> "tuple[str, str, str]":
@@ -49,3 +66,25 @@ def _read_identity_env(surface: str) -> "tuple[str, str, str]":
         )
     assert run_id is not None and generation is not None and base_url is not None
     return run_id, generation, base_url
+
+
+def _read_run_token() -> "str | None":
+    """Return the run token the server gave this script, or ``None``.
+
+    The server sets ``CAO_WORKFLOW_RUN_TOKEN`` only when API authentication is
+    on, so an absent or empty value is the normal case and never an error: the
+    request then carries no ``Authorization`` header, as before. Read at call
+    time, like the identity variables. The value is a credential: it goes into
+    that one header and into no message, log line or exception.
+
+    A value that could not be sent as a bearer token is treated as absent too.
+    The server only ever sets a well-formed token, so such a value was set by
+    hand or corrupted; putting it in the header would make ``http.client``
+    raise an error whose message quotes it (a newline) or fail to encode it
+    (a non-Latin-1 character). The server then answers the request like any
+    other without a credential.
+    """
+    value = os.environ.get(_RUN_TOKEN_VAR, "").strip()
+    if not _is_bearer_token(value):
+        return None
+    return value

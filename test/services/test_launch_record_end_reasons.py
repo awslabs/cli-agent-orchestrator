@@ -226,12 +226,9 @@ async def test_deferred_init_failure_records_launch_failed(release_runtime, monk
 
 
 @pytest.mark.asyncio
-async def test_teardown_before_the_record_write_on_the_deferred_path_finalizes_the_record(
-    release_runtime, monkeypatch
-):
-    """The row commits, a teardown removes it before the launch record is
-    written, then the init fails. The failure path skips a missing row, so
-    the create's re-read of the row is what closes the record."""
+async def test_teardown_before_a_deferred_start_keeps_its_own_reason(release_runtime, monkeypatch):
+    """A teardown removes the row before the deferred init runs, then the init
+    fails. The first reason wins: the launch was deleted."""
     _, name, _, factory = release_runtime
     factory.return_value.initialize.side_effect = RuntimeError("launch failed")
     schedule = terminal_service._schedule_deferred_init
@@ -248,7 +245,6 @@ async def test_teardown_before_the_record_write_on_the_deferred_path_finalizes_t
     def teardown_then_bind(launch_plan, **kwargs):
         if kwargs.get("launch_status") == "launched":
             torn_down.append(database.delete_terminal(CHILD, end_reason="deleted"))
-            torn_down.append(database.get_launch_record(CHILD))
         return bind(launch_plan, **kwargs)
 
     monkeypatch.setattr(terminal_service, "_schedule_deferred_init", capture)
@@ -261,11 +257,11 @@ async def test_teardown_before_the_record_write_on_the_deferred_path_finalizes_t
         initial_message="inspect",
         defer_init=True,
     )
-    assert torn_down == [True, None]  # the row was gone before any record existed
+    assert torn_down == [True]
     await asyncio.wait_for(owned[0], timeout=10)
 
     assert database.get_terminal_metadata(CHILD) is None
-    _ended(terminal_service._UNSTAMPED_TEARDOWN_END_REASON)
+    _ended("deleted")
 
 
 @pytest.mark.asyncio
@@ -282,6 +278,7 @@ async def test_deferred_failure_retained_for_external_owner_records_launch_faile
         message="boom",
         registry=None,
         delete_on_failure=False,
+        launch_uid=database.get_terminal_metadata(CHILD)["launch_uid"],
     )
 
     assert owned is False
@@ -300,7 +297,7 @@ async def test_a_raising_finalize_never_fails_the_deferred_failure_path(
     await launch_runtime(release_runtime)
     notified = []
 
-    def raising_finalize(terminal_ids, end_reason):
+    def raising_finalize(terminal_ids, end_reason, launch_uids):
         raise RuntimeError("db is down")
 
     monkeypatch.setattr(terminal_service, "db_finalize_launch_records", raising_finalize)
@@ -325,9 +322,8 @@ async def test_a_raising_finalize_never_fails_the_deferred_failure_path(
 
 
 @pytest.mark.asyncio
-async def test_sync_init_failure_writes_no_record(release_runtime):
-    """On the synchronous path the record is written only after init, so a
-    rolled-back create leaves nothing behind."""
+async def test_sync_init_failure_leaves_a_failed_record(release_runtime):
+    """The record is written before init, so a rolled-back create stays in the history."""
     env, name, _, factory = release_runtime
     token = claim(env, name)["claim_id"]
     factory.return_value.initialize.side_effect = RuntimeError("launch failed")
@@ -335,7 +331,7 @@ async def test_sync_init_failure_writes_no_record(release_runtime):
         await terminal_service.create_terminal(
             "claude_code", name, session_name="cao-session", caller_id=CALLER, claim_id=token
         )
-    assert database.get_launch_record(CHILD) is None
+    _ended("launch_failed")
 
 
 @pytest.mark.asyncio
