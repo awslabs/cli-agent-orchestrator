@@ -13,7 +13,7 @@ import sqlite3
 from datetime import datetime, timezone
 from typing import Any
 
-from . import facts, store, tasks, wakes
+from . import conductor, facts, store, tasks, wakes
 from .models import LOCAL_OPERATOR, Principal
 
 # The listing order. An item keeps the first reason it meets.
@@ -24,6 +24,7 @@ REASONS = (
     "approval_required",
     "person_accept",
     "delivered_check_failing",
+    "dependency_cancelled",
     "user_hold",
     "late",
 )
@@ -39,7 +40,7 @@ def command(leaf: str, slug: str, *arguments: str, group: str | None = None) -> 
     A key may start with `-`, so it never reads as an option. A group may be any text, so one that
     doesn't look like an id is left for the reader to fill in.
     """
-    end = ["--"] if arguments and arguments[0].startswith("-") else []
+    end = ["--"] if any(argument.startswith("-") for argument in arguments) else []
     line = shlex.join(["cao", "backlog", leaf, "--workplace", slug, *end, *arguments])
     if group is None:
         return line
@@ -106,7 +107,7 @@ def rows(
     attempts table exists only once attempts were on, so ``attempts`` says if it may be read.
 
     A row has an ``action`` only if ``reader`` may run it. The local operator may run them all, and
-    anyone else only the release of a hold they filed. A ``reader`` of None may change nothing.
+    a ``reader`` of None may change nothing. When wakes are off, filers may release their holds.
     """
     store.workplace(connection, slug)
     found: list[tuple[int, int, str, dict[str, Any]]] = []
@@ -159,6 +160,25 @@ def rows(
                 command("close-attempt", slug, item["item_key"], item["attempt_id"]),
                 item,
             )
+    if settings is not None:
+        by_id = {item["item_id"]: item for item in items}
+        for blocker in _cancelled_prerequisites(connection, slug):
+            blocked = by_id.get(blocker["item_id"])
+            if blocked is None or blocked["item_id"] in listed:
+                continue
+            key = blocker["item_key"]
+            hold_id = blocker["hold_id"]
+            add(
+                "dependency_cancelled",
+                max(blocker["cancelled_at"], blocked["entered_at"]),
+                (
+                    command("release", slug, blocked["item_key"], hold_id)
+                    if hold_id is not None
+                    else command("undepend", slug, blocked["item_key"], key)
+                ),
+                blocked,
+                extra={"cancelled_prerequisite": key},
+            )
     holds = _user_holds(connection, slug)
     for item in items:
         # Only a hold the last projection still counts as active, oldest first.
@@ -173,15 +193,16 @@ def rows(
                 release,
                 item,
                 extra={"ask": hold["ask"]},
-                filer=hold["created_by"],
+                filer=hold["created_by"] if settings is None else None,
             )
 
     if settings is None:
         return _in_order(found)
     late = wakes.late_items(connection, slug, settings)
-    unbound_since = _unbound_since(connection, slug)
-    if not any(item["state"] == "ready" for item in items):
-        unbound_since = None
+    gate, _ = wakes.conductor_gate(connection, slug)
+    has_ready = any(item["state"] == "ready" for item in items)
+    has_work = any(item["rule"] not in ("approval_required", "parked") for item in items)
+    unbound_since = _unbound_since(connection, slug, gate) if gate != "live" and has_work else None
     folded = 0
     for item in items:
         mark = late.get(item["item_id"])
@@ -198,11 +219,12 @@ def rows(
         extra = {"simulated": True} if settings.simulated else None
         add("late", mark["since"], command("show", slug, item["item_key"]), item, extra=extra)
     if unbound_since is not None:
+        bind = conductor.bind_command(slug)
         add(
             "conductor_unbound",
             unbound_since,
-            f"cao conductor backlog set --workplace {slug} <session>",
-            extra={"ready_count": folded} if folded else None,
+            f"{bind} <session>" if has_ready else bind,
+            extra={"ready_count": folded} if folded or not has_ready else None,
         )
     paused = wakes.paused(connection, slug, settings)
     if paused is not None:
@@ -314,10 +336,54 @@ def _user_holds(connection: sqlite3.Connection, slug: str) -> dict[str, sqlite3.
     }
 
 
-def _unbound_since(connection: sqlite3.Connection, slug: str) -> int | None:
-    """When a pass first found no live conductor, or None while one is live or no pass has."""
-    if wakes.conductor_gate(connection, slug)[0] == "live":
-        return None
+def active_user_holds(connection: sqlite3.Connection, slug: str) -> list[dict[str, Any]]:
+    """List every projected user hold, even when a single item has several."""
+    store.workplace(connection, slug)
+    return [
+        dict(row)
+        for row in connection.execute(
+            """SELECT i.item_key AS key, i.title, h.hold_id, h.ask
+               FROM backlog_projection p
+               JOIN backlog_items i ON i.workplace=p.workplace AND i.item_id=p.item_id
+               JOIN json_each(p.hold_ids) active
+               JOIN backlog_holds h ON h.workplace=p.workplace AND h.hold_id=active.value
+               WHERE p.workplace=? AND p.state NOT IN ('done','cancelled')
+                 AND h.who='user' AND h.closed_at IS NULL
+               ORDER BY h.created_at, i.item_key, h.hold_id""",
+            (slug,),
+        )
+    ]
+
+
+def _cancelled_prerequisites(connection: sqlite3.Connection, slug: str) -> list[sqlite3.Row]:
+    return connection.execute(
+        """WITH blockers(item_id, prerequisite_id, hold_id) AS (
+               SELECT item_id, prerequisite_id, NULL
+               FROM backlog_dependencies WHERE workplace=?
+               UNION ALL
+               SELECT p.item_id, h.referenced_item_id, h.hold_id
+               FROM backlog_projection p
+               JOIN json_each(p.hold_ids) active
+               JOIN backlog_holds h ON h.workplace=p.workplace AND h.hold_id=active.value
+               WHERE p.workplace=? AND p.state NOT IN ('done','cancelled')
+                 AND h.referenced_item_id IS NOT NULL AND h.closed_at IS NULL
+           )
+           SELECT b.item_id, b.hold_id, i.item_key, p.cancelled_at
+           FROM blockers b
+           JOIN backlog_items i ON i.workplace=? AND i.item_id=b.prerequisite_id
+           JOIN backlog_projection p ON p.workplace=i.workplace AND p.item_id=i.item_id
+           WHERE p.state='cancelled'
+           ORDER BY p.cancelled_at, i.item_key, b.hold_id""",
+        (slug, slug, slug),
+    ).fetchall()
+
+
+def _unbound_since(connection: sqlite3.Connection, slug: str, gate: str) -> int | None:
+    """When a refresh recorded a lost binding or a wake pass found no conductor."""
+    if gate in conductor.LOST_STATES:
+        binding = conductor.binding_row(connection, slug)
+        if binding is not None and binding["observed"] in conductor.LOST_STATES:
+            return int(binding["observed_at"])
     row = connection.execute(
         "SELECT unbound_since FROM backlog_wake_workplace WHERE workplace=?", (slug,)
     ).fetchone()

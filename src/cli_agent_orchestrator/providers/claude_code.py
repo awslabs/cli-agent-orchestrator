@@ -32,6 +32,7 @@ from cli_agent_orchestrator.models.provider_context import (
 from cli_agent_orchestrator.models.terminal import TerminalStatus
 from cli_agent_orchestrator.providers.base import BaseProvider, ComposerPasteToken
 from cli_agent_orchestrator.services.settings_service import get_server_settings
+from cli_agent_orchestrator.telemetry import launch as telemetry_launch
 from cli_agent_orchestrator.utils import agent_profiles
 from cli_agent_orchestrator.utils.mcp_resolution import (
     forward_local_token_ref,
@@ -941,6 +942,7 @@ class ClaudeCodeProvider(BaseProvider):
         self._ephemeral = ephemeral is True
         # `cao launch --workplace` (#1648): the workplace whose Stop hook this launch gets.
         self._stop_hook_workplace = stop_hook_workplace
+        self._telemetry_settings: Optional[str] = None
         # When set, the launched claude process resumes this Claude Code
         # session id (--resume <sid>) instead of starting a fresh
         # conversation. Used to re-open a supervisor conversation inside a
@@ -955,10 +957,11 @@ class ClaudeCodeProvider(BaseProvider):
         # evidence of real work (#1277). Set at the top of initialize().
         self._init_started_at: Optional[datetime] = None
         # The pane's foreground process before ``claude`` was typed (the shell),
-        # read in initialize(). Private on purpose: it only lets the busy-start
-        # check below tell a live agent from a pane that is back at its shell,
-        # and does not turn on the input-delivery shell guard that the public
-        # ``shell_baseline`` drives for other providers.
+        # read in initialize(). The busy-start check below uses it to tell a live
+        # agent from a pane that is back at its shell. It is not ``shell_baseline``
+        # yet: that turns on the input guard, so initialize() sets it only after
+        # it has seen that a running Claude shows another name (see
+        # _share_launch_shell_with_input_guard).
         self._launch_shell: Optional[str] = None
         # Issue #1082 (provisional): a CAO-generated id for a FRESH launch
         # (never set together with ``resume_session_id`` -- the caller only
@@ -1101,7 +1104,10 @@ class ClaudeCodeProvider(BaseProvider):
             command_parts.extend(["--session-id", self._session_id])
 
         # For every profile branch, and for this process only: no settings file is written.
-        if self._stop_hook_workplace:
+        # Except with telemetry on (#2197): then CAO's private file, which also has the Stop hook.
+        if self._telemetry_settings:
+            command_parts.extend(["--settings", self._telemetry_settings])
+        elif self._stop_hook_workplace:
             command_parts.extend(["--settings", stop_hook_settings(self._stop_hook_workplace)])
 
         # Route based on profile state
@@ -2013,6 +2019,18 @@ class ClaudeCodeProvider(BaseProvider):
 
             await asyncio.sleep(1.0)
 
+    async def _prepare_telemetry(self, profile: Optional["AgentProfile"]) -> Optional[str]:
+        """This launch's private settings file, or None. Telemetry never fails a launch."""
+        hook, pane = self._stop_hook_workplace, (self.session_name, self.window_name)
+        return await telemetry_launch.prepare_claude(
+            self.terminal_id,
+            self._agent_profile,
+            lambda: get_backend().get_pane_shell(*pane),
+            lambda: get_backend().get_pane_working_directory(*pane),
+            contained=profile is not None and profile.container is not None,
+            base_settings=stop_hook_settings(hook) if hook else None,
+        )
+
     async def initialize(self) -> bool:
         """Initialize Claude Code provider by starting claude command."""
         from cli_agent_orchestrator.services.status_monitor import status_monitor
@@ -2035,8 +2053,10 @@ class ClaudeCodeProvider(BaseProvider):
         # told apart from a pane whose ``claude`` exited (see
         # _busy_with_evidence_of_real_work). Best-effort: no reading only means
         # a busy start is never accepted, the pre-#1277 behaviour.
-        self._launch_shell = await asyncio.to_thread(self._read_pane_command)
+        if get_backend().foreground_shows_start:
+            self._launch_shell = await asyncio.to_thread(self._read_pane_command)
 
+        self._telemetry_settings = await self._prepare_telemetry(profile)
         # Build properly escaped command string
         command = self._build_claude_command(profile)
         await self._check_context_launch(command, init_timeout)
@@ -2059,9 +2079,15 @@ class ClaudeCodeProvider(BaseProvider):
         # thread (see _handle_startup_prompts' own docstring, #451) so this
         # single subprocess exec can't add to the same event-loop-blocking
         # pileup under concurrent session creation.
+        # Keep the telemetry shell step out of the context and permission checks.
+        launch_command = command
+        if self._telemetry_settings:
+            unset, separator, invocation = command.partition("; ")
+            telemetry_check = telemetry_launch.check_line(self.terminal_id)
+            launch_command = f"{unset}{separator}{telemetry_check}{invocation}"
         status_monitor.notify_input_sent(self.terminal_id)
         await asyncio.to_thread(
-            get_backend().send_keys, self.session_name, self.window_name, command
+            get_backend().send_keys, self.session_name, self.window_name, launch_command
         )
 
         # Handle startup prompts (bypass permissions + workspace trust).
@@ -2131,8 +2157,40 @@ class ClaudeCodeProvider(BaseProvider):
         # proceeds anyway rather than failing init).
         await self.wait_until_input_ready()
 
+        await asyncio.to_thread(self._share_launch_shell_with_input_guard)
+        if self._telemetry_settings:
+            await telemetry_launch.settle(self.terminal_id, self._agent_profile)
+
         self._initialized = True
         return True
+
+    def _share_launch_shell_with_input_guard(self) -> None:
+        """Let CAO refuse input once this pane is back at its shell.
+
+        The guard in ``terminal_service`` refuses input while the pane's
+        foreground process has the name in ``shell_baseline``. That is only
+        right if a running Claude shows another name, and it does not always: a
+        ``claude`` that is a bash script which does not ``exec`` the real program
+        shows ``bash`` for its whole life. So this runs once Claude is ready and
+        compares the two names. If they are equal, or one could not be read, the
+        guard stays off and input is delivered as before.
+
+        The name stays the one of this launch. If a person later starts Claude
+        again in the pane through such a script, its input is refused, as for
+        Codex.
+        """
+        current = self._read_pane_command()
+        if self._launch_shell and current and current != self._launch_shell:
+            self.shell_baseline = self._launch_shell
+            return
+        logger.info(
+            "Terminal %s: the pane's foreground process is %s with Claude Code running and was "
+            "%s before the launch; CAO cannot tell from it when Claude Code exits, so input "
+            "is not checked for that",
+            self.terminal_id,
+            current,
+            self._launch_shell,
+        )
 
     def _busy_with_evidence_of_real_work(self) -> bool:
         """At the readiness deadline: is this a working supervisor, not a failed start?

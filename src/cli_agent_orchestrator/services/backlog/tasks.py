@@ -104,7 +104,7 @@ def _launch(
         over = (
             row is None
             or row["ended_at"] is not None
-            or (newest is not None and newest != launch_id)
+            or (newest != launch_id and (exists or newest is not None))
         )
         if over and not exists:
             return True, _close(attempt, "launch_ended", now)

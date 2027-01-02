@@ -38,9 +38,14 @@ class TerminalInputBlockedReason(str, Enum):
     # restart mid-init. Permanent, like PROVIDER_ERROR.
     INIT_FAILED = "init_failed"
     # A Kiro terminal this server is still initializing has not passed its identity
-    # check yet (#1074). Transient, like WAITING_USER_ANSWER: the inbox keeps the
-    # message pending and delivers it once the check has passed.
+    # check yet (#1074), or a running one hides the header that names its agent
+    # (#1135). Transient, like WAITING_USER_ANSWER: the inbox keeps the message
+    # pending and delivers it once the header names the agent.
     IDENTITY_PENDING = "identity_pending"
+    # A Kiro terminal's header names another agent than the one it was started with,
+    # for example plan mode's (#1135). A person has to switch back, so the inbox
+    # marks the message FAILED, as for PROVIDER_ERROR.
+    AGENT_CHANGED = "agent_changed"
 
 
 class TerminalInputBlockedError(Exception):
@@ -57,10 +62,12 @@ class TerminalInputBlockedError(Exception):
 
     Two raise sites share this one exception, both in services/terminal_service.py's
     send_input(), and each sets ``reason`` so the catcher can tell them apart:
-    1. The terminal's provider process has exited (status ERROR) -- refuse to type into what is
-       now a bare shell, since queued input would execute as arbitrary commands. Raised with
-       ``reason=TerminalInputBlockedReason.PROVIDER_ERROR``. Permanent: no later sweep can
-       deliver into a bare shell, so inbox_service marks the batch FAILED.
+    1. The terminal's status is ERROR: its provider process may have exited -- refuse to type into
+       what may now be a bare shell, since queued input would execute as arbitrary commands.
+       Raised with ``reason=TerminalInputBlockedReason.PROVIDER_ERROR``. ERROR can also be a
+       failed turn of a provider that still runs; only a caller that passes
+       ``allow_failed_turn`` is let through then (#2132). inbox_service treats the refusal as
+       permanent in both cases and marks the batch FAILED.
     2. An orchestrated message -- any ``OrchestrationType`` (assign, handoff, send_message, and
        any member added later; the set is derived from the enum, see #896) -- would answer a
        prompt still showing WAITING_USER_ANSWER -- refuse, since only a real answer_user_prompt
@@ -75,6 +82,8 @@ class TerminalInputBlockedError(Exception):
     The Kiro identity gate (``terminal_service.terminal_input_refusal``, #1074) raises it
     with ``reason=TerminalInputBlockedReason.IDENTITY_PENDING`` while this server is still
     initializing a Kiro terminal whose identity check has not passed yet. Transient too.
+    The check before each send (``terminal_service._refuse_if_agent_changed``, #1135) raises
+    it with that reason, or with ``AGENT_CHANGED``, which is permanent.
     No provider raises this from initialize() today (providers/claude_code.py's init timeout
     raises a bare TimeoutError on purpose); ``reason`` defaults to ``None`` only so a caller
     outside this tree can still construct the exception without classifying it.
@@ -239,6 +248,14 @@ class Terminal(BaseModel):
             "Separate from consumer metadata so clients cannot overwrite lifecycle truth."
         ),
     )
+    telemetry: Optional[Dict[str, Any]] = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+        description=(
+            "What arrived of the CLI's own telemetry: {state, reason, records, gaps, gaps_unknown}, "
+            "see docs/telemetry.md. Absent when telemetry is off, or was at launch."
+        ),
+    )
     launch_notes: Optional[List[str]] = Field(
         default=None,
         description=(
@@ -275,6 +292,13 @@ class Terminal(BaseModel):
         description=(
             "Durable CAO session incarnation identifier. Session names may be reused; "
             "this value distinguishes retained rows from a later replacement."
+        ),
+    )
+    launch_uid: Optional[str] = Field(
+        None,
+        description=(
+            "Random UUID of the launch that made this terminal. Unlike the terminal id it "
+            "never repeats. None (unknown) for a terminal made before the field existed."
         ),
     )
     status: Optional[TerminalStatus] = Field(

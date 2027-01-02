@@ -21,6 +21,8 @@ import time
 from pathlib import Path
 from typing import Callable, Dict, List, Mapping, Optional, Tuple, cast
 
+import psutil
+
 from cli_agent_orchestrator.backends.base import (
     TerminalBackend,
     TerminalBackendError,
@@ -193,6 +195,9 @@ class HerdrBackend(TerminalBackend):
     - terminal_id → stable identifier stored in CAO DB
     - pane_id → compact ID resolved via herdr pane list before each operation
     """
+
+    # A shell that runs a slow hook before the launch looks like one at its prompt.
+    foreground_shows_start = False
 
     def __init__(
         self, send_delay_ms: int = 0, herdr_session: str = "cao", auto_start: bool = True
@@ -398,17 +403,52 @@ class HerdrBackend(TerminalBackend):
         """
         logger.debug(f"restore_session_env({key}) is a no-op for herdr (session={session_name})")
 
+    def _parse_workspace_list(self, stdout: str) -> List[Dict]:
+        """Parse and validate ``herdr workspace list`` JSON output."""
+        try:
+            data = self._parse_herdr_json(stdout)
+        except json.JSONDecodeError as e:
+            raise TerminalBackendError(f"Failed to parse herdr workspace list output: {e}") from e
+        if isinstance(data, dict):
+            workspaces = data.get("workspaces")
+        elif isinstance(data, list):
+            workspaces = data
+        else:
+            workspaces = None
+        if not isinstance(workspaces, list) or not all(isinstance(ws, dict) for ws in workspaces):
+            raise TerminalBackendError("Unexpected herdr workspace list response shape")
+        return workspaces
+
     def session_exists(self, session_name: str) -> bool:
-        """Check if a workspace with the given label exists."""
+        """Check if a workspace with the given label exists.
+
+        Non-zero exit and malformed output collapse to False; timeout and
+        missing-CLI errors from ``_run_herdr`` propagate as before.
+        """
         result = self._run_herdr(["workspace", "list"], check=False)
         if result.returncode != 0:
             return False
         try:
-            data = self._parse_herdr_json(result.stdout)
-            workspaces = data.get("workspaces", []) if isinstance(data, dict) else data
-            return any(ws.get("label") == session_name for ws in workspaces)
-        except (json.JSONDecodeError, KeyError):
+            workspaces = self._parse_workspace_list(result.stdout)
+        except TerminalBackendError:
             return False
+        return any(ws.get("label") == session_name for ws in workspaces)
+
+    def session_exists_strict(self, session_name: str) -> bool:
+        """Check if a workspace with the given label exists, raising on lookup error."""
+        result = self._run_herdr(["workspace", "list"], check=False)
+        if result.returncode != 0:
+            logger.error(
+                "herdr workspace list failed (exit %s)\nstderr: %s",
+                result.returncode,
+                result.stderr.strip(),
+            )
+            raise TerminalBackendError(
+                f"herdr workspace list failed (exit {result.returncode}; "
+                "stderr is in the cao-server log)"
+            )
+        workspaces = self._parse_workspace_list(result.stdout)
+        return any(ws.get("label") == session_name for ws in workspaces)
 
     def list_sessions(self) -> List[Dict[str, str]]:
         """List all herdr workspaces as sessions."""
@@ -430,18 +470,32 @@ class HerdrBackend(TerminalBackend):
             return []
 
     def kill_session(self, session_name: str) -> bool:
-        """Close a herdr workspace by workspace_id (herdr only accepts id, not --label)."""
+        """Close a herdr workspace by workspace_id (herdr only accepts id, not --label).
+
+        Confirms the workspace is absent via ``session_exists_strict`` before
+        returning True so a close that reports success without removing the
+        workspace (or an unverifiable close) fails closed (#2241).
+        """
         try:
             workspace_id = self._resolve_workspace_id(session_name)
         except TerminalBackendError:
             logger.warning(f"kill_session: workspace '{session_name}' not found")
             return False
         result = self._run_herdr(["workspace", "close", workspace_id], check=False)
-        if result.returncode == 0:
-            self._workspace_cache.pop(session_name, None)
-            logger.info(f"Killed herdr workspace: {session_name}")
-            return True
-        return False
+        if result.returncode != 0:
+            return False
+        self._workspace_cache.pop(session_name, None)
+        try:
+            if self.session_exists_strict(session_name):
+                logger.warning(
+                    f"kill_session: workspace '{session_name}' still present after close"
+                )
+                return False
+        except TerminalBackendError as e:
+            logger.warning(f"kill_session: could not verify workspace '{session_name}' closed: {e}")
+            return False
+        logger.info(f"Killed herdr workspace: {session_name}")
+        return True
 
     # --- Window/tab lifecycle ---
 
@@ -885,18 +939,16 @@ class HerdrBackend(TerminalBackend):
             return None
 
     def get_pane_current_command(self, session_name: str, window_name: str) -> Optional[str]:
-        """Get the pane's live foreground process name via ``herdr pane
-        process-info``.
+        """Name the program in front of the pane, from ``herdr pane process-info``.
 
-        NOT ``herdr pane get``: that command's ``foreground_process`` field
-        is null/absent across all pane states on herdr 0.7.5 (confirmed
-        live against a running herdr server), so this callable would always
-        return ``None`` and every caller that branches on it (this class's
-        own ``_pane_is_bracketed_paste_incompatible``, plus
-        ``codex``/``kiro_cli``'s ``shell_baseline`` TUI-exit detection) would
-        silently never fire on herdr. ``pane process-info`` instead reports
-        real process names (``"bash"``, ``"claude"``, etc.) via
-        ``foreground_processes``.
+        herdr answers under ``process_info`` (measured on 0.9.3). Any other
+        answer is None: CAO does not know.
+
+        Callers take the name of the pane's shell to mean that the agent has
+        exited, and then refuse its input. A running agent must never get that
+        name, so the shell is named only when it is surely alone at its prompt:
+        it is the pane's own process, nothing else is in the foreground group,
+        and it has no child that could be the agent. In doubt the answer is None.
         """
         pane_id = self._resolve_pane_id_from_window(session_name, window_name)
 
@@ -904,14 +956,71 @@ class HerdrBackend(TerminalBackend):
         if result.returncode != 0:
             return None
         try:
-            data = self._parse_herdr_json(result.stdout)
-            info = data.get("pane", data) if isinstance(data, dict) else data
-            processes = info.get("foreground_processes")
-            if not processes:
+            answer = json.loads(result.stdout)["result"]
+            info = answer["process_info"]
+            if answer["type"] != "pane_process_info" or info["pane_id"] != pane_id:
                 return None
-            return cast(Optional[str], processes[0].get("name"))
-        except (json.JSONDecodeError, AttributeError, IndexError, TypeError):
+            processes = [(p["pid"], p["name"]) for p in info["foreground_processes"]]
+            leader, shell = info["foreground_process_group_id"], info["shell_pid"]
+            if not (
+                all(type(pid) is int for pid in (leader, shell, *(p for p, _ in processes)))
+                and all(type(name) is str and name for _, name in processes)
+            ):
+                return None
+            # herdr lists the whole foreground group by process id, so a helper
+            # of the agent can come first. The group's leader is the program.
+            group = dict(processes)
+            name = cast(str, group.pop(leader))
+            if leader == shell:
+                return None if group else self._program_of_pane_process(leader, name)
+        except (ValueError, KeyError, TypeError, OverflowError, RecursionError):
             return None
+        if name in BRACKETED_PASTE_INCOMPATIBLE_SHELLS:
+            # Not the pane's shell. With company it is a script that started the
+            # agent without ``exec``; alone it can be anything.
+            return f"{name} script" if group else None
+        return name
+
+    @staticmethod
+    def _program_of_pane_process(pid: int, name: str) -> Optional[str]:
+        """The program to name when the pane's own process ``pid`` is in front.
+
+        That is the shell at its prompt, or a PTY proxy that a shell startup file
+        put there (Kiro CLI's shell integration) and that stays in front whatever
+        runs inside. A shell is named only if no other process lives below it.
+        """
+        from cli_agent_orchestrator.clients.tmux import _command_inside_pty_proxy
+
+        inner = _command_inside_pty_proxy(pid)
+        if inner is not None and inner not in BRACKETED_PASTE_INCOMPATIBLE_SHELLS:
+            return inner
+        try:
+            below = [
+                child.name()
+                for child in psutil.Process(pid).children(recursive=True)
+                if child.status() != psutil.STATUS_ZOMBIE
+            ]
+        except psutil.Error:
+            return None
+        return (inner or name) if below == ([inner] if inner else []) else None
+
+    def get_pane_shell(self, session_name: str, window_name: str) -> Optional[str]:
+        """Read the shell identity before launch, including older process-info layouts."""
+        pane_id = self._resolve_pane_id_from_window(session_name, window_name)
+        result = self._run_herdr(["pane", "process-info", "--pane", pane_id])
+        data = self._parse_herdr_json(result.stdout)
+        info = data.get("process_info") or data.get("pane", data)
+        processes = info.get("foreground_processes") or []
+        shell_pid = info.get("shell_pid")
+        if shell_pid is None:
+            return cast(Optional[str], (processes or [{}])[0].get("name"))
+        return cast(
+            Optional[str],
+            next(
+                (process.get("name") for process in processes if process.get("pid") == shell_pid),
+                None,
+            ),
+        )
 
     # --- Attach ---
 

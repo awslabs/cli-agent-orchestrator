@@ -18,6 +18,8 @@ CAO is a local client-server application with several entry points:
 - `cao-stop-hook` is the Claude Code Stop hook that hands ready backlog work to
   the conductor, in `src/cli_agent_orchestrator/hooks/`. It uses the standard
   library only.
+- `cao-telemetry-receiver` collects Claude Code log metadata locally. It runs from
+  `src/cli_agent_orchestrator/telemetry/receiver.py`. See [telemetry](docs/telemetry.md).
 - The bundled browser client is built from `web/`; MCP App views are built
   from `cao_mcp_apps/` and served through `ext_apps/` and the built-in plugin.
 
@@ -47,7 +49,7 @@ to use.
 | `src/cli_agent_orchestrator/plugins/` | Event-plugin API, event definitions, discovery, and built-ins |
 | `src/cli_agent_orchestrator/agent_plugins/` | Agent Plugins 1.0.0 and 1.1.0 support: manifest validation, containment, source resolution, install store, skill projection, and MCP mapping/delivery |
 | `src/cli_agent_orchestrator/security/` | Authentication and authorization helpers |
-| `src/cli_agent_orchestrator/telemetry/` | OpenTelemetry spans, metrics, context, and semantic conventions |
+| `src/cli_agent_orchestrator/telemetry/` | OpenTelemetry spans, metrics, context, and semantic conventions; the local receiver for Claude Code's own telemetry ([docs](docs/telemetry.md)) |
 | `src/cli_agent_orchestrator/graph/` | Graph providers, cache, models, and export sinks |
 | `src/cli_agent_orchestrator/ext_apps/` | MCP App resources and built-in topology assets |
 | `src/cli_agent_orchestrator/templates/` | Agent-scaffolding templates and schemas |
@@ -128,7 +130,9 @@ respective persistence and projection behavior.
 `services/actions/` measures an outward action for `cao act check`: the shared values
 (`models.py`), local Git reads (`git_facts.py`), one optional GitHub read (`github_facts.py`)
 and the measurement (`measure.py`). `rules.py` reads and confirms the person's rules, and
-`decision.py` is the pure function that answers refuse, hold, ask or allow. Nothing is sent; see
+`decision.py` is the pure function that answers refuse, hold, ask or allow. `proposals.py` saves a
+pull request for a person: the row and its texts in `act_actions` (`store.py`), and a copy of its
+commits in a private folder (`snapshot.py`). Nothing is sent; see
 [Outward actions](docs/act.md).
 
 `services/remote/` supports the experimental `cao remote` command: a local registry

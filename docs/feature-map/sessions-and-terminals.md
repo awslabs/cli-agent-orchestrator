@@ -105,6 +105,7 @@ cao session status cao-71da26a0 --json
     "model_honored": false,
     "status": "completed",
     "ephemeral": false,
+    "launch_uid": "0f0c2f0e-6c1c-4c3e-9d0e-0d5a4c1b7a52",
     "last_output": "hello map"
   }
 }

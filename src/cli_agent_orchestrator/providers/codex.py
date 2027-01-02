@@ -2648,7 +2648,7 @@ class CodexProvider(BaseProvider):
         self.shell_baseline = await asyncio.to_thread(
             get_backend().get_pane_current_command, self.session_name, self.window_name
         )
-        if not self.shell_baseline:
+        if not self._shell_baseline:
             # Said once, here, rather than on every readiness poll: without a
             # baseline the exit-to-shell checks below and in get_status() have
             # nothing to compare against and silently stand down (#1018).

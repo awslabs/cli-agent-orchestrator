@@ -19,6 +19,7 @@ what is open. If you remove or rename a table, do the same with its line.
 
 | Table | Organisation | Owner | Key changes | Reason |
 |---|---|---|---|---|
+| `act_actions` | yes | own | no | Pull requests that wait for a person, with their title and text, and the ended ones without. The first `cao act propose` makes the table. CAO makes the id. The row names the workplace, which a person chooses |
 | `backlog_acceptances` | yes | from `backlog_workplaces` | yes | Who accepted an item. The key holds the workplace name, which a person chooses |
 | `backlog_attempts` | yes | from `backlog_workplaces` | yes | Work on an item. The key holds the workplace name |
 | `backlog_component_schema` | no | none | no | Version numbers of the backlog tables |
@@ -78,6 +79,7 @@ what is open. If you remove or rename a table, do the same with its line.
 | `workflow_plan_request` | yes | own | yes | Plans that wait for approval; same key as `workflow_plan_approval`, and both must change together |
 | `workflow_run` | yes | own | yes | A caller can choose the run id that is the key |
 | `workflow_run_event` | yes | from `workflow_run` | yes | Events of a run. The key holds the run id, which a caller can choose |
+| `workflow_run_gate` | yes | from `workflow_run` | yes | Gates where a run waits for a person, and who approved them. The key holds the run id |
 | `workflow_run_seq` | yes | from `workflow_run` | yes | Highest event number given out in a run, even if that event was never written. The key is the run id |
 | `workflow_run_step` | yes | from `workflow_run` | yes | Steps of a run. The key holds the run id |
 
@@ -96,7 +98,7 @@ Folders of other programs outside CAO's home, such as `~/.kiro/agents`, are not 
 | Store | Organisation | Owner | Key changes | Named by | Reason |
 |---|---|---|---|---|---|
 | `.env` | no | none | no | `constants.CAO_ENV_FILE` | The operator's variables for the installation |
-| `act` | yes | own | yes | - | A person's rules for outward actions, and the confirmation of them, in one folder per workplace. The person chooses the name that is the folder; `backlog_workplaces` need not have it |
+| `act` | yes | own | yes | - | A person's rules for outward actions, and the confirmation of them, in one folder per workplace. Below it, one folder per waiting proposal in `act_actions` with a copy of its commits. The person chooses the name that is the folder; `backlog_workplaces` need not have it |
 | `agent-context` | yes | not decided | yes | `constants.AGENT_CONTEXT_DIR` | Copies of installed profiles, named after the profile. Open: is it the person who installed it, or the profile's owner? The profile can be custom or built in |
 | `agent-plugin-data` | not decided | not decided | not decided | `constants.AGENT_PLUGIN_DATA_DIR` | What plugins store. Open: one folder per plugin, or per plugin and owner? |
 | `agent-plugins` | no | none | no | `constants.AGENT_PLUGINS_DIR` | Plugins that the operator installed for everybody |
@@ -127,6 +129,7 @@ Folders of other programs outside CAO's home, such as `~/.kiro/agents`, are not 
 | `server.lock` | no | none | no | `utils.server_lock.SERVER_LOCK_FILE` | Lock |
 | `settings.json` | no | none | no | `services.settings_service.SETTINGS_FILE` | The operator's settings for the installation |
 | `skills` | yes | own | yes | `constants.SKILLS_DIR` | Skills; the folder name is the skill's name. CAO also puts its own skills here, which belong to nobody |
+| `telemetry` | yes | not decided | no | `telemetry.intake.TELEMETRY_DIR` | Shared receiver files and records. Records for CAO launches name a terminal and can outlive its row. Manual records have no terminal owner |
 | `tmp` | yes | from `terminals` | no | - | Prompts and tool settings of running agents, by terminal id |
 | `workflow-script-scratch` | yes | from `workflow_run` | yes | `constants.WORKFLOW_SCRIPT_SCRATCH_DIR` | Scripts of running workflows; the file name holds the run id |
 | `workflows` | yes | own | yes | `constants.WORKFLOW_SPEC_DIR` | Workflow files; a person chooses the name |

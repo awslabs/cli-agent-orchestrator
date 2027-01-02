@@ -134,43 +134,70 @@ ENUM_SUBSET_ALLOWLIST = {
         "PROCESSING, UNKNOWN",
     ): "not-yet-settled pair: UNKNOWN is treated as still-starting, not as done",
     # ---- input refusals the inbox keeps pending ----
-    # TerminalInputBlockedReason has four members. The two named are the refusals
-    # a later delivery can clear; PROVIDER_ERROR and INIT_FAILED are permanent, and
-    # a member added later is failed too until someone decides it is transient.
+    # TerminalInputBlockedReason has five members. The two named are the refusals
+    # a later delivery can clear; PROVIDER_ERROR, INIT_FAILED and AGENT_CHANGED are
+    # permanent, and a member added later is failed too until someone decides it is
+    # transient.
     (
         "cli_agent_orchestrator/services/inbox_service.py",
         "TerminalInputBlockedReason",
         "IDENTITY_PENDING, WAITING_USER_ANSWER",
     ): "transient refusals (#896, #1074): a dialog closes, an identity check completes",
+    (
+        "cli_agent_orchestrator/services/terminal_service.py",
+        "TerminalInputBlockedReason",
+        "AGENT_CHANGED, IDENTITY_PENDING",
+    ): "the Kiro header refusals (#1135): no prompt is open, so the text names none",
+    (
+        "cli_agent_orchestrator/api/main.py",
+        "TerminalInputBlockedReason",
+        "AGENT_CHANGED, IDENTITY_PENDING",
+    ): "the Kiro header refusals (#1135): a conflict with the terminal, not a timeout",
     # ---- workflow / run state ----
-    # RunState has four members (RUNNING, COMPLETED, FAILED, CANCELLED). Each
-    # subset below is the complement of RUNNING in some combination, which is
-    # exactly the "terminal state" question these sites ask.
+    # RunState has five members (RUNNING, COMPLETED, FAILED, CANCELLED,
+    # AWAITING_APPROVAL). RUNNING is in no subset below. Each row says why
+    # AWAITING_APPROVAL, a script run that stopped at a gate, is not either.
     (
         "cli_agent_orchestrator/api/main.py",
         "RunState",
         "CANCELLED, COMPLETED, FAILED",
-    ): (2, "every terminal RunState (the complement of RUNNING)"),
+    ): (
+        2,
+        "already over, so a cancel gets a 409; AWAITING_APPROVAL is left out because "
+        "a waiting run can be cancelled, and the route does that in the journal",
+    ),
     (
         "cli_agent_orchestrator/api/main.py",
         "RunState",
         "CANCELLED, FAILED",
-    ): "unsuccessful terminal states; COMPLETED is handled separately",
+    ): (
+        "the states with a failure to describe; COMPLETED has none, and neither has "
+        "AWAITING_APPROVAL, a deliberate stop"
+    ),
     (
         "cli_agent_orchestrator/services/script_runner.py",
         "RunState",
         "CANCELLED, COMPLETED, FAILED",
-    ): "every terminal RunState (the complement of RUNNING)",
+    ): (
+        "already over, so there is no script to stop; AWAITING_APPROVAL never gets here, "
+        "because the cancel route settles a waiting run in the journal"
+    ),
     (
         "cli_agent_orchestrator/services/workflow_service.py",
         "RunState",
         "CANCELLED, COMPLETED, FAILED",
-    ): "every terminal RunState (the complement of RUNNING)",
+    ): (
+        "already over, so a YAML run can't be cancelled; AWAITING_APPROVAL is left out "
+        "because only script runs have gates"
+    ),
     (
         "cli_agent_orchestrator/services/workflow_service.py",
         "RunState",
         "CANCELLED, COMPLETED",
-    ): "states that stop further step dispatch without being a failure",
+    ): (
+        "states a YAML run can't resume from; AWAITING_APPROVAL is left out because only "
+        "script runs have gates"
+    ),
     (
         "cli_agent_orchestrator/services/workflow_service.py",
         "StepState",

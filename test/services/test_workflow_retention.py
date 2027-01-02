@@ -500,6 +500,18 @@ def test_br_sec_3_prunes_runs_older_than_age_bound(settings):
     assert workflow_journal.get_run("fresh") is not None
 
 
+def test_a_run_that_waits_at_a_gate_is_never_pruned(settings):
+    """Issue #641: neither bound deletes it, and it takes no place among the newest runs."""
+    _seed_run("old-waiting", started_at=_iso(40), state="awaiting_approval")
+    _seed_run("new-waiting", started_at=_iso(0), state="awaiting_approval")
+    _seed_run("newest", started_at=_iso(1))
+    _seed_run("second", started_at=_iso(2))
+    assert workflow_retention.sweep_runs(retention_days=30, retention_count=1) == 1
+    assert workflow_journal.get_run("second") is None
+    for kept in ("old-waiting", "new-waiting", "newest"):
+        assert workflow_journal.get_run(kept) is not None
+
+
 def test_br_sec_3_prunes_runs_beyond_count_bound(settings):
     # Five runs, all recent (age bound can't prune); keep the most-recent 2.
     for i in range(5):

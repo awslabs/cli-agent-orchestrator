@@ -573,15 +573,17 @@ class TestCancelTierDispatch:
 
         recorded = {}
 
-        def _update_run_state(run_id, state, finished_at):
+        def _update_run_state(run_id, state, finished_at, kind=None):
             recorded["run_id"] = run_id
             recorded["state"] = state
             recorded["finished_at"] = finished_at
+            recorded["kind"] = kind
 
         monkeypatch.setattr(workflow_journal, "update_run_state", _update_run_state)
         resp = client.post("/workflows/runs/run1/cancel")
         assert resp.status_code == 200
         assert resp.json()["success"] is True
+        assert recorded["kind"] is None  # a YAML run has none
         assert recorded["run_id"] == "run1"
         assert recorded["state"] == "cancelled"
         assert recorded["finished_at"] is not None

@@ -2,8 +2,9 @@
 // the Workflows home, then the workflow's name, the run's state (its icon spins
 // while it runs, with the time since it started, or "Completed in 1 min 12 s")
 // and the live-connection hint. On the right: the "Follow the running step"
-// switch and Cancel while the run is live, Resume for a failed or cancelled run,
-// and a More menu with Export diagnostics, Compare runs and Delete run.
+// switch and Cancel while the run is live, Cancel and Resume for a run that waits
+// at a gate, Resume for a failed or cancelled run, and a More menu with Export
+// diagnostics, Compare runs and Delete run.
 
 import { useEffect, useRef, useState } from 'react'
 import { Ban, ChevronLeft, Download, Ellipsis, GitCompare, Loader2, Radio, RotateCcw, Trash2 } from 'lucide-react'

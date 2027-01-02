@@ -227,8 +227,9 @@ uv tool install cli-agent-orchestrator --upgrade
 ```
 
 **What you should see:** uv reports the installed executables. Current builds
-include `cao`, `cao-mcp-server`, `cao-ops-mcp-server`, `cao-server` and
-`cao-stop-hook`. Older builds may have fewer entries.
+include `cao`, `cao-mcp-server`, `cao-ops-mcp-server`, `cao-server`, `cao-stop-hook`
+and `cao-telemetry-receiver`. The receiver collects Claude Code log metadata locally.
+Older builds may have fewer entries.
 
 ```bash
 uv tool list --show-paths

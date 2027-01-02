@@ -11,6 +11,12 @@ A `step()` or `run_step()` call can name the files that it has to write, with `p
 The server then completes the step only if each one is not empty and
 [new or changed](../workflow-scripts-authoring-guide.md#declaring-the-files-a-step-writes).
 
+A script can stop for a person with [`gate()`](../workflow-scripts-authoring-guide.md#stopping-for-a-person-with-gate).
+The run is then `awaiting_approval` until someone approves the gate and resumes the run, or someone cancels the run.
+
+For YAML and script runs, inspection reports a committed terminal result while
+the live run is still finishing. The result is readable at that point.
+
 ## How a user reaches it
 
 Ask an authoring agent to “build a workflow to implement a parser, then review the diff”.
@@ -115,6 +121,21 @@ Line numbers refer to [`src/cli_agent_orchestrator/` at `734fd94`](https://githu
   `_failed_produces` compares the files with that snapshot after the agent answers.
   **Fix:** if the terminal of the earlier attempt is still open, close it. Then delete the
   file, or restore it if the attempt only edited it, and rerun.
+- **Symptom:** with API authentication on, a script's step call gets `401` with
+  `run token is not valid`. **Cause:** the run token in `CAO_WORKFLOW_RUN_TOKEN` is
+  revoked when the script exits or reaches its time limit, when the run is cancelled
+  or resumed, and it is lost when `cao-server` restarts (`security/run_tokens.py`,
+  `services/script_runner.py`). The caller is the script after a restart, or a process
+  that an earlier script of the run left behind.
+  **Fix:** after a restart, or for a failed or cancelled run, `cao workflow resume`
+  starts the script again with a new token. A completed run cannot be resumed
+  (`409`): stop the process it left behind. See
+  [Servers with API authentication](../workflow-scripts-authoring-guide.md#servers-with-api-authentication).
+- **Symptom:** with API authentication on, a script that calls run-step without the
+  `cao_workflow` package gets `401 missing bearer token`. **Cause:** the package sends
+  the run token; raw HTTP has to send it itself. **Fix:** send
+  `CAO_WORKFLOW_RUN_TOKEN` as the bearer, as
+  [`loop_raw_http_example.py`](../examples/loop_raw_http_example.py) does.
 - **Symptom:** a cancel just after a script exits returns `409` while the run still
   reads as running. **Cause:** the script has exited, but its output and journal row
   may still be on their way ([api.md](../api.md#workflows)).
@@ -127,6 +148,14 @@ Line numbers refer to [`src/cli_agent_orchestrator/` at `734fd94`](https://githu
   `services/secret_gate.py`). A last line longer than that is dropped whole.
   **Fix:** print the result line last, and keep lines short. Put a large result in a file and
   print its path.
+- **Symptom:** a script or step prints a list of secret names, one per line, and its error or
+  answer shows only the start of the first name and one `[REDACTED:bearer_token]`.
+  **Cause:** a name of 16 or more characters after a line that ends in `token`, `bearer`,
+  `api_key`, `api-key` or `apikey`, in upper or lower case, reads as that keyword's value. If it
+  ends in a keyword too, so does the next line
+  (`_matches_from_later_lines` in `services/secret_gate.py`). When the text is cut inside such a
+  list, the rest of the list is dropped (`redactable_tail`).
+  **Fix:** put another word on each line, for example `name: <name> ok`.
 - **Symptom:** a step's live screen or transcript in the run view starts a line or more later
   than the terminal does. **Cause:** what CAO reads can start inside a credential, or just
   after a keyword such as `token:`. So it drops the first line, and more if a value may

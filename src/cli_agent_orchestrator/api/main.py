@@ -172,9 +172,12 @@ from cli_agent_orchestrator.security.auth import (
     SCOPE_READ,
     SCOPE_WRITE,
     SCOPES_SUPPORTED,
+    RunStepCaller,
     _extract_bearer,
     extract_scopes_from_token,
     get_authorization_servers,
+    get_run_step_caller,
+    get_run_step_scopes,
     is_auth_enabled,
     is_idp_configured,
     require_any_scope,
@@ -362,6 +365,22 @@ async def ephemeral_sweep_daemon() -> None:
             await asyncio.to_thread(ephemeral_service.sweep, False)
         except Exception:
             logger.exception("Ephemeral sweep daemon error")
+
+
+async def telemetry_daemon() -> None:
+    """Background task that keeps a telemetry receiver running while telemetry is on (#2197).
+
+    The receiver has its own lifetime: it is never stopped here, and no launch waits for it.
+    """
+    from cli_agent_orchestrator.clients.database import list_terminal_ids
+    from cli_agent_orchestrator.telemetry import launch as telemetry_launch
+
+    while True:
+        try:
+            await asyncio.to_thread(telemetry_launch.look_after, list_terminal_ids)
+        except Exception as exc:
+            logger.warning("Telemetry round failed (%s)", type(exc).__name__)
+        await asyncio.sleep(telemetry_launch.LOOK_AFTER_SECONDS)
 
 
 async def kept_terminal_reaper_daemon(registry: PluginRegistry) -> None:
@@ -2078,7 +2097,12 @@ async def lifespan(app: FastAPI):
         init_telemetry(OTEL_SERVICE_NAME)
     except Exception:
         logger.warning("OTel telemetry init failed; continuing", exc_info=True)
-    init_db()
+    try:
+        init_db()
+    except Exception:
+        # An incomplete database is never served; the error says what to do.
+        server_lock_handle.release()
+        raise
     from cli_agent_orchestrator.security import auth as backlog_auth
 
     backlog_mode, backlog_attempts_mode, backlog_numbers = (
@@ -2276,6 +2300,7 @@ async def lifespan(app: FastAPI):
     # the immediate and event-driven status paths missed (issue #131).
     inbox_reconcile_task = asyncio.create_task(inbox_reconciliation_daemon(registry))
     ephemeral_sweep_task = asyncio.create_task(ephemeral_sweep_daemon())
+    telemetry_task = asyncio.create_task(telemetry_daemon())
     # #1225: report an ON or invalid keep setting once, then reap kept children.
     keep_service.log_startup_posture()
     kept_reaper_task = asyncio.create_task(kept_terminal_reaper_daemon(registry))
@@ -2290,11 +2315,18 @@ async def lifespan(app: FastAPI):
     herdr_inbox_task: Optional[asyncio.Task] = None
     backend = get_backend()
     if isinstance(backend, HerdrBackend):
+        svc: HerdrInboxService
 
         def deliver_inbox(terminal_id: str, source: str = "herdr") -> int:
-            # Runs on the event loop too, and a teardown can hold the lock for seconds.
+            # Runs on the event loop too, where a wait blocks events for every terminal.
+            # So do not wait for the delivery lock, and when the readiness gate is
+            # closed, schedule the read of a held pane instead of doing it here.
             return inbox_service.deliver_pending(
-                terminal_id, registry=registry, source=source, wait_for_lock=False
+                terminal_id,
+                registry=registry,
+                source=source,
+                wait_for_lock=False,
+                deferred_pane_hold_check=svc.schedule_pane_hold_check,
             )
 
         svc = HerdrInboxService(
@@ -2400,6 +2432,9 @@ async def lifespan(app: FastAPI):
         await ephemeral_sweep_task
     except asyncio.CancelledError:
         pass
+
+    telemetry_task.cancel()  # The receiver itself goes on.
+    await asyncio.gather(telemetry_task, return_exceptions=True)
 
     # Same for the kept-terminal reaper (#1225).
     kept_reaper_task.cancel()
@@ -6907,6 +6942,7 @@ async def send_terminal_input(
     sender_id: Optional[str] = None,
     orchestration_type: Optional[OrchestrationType] = None,
     refuse_if_waiting: bool = False,
+    allow_failed_turn: bool = False,
     _scopes: List[str] = Depends(require_any_scope(SCOPE_WRITE, SCOPE_ADMIN)),
 ) -> Dict:
     """Paste a message into a terminal and name the turn it starts.
@@ -6924,6 +6960,11 @@ async def send_terminal_input(
 
     ``success`` is unchanged and still first in the body, so existing clients that
     read only that key are unaffected.
+
+    ``allow_failed_turn`` is for a person's direct send, such as the web dashboard's:
+    a terminal in ERROR then takes the message if its CLI reported a failed turn and
+    still runs. An agent-side caller must not set it. It has no effect together with
+    ``orchestration_type`` or ``sender_id``.
     """
     try:
         # dispatch_input is blocking tmux I/O (bracketed paste + key sends). Run it
@@ -6933,6 +6974,11 @@ async def send_terminal_input(
         #
         # Called instead of the ``send_input`` bool wrapper purely to keep the
         # boundary it computes; the behaviour is identical.
+        #
+        # No orchestration type does not mean a person: agent-side clients post untagged
+        # too, so the caller must also ask. A sender is an agent (answer_user_prompt sends
+        # one without a type). Assign and handoff stay refused (#2132).
+        allow_failed_turn = allow_failed_turn and orchestration_type is None and sender_id is None
         if refuse_if_waiting:
             boundary: Optional[int] = await asyncio.to_thread(
                 terminal_service.dispatch_input,
@@ -6942,6 +6988,7 @@ async def send_terminal_input(
                 sender_id=sender_id,
                 orchestration_type=orchestration_type,
                 refuse_if_waiting=True,
+                allow_failed_turn=allow_failed_turn,
             )
         else:
             boundary = await asyncio.to_thread(
@@ -6951,6 +6998,7 @@ async def send_terminal_input(
                 registry=get_plugin_registry(request),
                 sender_id=sender_id,
                 orchestration_type=orchestration_type,
+                allow_failed_turn=allow_failed_turn,
             )
         # Event-inbox backends (herdr) never advance the output generation, so
         # dispatch_input's boundary is always the meaningless int 0 for them —
@@ -7234,7 +7282,14 @@ async def run_step(
     response: Response,
     background_tasks: BackgroundTasks,
     body: RunStepRequest,
-    _scopes: List[str] = Depends(require_any_scope(SCOPE_WRITE, SCOPE_ADMIN)),
+    # Issue #829: this is the ONE route that also accepts a run token, the
+    # credential of a script-tier workflow run (``security/run_tokens.py``).
+    # ``caller`` and ``_scopes`` come from one resolution of the bearer: FastAPI
+    # calls ``get_run_step_caller`` once per request.
+    caller: RunStepCaller = Depends(get_run_step_caller),
+    _scopes: List[str] = Depends(
+        require_any_scope(SCOPE_WRITE, SCOPE_ADMIN, scopes_from=get_run_step_scopes)
+    ),
 ) -> RunStepResponse | JSONResponse:
     """Run a single agent step through the shared substrate (N0, #312).
 
@@ -7304,6 +7359,64 @@ async def run_step(
             check_memory_pack(body.memory_pack)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from None
+
+    # Issue #829: a run token serves its own run and nothing else. The request
+    # must name the run and generation the token was minted for; a request that
+    # names another run, another generation or no run at all (a plain handoff)
+    # is refused before any state is read or written. The generation fence and
+    # the live-record check below then run as for every script-tier call,
+    # because both keys are now known to be present.
+    #
+    # On a request, FastAPI has resolved ``caller`` or already answered 401. A
+    # direct in-process call of this function (no request, so no bearer to
+    # check) leaves it as the unresolved ``Depends`` default, like ``_scopes``,
+    # and has no grant.
+    run_grant = caller.run_grant if isinstance(caller, RunStepCaller) else None
+    if run_grant is not None:
+        claimed = body.env_vars or {}
+        if (
+            claimed.get("CAO_WORKFLOW_RUN_ID") != run_grant.run_id
+            or claimed.get("CAO_WORKFLOW_GENERATION") != run_grant.generation
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=(
+                    "run token is bound to one workflow run and generation; the request "
+                    "must carry that CAO_WORKFLOW_RUN_ID and CAO_WORKFLOW_GENERATION"
+                ),
+            )
+        # The token also fixes WHO is calling: the run's own starter, recorded
+        # on the live record when the run began. ``caller_id`` in the body is an
+        # assertion, and ``create_terminal`` bounds a new terminal by it ahead
+        # of the run's recorded starter, so a script could otherwise name a
+        # terminal with a wider delegation ceiling and launch its step under
+        # that ceiling, with that terminal as the step's supervisor. Under a run
+        # token it may only repeat the recorded starter. The handoff-only fields
+        # are refused too: a script step is not a handoff, and none of them is
+        # sent by the ``cao_workflow`` package.
+        from cli_agent_orchestrator.services.script_runner import (
+            fields_refused_under_run_token,
+        )
+
+        refused = fields_refused_under_run_token(
+            run_grant.run_id,
+            caller_id=body.caller_id,
+            caller_ceiling=body.caller_ceiling,
+            handoff_fields={
+                "orchestration_type": body.orchestration_type,
+                "delegation_message": body.delegation_message,
+                "claim_id": body.claim_id,
+                "job_id": body.job_id,
+            },
+        )
+        if refused:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=(
+                    "run token serves its own run's steps only; the request must not set "
+                    + ", ".join(refused)
+                ),
+            )
 
     # BR-31: for a script-tier run-step call, record the live terminal into the
     # shared ScriptRunRecord's step_states as soon as it exists, so U4's orphan sweep
@@ -7900,28 +8013,28 @@ async def run_step(
         # orchestration_type, so the WAITING_USER_ANSWER guard can never fire
         # here. Three producers can: send_input's ERROR-state and bare-shell
         # guards (the provider process has exited), and the Kiro identity gate
-        # (#1074) for a reused terminal (reuse_terminal_id) whose identity check
-        # is still running (identity_pending) or whose init ended without it
-        # (init_failed). Nothing was typed in any of them.
+        # (#1074) for a reused terminal (reuse_terminal_id): identity_pending,
+        # agent_changed (#1135) or init_failed. Nothing was typed in any of them.
         #
-        # identity_pending is transient: the same call can succeed once the
-        # terminal is ready, so it gets its own retryable 409 rather than a
-        # timeout. Provisional (#1074): the kind is not yet a settled string.
+        # identity_pending is transient: the same call can succeed later, so it
+        # gets its own retryable 409 rather than a timeout. agent_changed is a 409
+        # that needs a person first: someone has to switch the agent back.
+        # Provisional (#1074): the kinds are not yet settled strings.
         # The others keep the pre-PR-#539 kind="timeout" / 504 for a call that
         # failed to complete, instead of the generic kind-less 500 below.
         _settle_step(None, str(e))
         await _record_job_state(job_id, "error", error_message=str(e))
-        if (
-            isinstance(e, TerminalInputBlockedError)
-            and e.reason == TerminalInputBlockedReason.IDENTITY_PENDING
+        if isinstance(e, TerminalInputBlockedError) and e.reason in (
+            TerminalInputBlockedReason.IDENTITY_PENDING,
+            TerminalInputBlockedReason.AGENT_CHANGED,
         ):
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
                 detail={
                     "message": str(e),
-                    "kind": "identity_pending",
+                    "kind": e.reason.value,
                     "terminal_id": None,
-                    "retryable": True,
+                    "retryable": e.reason == TerminalInputBlockedReason.IDENTITY_PENDING,
                 },
             )
         raise HTTPException(
@@ -9978,7 +10091,7 @@ async def _follow_run_events(run_id: str, after_seq: Optional[int]) -> AsyncIter
     1. **Durable replay** — read everything after ``after_seq`` and emit events +
        declared gaps interleaved in seq/position order (BR-3/BR-4).
     2. **Terminal-state guard (F-1, BR-5)** — after replay, check ``get_run``; if
-       the run already ended (completed/failed/cancelled), CLOSE rather than enter
+       the run already ended (completed/failed/cancelled) or waits at a gate, CLOSE rather than enter
        live-follow. A run whose terminal event's append was swallowed must not
        leave the follower waiting forever.
     3. **Live-follow** — otherwise TAIL the durable table from the advancing
@@ -10522,7 +10635,7 @@ async def delete_workflow_run_endpoint(
     """Explicitly delete a run and all its retained diagnostic data (FR-11 / NFR-SEC-5).
 
     Invokes U1's ``workflow_journal.delete_run`` cascade — the run row, its per-step
-    projection rows, its events, and its high-water seq row are removed in one
+    projection rows, its events, its gates, and its high-water seq row are removed in one
     connection (U7 does NOT reimplement the cascade). The live ``run_registry`` cache
     entry (a non-authoritative rebuild of the same run, and itself retained
     diagnostic data for NFR-SEC-5) is evicted too, so a subsequent inspect does not
@@ -11094,7 +11207,7 @@ async def cancel_workflow_run_endpoint(
     run_id: str,
     _scopes: List[str] = Depends(require_any_scope(SCOPE_WRITE, SCOPE_ADMIN)),
 ) -> Dict:
-    """Cooperatively cancel a running workflow (FR-5.4, U5 A5).
+    """Cooperatively cancel a running workflow, or a run that waits at a gate (FR-5.4, U5 A5).
 
     Tier dispatch reads the LIVE ``run_registry`` record FIRST (BR-15) —
     ``getattr(record, "tier", "yaml")`` — because cancel's async/sync split is
@@ -11118,7 +11231,10 @@ async def cancel_workflow_run_endpoint(
     from cli_agent_orchestrator.services import script_runner, workflow_journal, workflow_service
 
     record = workflow_service.run_registry.get(run_id)
-    if record is None:
+    # A run at a gate has no process to stop (issue #641), so its live record takes the
+    # journal arm too. Nothing here awaits, so a resume that is being admitted sees the
+    # cancelled row in its own check and is refused.
+    if record is None or getattr(record, "state", None) == RunState.AWAITING_APPROVAL:
         row = workflow_journal.get_run(run_id)
         if row is None:
             raise HTTPException(
@@ -11134,7 +11250,11 @@ async def cancel_workflow_run_endpoint(
                 detail=f"run '{run_id}' is already {row.state}; cannot cancel",
             )
         finished_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-        workflow_journal.update_run_state(run_id, RunState.CANCELLED.value, finished_at)
+        # As in a cancel of a live run: a YAML run has no ``kind``.
+        kind = "cancelled" if row.tier == "script" else None
+        workflow_journal.update_run_state(run_id, RunState.CANCELLED.value, finished_at, kind=kind)
+        if record is not None:
+            record.state, record.finished_at = RunState.CANCELLED, finished_at
         return {"success": True, "run_id": run_id}
 
     if getattr(record, "tier", "yaml") == "script":
@@ -11175,7 +11295,7 @@ async def resume_workflow_run_endpoint(
     body: Optional[ResumeRunRequest] = None,
     _scopes: List[str] = Depends(require_any_scope(SCOPE_WRITE, SCOPE_ADMIN)),
 ) -> Dict:
-    """Resume a crashed/failed run from its durable journal (FR-6.2, N6, U5 A4).
+    """Resume a crashed/failed run, or one that waits at a gate, from its journal (FR-6.2, N6, U5 A4).
 
     Tier dispatch reads the run's **journaled** tier (``RunRow.tier``), NEVER
     by re-resolving a spec (BR-11) — the spec file may have moved/changed
@@ -12780,6 +12900,8 @@ async def run_flow(
     try:
         executed = await flow_service.execute_flow(name)
         return {"executed": executed}
+    except KiroAgentIdentityError as e:  # a refused launch; the flow exists
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
     except Exception as e:

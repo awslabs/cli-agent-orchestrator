@@ -368,7 +368,7 @@ class ProviderManager:
             provider.shell_baseline = metadata["shell_command"]
             if hasattr(provider, "_initialized"):
                 provider._initialized = True
-        # Claude Code rows carry no shell_command, and nothing else in the row
+        # A Claude Code row can have no shell_command, and nothing else in the row
         # records that initialize() finished. The row is written before
         # initialize() starts, so its existence proves only that the terminal was
         # created. accepts_input_while_processing reads _initialized; without this

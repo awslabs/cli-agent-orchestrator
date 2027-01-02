@@ -81,21 +81,25 @@ jobs:
           --repo "$GITHUB_REPOSITORY"
           --requested-bump "$REQUESTED_BUMP"
 
-  release:
+  # Everything that runs project code or an installed tool: no key, no environment and no
+  # write access. It makes the release commit and tag here and hands them over as a git
+  # bundle, which push-release treats as untrusted.
+  prepare-release:
     needs: preflight
     if: >-
       github.repository == 'awslabs/cli-agent-orchestrator' &&
       needs.preflight.outputs.should_release == 'true'
     runs-on: ubuntu-latest
-    # The key lives in the release-deploy environment (policy: the main branch only).
-    environment: release-deploy
     permissions:
-      contents: write
+      contents: read
+    outputs:
+      version: ${{ steps.bump.outputs.version }}
+      base_sha: ${{ github.sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-          ssh-key: ${{ secrets.RELEASE_DEPLOY_KEY }}
+          persist-credentials: false
 
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -105,6 +109,9 @@ jobs:
       # The same uv CI uses, so the lock it re-writes is the one CI already accepts.
       - name: Set up uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          # The default restores a cache that any workflow run on main can write.
+          enable-cache: false
 
       # Bumps pyproject.toml, uv.lock and the devcontainer feature together, then the
       # changelog. publish-to-pypi.yml refuses a tag unless all three agree; release.yml
@@ -137,19 +144,104 @@ jobs:
       - name: Refuse a release whose CAO Dojo trace is missing or stale
         run: make check-agui-trace-release AGUI_PY=python
 
-      # One atomic push of the release commit to main AND its tag (review on #652, N2):
-      # `git push && git push --tags` could land the bump untagged, and the next schedule
-      # would then bump past the version that never got its tag. The script also refuses
-      # a commit carrying anything but the version files.
-      - name: Commit, tag and push atomically
+      # Pushes nothing. The script refuses a commit carrying anything but the version files.
+      - name: Commit and tag the release
         env:
           VERSION: ${{ steps.bump.outputs.version }}
-        run: python scripts/release_commit.py --version "$VERSION"
+        run: python scripts/release_commit.py commit --version "$VERSION"
+
+      # Exactly the new commit and its tag.
+      - name: Bundle the release commit and its tag
+        env:
+          VERSION: ${{ steps.bump.outputs.version }}
+        run: >-
+          git bundle create "$RUNNER_TEMP/release.bundle"
+          "$GITHUB_SHA..HEAD" "refs/tags/v$VERSION"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-bundle
+          path: ${{ runner.temp }}/release.bundle
+          if-no-files-found: error
+          retention-days: 1
+
+  # The only job here with the release key. It runs git and the scripts of the reviewed
+  # commit, on a runner that nothing from prepare-release has touched. The bundle is all it
+  # takes from there, and it is read as data: checked, never checked out.
+  push-release:
+    # test/scripts/test_release_key_proof.py compares this whole job, and everything outside
+    # `jobs:` here, with test/_support/release_key_pins.py, and limits what a job with the key
+    # may run even when that copy is updated.
+    needs: [preflight, prepare-release]
+    if: github.repository == 'awslabs/cli-agent-orchestrator'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # The key lives in the release-deploy environment (policy: the main branch only).
+    environment: release-deploy
+    permissions:
+      contents: read # for checkout; the push goes over SSH with the key
+    steps:
+      # From the event, not from prepare-release's outputs: that job must not choose which
+      # scripts run here.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      # Outside the checkout, so no file in the artifact can replace a script.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-bundle
+          path: ${{ runner.temp }}/release-bundle
+
+      - name: Check the release bundle
+        id: verify
+        env:
+          BASE_SHA: ${{ needs.prepare-release.outputs.base_sha }}
+          VERSION: ${{ needs.prepare-release.outputs.version }}
+          # From the preflight, not from prepare-release: the check works out the version this
+          # bump makes from the checked-out commit, and refuses any other.
+          BUMP: ${{ needs.preflight.outputs.bump }}
+        run: >-
+          python3 scripts/verify_release_bundle.py release
+          --bundle "$RUNNER_TEMP/release-bundle/release.bundle"
+          --base "$BASE_SHA" --version "$VERSION" --bump "$BUMP"
+
+      # One atomic push of the release commit to main AND its tag (review on #652, N2):
+      # `git push && git push --tags` could land the bump untagged, and the next schedule
+      # would then bump past the version that never got its tag. If main is no longer at
+      # GITHUB_SHA, whether it moved forward or back, both are rejected.
+      #
+      # The one step that holds the release key. with_deploy_key.sh keeps it in a 0600 file
+      # while the command runs, removes it on every exit, and accepts only GitHub's pinned
+      # host keys. release-key-proof.yml pushes the same way.
+      - name: Push the release commit and its tag atomically
+        env:
+          DEPLOY_KEY: ${{ secrets.RELEASE_DEPLOY_KEY }}
+          REMOTE: git@github.com:${{ github.repository }}.git
+          COMMIT: ${{ steps.verify.outputs.commit }}
+          VERSION: ${{ needs.prepare-release.outputs.version }}
+        run: >-
+          bash scripts/with_deploy_key.sh
+          python3 scripts/release_commit.py push
+          --version "$VERSION" --commit "$COMMIT" --base "$GITHUB_SHA" --remote "$REMOTE"
+
+  # A job of its own because it runs a third-party action, which must not share a runner with
+  # the key.
+  github-release:
+    needs: [prepare-release, push-release]
+    if: github.repository == 'awslabs/cli-agent-orchestrator'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3 # v3.1.0
         with:
-          tag_name: v${{ steps.bump.outputs.version }}
+          tag_name: v${{ needs.prepare-release.outputs.version }}
           generate_release_notes: true
 
       # Both events stop here, at a tagged GitHub Release. A Release created with GITHUB_TOKEN
@@ -162,7 +254,7 @@ jobs:
       # dispatch a workflow.
       - name: Say how this release reaches PyPI
         env:
-          VERSION: ${{ steps.bump.outputs.version }}
+          VERSION: ${{ needs.prepare-release.outputs.version }}
         run: |
           {
             echo "## v$VERSION is tagged and has a GitHub Release"

@@ -112,6 +112,7 @@ export interface WorkflowStats {
 
 export function workflowStats(runs: RunSummaryRow[]): WorkflowStats {
   const durations = runs
+    .filter(run => run.state !== 'awaiting_approval') // stopped at a gate, not finished
     .map(run => runSeconds(run.started_at, run.finished_at))
     .filter((s): s is number => s != null)
     .sort((a, b) => a - b)

@@ -1981,6 +1981,7 @@ class TestSendTerminalInput:
             registry=ANY,
             sender_id=None,
             orchestration_type=None,
+            allow_failed_turn=False,
         )
 
     def test_send_input_with_orchestration_context(self, client):
@@ -2007,6 +2008,7 @@ class TestSendTerminalInput:
             registry=ANY,
             sender_id="supervisor-1",
             orchestration_type="assign",
+            allow_failed_turn=False,
         )
 
     def test_send_input_reports_no_boundary_for_event_inbox_backends(self, client):

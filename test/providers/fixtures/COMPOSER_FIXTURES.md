@@ -67,6 +67,11 @@ padding were omitted. Drafts were inserted with `tmux paste-buffer -p`.
 When text is in the composer, the shortcuts hint disappears. The footer can
 then be empty or show only the right-aligned model name.
 
+`agy_composer_mode_hint.txt` is not one of these captures. It is copied from the
+pane text published in issue #2203 (`agy` 1.6.6, Linux), with the 40-column rules
+shown there. After a finished turn, `agy` left a grey mode hint in its empty
+composer, above the shortcuts footer. Without colours, the hint looks like a draft.
+
 ## Qwen Code composer (issue #1494)
 
 The six Ask-permissions fixtures came from Qwen Code 0.28.0 on Linux x86-64,

@@ -13,7 +13,7 @@ report, so the blocked report can leave the 32 KB buffer while the dialog is sti
 
 from pathlib import Path
 from typing import Optional
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -240,3 +240,107 @@ class TestQueueModeAfterApproval:
         assert provider().get_status(buffer("queue", "q")) == TerminalStatus.PROCESSING
         p = provider(mock_backend, pane_command="kiro-cli")
         assert p.get_status(buffer("queue", "q")) == TerminalStatus.PROCESSING
+
+
+@patch("cli_agent_orchestrator.providers.kiro_cli.get_backend")
+class TestMonitorAfterApproval:
+    """The status monitor with a real kiro_cli detector (waiting_release_on_processing=True)."""
+
+    def _monitor(self, mock_backend, chunks, state_buffer_max=32768, settle_after=(), p=None):
+        from cli_agent_orchestrator.services.status_monitor import StatusMonitor
+
+        p = p or provider(mock_backend, pane_command="kiro-cli")
+        p.supports_screen_detection = False
+        sm = StatusMonitor()
+        seen = []
+        with (
+            patch("cli_agent_orchestrator.services.status_monitor.provider_manager") as pm,
+            patch("cli_agent_orchestrator.services.status_monitor.bus", MagicMock()),
+            patch("cli_agent_orchestrator.services.status_monitor.get_server_settings") as settings,
+        ):
+            settings.return_value = {"state_buffer_max": state_buffer_max}
+            pm.get_provider.return_value = p
+            for index, chunk in enumerate(chunks):
+                sm._process_chunk("trace7501", chunk)
+                if index in settle_after:
+                    sm._on_raw_quiescent("trace7501")
+                seen.append(sm._last_status["trace7501"])
+        return seen
+
+    def test_approval_in_the_pane_releases_waiting(self, mock_backend):
+        """Blocked report and dialog, then the queue-mode working screen, with no CAO input between."""
+        seen = self._monitor(
+            mock_backend, [buffer("approve", "a"), buffer("queue", "q")], settle_after=(1,)
+        )
+        assert seen == [TerminalStatus.WAITING_USER_ANSWER, TerminalStatus.PROCESSING]
+
+    def test_redraw_of_the_open_dialog_keeps_waiting(self, mock_backend):
+        """The dialog is redrawn and its blocked report evicted: still waiting, no false release."""
+        redraw = buffer("esc", "r")
+        seen = self._monitor(
+            mock_backend, [buffer("esc", "a"), redraw], state_buffer_max=len(redraw) + 1
+        )
+        assert seen == [TerminalStatus.WAITING_USER_ANSWER, TerminalStatus.WAITING_USER_ANSWER]
+
+    def test_split_redraw_of_the_open_dialog_keeps_waiting(self, mock_backend):
+        """A chunk that cuts a redraw in half must not flap waiting -> processing -> waiting.
+
+        The blocked report is evicted by whole redraws, then one more redraw arrives split at
+        every 53rd offset. A torn tail leaves no complete dialog in the detector's window, so a
+        per-chunk read can be PROCESSING; only a settled read may release the waiting status.
+        """
+        redraw = buffer("esc", "r")
+        assert "\x1b[?2026h" in redraw
+        torn = 0
+        for cut in range(1, len(redraw), 53):
+            seen = self._monitor(
+                mock_backend,
+                [buffer("esc", "a"), redraw, redraw[:cut]],
+                state_buffer_max=len(redraw) + 1,
+            )
+            assert seen == [TerminalStatus.WAITING_USER_ANSWER] * 3, f"cut at {cut}"
+            torn += 1
+        assert torn > 20
+
+    def test_split_redraw_released_by_quiescence_only_when_answered(self, mock_backend):
+        """The settled re-detect still releases once the pane really shows the working screen."""
+        seen = self._monitor(
+            mock_backend,
+            [buffer("approve", "a"), buffer("queue", "q")],
+            settle_after=(1,),
+        )
+        assert seen[-1] == TerminalStatus.PROCESSING
+
+    def test_v3_dialog_answered_in_the_pane_releases_on_a_settled_read(self, mock_backend):
+        """A v3 provider (kiro_v3_dialog) opts in too: per-chunk PROCESSING is held, quiescence releases."""
+        from cli_agent_orchestrator.models.kiro_engine import KiroEngine
+
+        approval = (FIXTURES_DIR / "kiro_cli_tui_2_35_1_v3_approval.txt").read_text()
+        busy = (FIXTURES_DIR / "kiro_cli_tui_2_35_1_v3_busy_1.txt").read_text()
+        answered = "\nagent output line\n" * 40 + busy  # the dialog scrolls out of the bottom lines
+
+        def v3():
+            return KiroCliProvider(
+                "trace7501", "cao-trace-7501", "window-0", PROFILE, engine=KiroEngine.V3
+            )
+
+        assert v3().get_status(approval) == TerminalStatus.WAITING_USER_ANSWER
+        assert v3().get_status(approval + answered) == TerminalStatus.PROCESSING
+        held = self._monitor(mock_backend, [approval, answered], p=v3())
+        assert held == [TerminalStatus.WAITING_USER_ANSWER] * 2
+        released = self._monitor(mock_backend, [approval, answered], p=v3(), settle_after=(1,))
+        assert released == [TerminalStatus.WAITING_USER_ANSWER, TerminalStatus.PROCESSING]
+
+    def test_v3_torn_dialog_redraw_keeps_waiting(self, mock_backend):
+        """A v3 frame torn before its footer reads PROCESSING per chunk; it must not release."""
+        from cli_agent_orchestrator.models.kiro_engine import KiroEngine
+
+        approval = (FIXTURES_DIR / "kiro_cli_tui_2_35_1_v3_approval.txt").read_text()
+        busy = (FIXTURES_DIR / "kiro_cli_tui_2_35_1_v3_busy_1.txt").read_text()
+        torn = busy + "\n" + approval[: approval.index(" esc to close")]
+        p = KiroCliProvider(
+            "trace7501", "cao-trace-7501", "window-0", PROFILE, engine=KiroEngine.V3
+        )
+        assert p.get_status(torn) == TerminalStatus.PROCESSING  # the false read being guarded
+        seen = self._monitor(mock_backend, [approval, torn], p=p)
+        assert seen == [TerminalStatus.WAITING_USER_ANSWER] * 2

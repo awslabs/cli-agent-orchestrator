@@ -291,6 +291,8 @@ fn route(id: CommandId) -> Option<Route> {
         CommandId::ActCheck => None,
         // `cao act rules` — HIDE, no route: only a person in a terminal confirms the rules.
         CommandId::ActRules => None,
+        // The proposals of `cao act` — HIDE, no route: they work without a server.
+        CommandId::ActPropose | CommandId::ActReject | CommandId::ActStatus => None,
 
         // ── `cao agent *` — all six HIDE, no route (issue #616) ──────────────────────────
         // New CLI orchestration commands (assign/handoff/send-message/status/result/cancel), a
@@ -704,6 +706,7 @@ fn route(id: CommandId) -> Option<Route> {
         CommandId::BacklogCloseAttempt => None,
         CommandId::BacklogWakes => None,
         CommandId::BacklogNeedsYou => None,
+        CommandId::BacklogAnswer => None,
         CommandId::ConductorBacklogSet => None,
         CommandId::ConductorBacklogClear => None,
         CommandId::WorkplaceInit => None,
@@ -837,6 +840,12 @@ fn route(id: CommandId) -> Option<Route> {
         // for the same reason every other HIDE row is, and `no HANDOFF or HIDE command may carry a
         // route` is asserted below.
         CommandId::WorkflowStep => None,
+
+        // ── `cao worktrees *` — HIDE ────────────────────────────────────────────────────
+        // Local git/filesystem sweep with a destructive `--yes`; no server route exists
+        // and none should be invented for it. The arm exists because this `match` is
+        // exhaustive (issue #1741).
+        CommandId::WorktreesClean => None,
     }
 }
 

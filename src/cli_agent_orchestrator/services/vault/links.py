@@ -15,7 +15,46 @@ _WIKILINK = re.compile(r"(?P<embed>!)?\[\[(?P<target>[^\]\r\n]+)\]\]")
 _INLINE_MD_LINK = re.compile(
     r"(?<![!\\])\[[^\]\\\r\n]{0,256}\]" r"\((?P<destination>[^\s()\\\r\n]{1,256})\)"
 )
-_INLINE_CODE = re.compile(r"`[^`\r\n]*`")
+_BACKTICK_RUN = re.compile(r"`+")
+
+
+def _strip_inline_code_line(line: str) -> str:
+    """Strip single- and multi-backtick inline code spans from one line in O(N) time."""
+    if "`" not in line:
+        return line
+    runs = [(match.start(), match.end()) for match in _BACKTICK_RUN.finditer(line)]
+    positions_by_length: dict[int, list[int]] = {}
+    for index, (start, end) in enumerate(runs):
+        positions_by_length.setdefault(end - start, []).append(index)
+    cursors = {length: 0 for length in positions_by_length}
+
+    parts: list[str] = []
+    last_pos = 0
+    idx = 0
+    while idx < len(runs):
+        start, end = runs[idx]
+        length = end - start
+        positions = positions_by_length[length]
+        cursor = cursors[length]
+        while cursor < len(positions) and positions[cursor] <= idx:
+            cursor += 1
+        cursors[length] = cursor
+        if cursor < len(positions):
+            close_idx = positions[cursor]
+            parts.append(line[last_pos:start])
+            last_pos = runs[close_idx][1]
+            idx = close_idx + 1
+        else:
+            idx += 1
+    parts.append(line[last_pos:])
+    return "".join(parts)
+
+
+def _strip_inline_code(text: str) -> str:
+    """Remove single- and multi-backtick inline code spans without crossing lines."""
+    if "`" not in text:
+        return text
+    return "\n".join(_strip_inline_code_line(line) for line in text.split("\n"))
 
 
 @dataclass(frozen=True)
@@ -45,7 +84,7 @@ class LinkExtraction:
 
 def extract_wikilinks(text: str) -> LinkExtraction:
     """Extract up to 1000 supported body links outside fenced and inline code."""
-    prose = _INLINE_CODE.sub("", strip_fenced_code(text))
+    prose = _strip_inline_code(strip_fenced_code(text))
     positioned = [
         (match.start(), bool(match.group("embed")), match.group("target"), False)
         for match in _WIKILINK.finditer(prose)

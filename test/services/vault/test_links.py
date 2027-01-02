@@ -447,3 +447,18 @@ def test_unsafe_link_attributes_are_refused(target):
 
     assert result.outcome == "unsupported"
     assert result.finding_code == FindingCode.LINK_TARGET_INVALID
+
+
+@pytest.mark.parametrize(
+    ("content", "expected"),
+    [
+        ("Use ``[[Hidden]]`` and see [[Real]].", ((False, "Real"),)),
+        ("Use ``[Hidden](Hidden.md)`` and [Real](Real.md).", ((False, "Real.md"),)),
+        ("Use ``[[Hidden]] with `tick` `` then [[Real]].", ((False, "Real"),)),
+        ("Use ````[[Hidden]]```` then [[Real]].", ((False, "Real"),)),
+        ("Unmatched ``opener then [[Real]]", ((False, "Real"),)),
+        ("See ``[[Hidden]]`` and `[[AlsoHidden]]` then [[Real]].", ((False, "Real"),)),
+    ],
+)
+def test_multi_backtick_inline_code_spans_do_not_extract_links(content, expected) -> None:
+    assert extract_wikilinks(content).links == expected

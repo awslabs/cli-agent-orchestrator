@@ -20,6 +20,12 @@ yet available.
 
 Scoped wiki notes are stored by `MemoryService.store` in
 `src/cli_agent_orchestrator/services/memory_service.py`.
+At startup, `cleanup_expired_memories` skips busy notes and checks each
+expired note's index entry again under its write lock. This preserves saves
+that completed after the initial scan. A missing session directory can be
+recreated with just a lock file to serialize metadata cleanup with writers.
+The sweep and the expiry report use the same project and session IDs
+(`src/cli_agent_orchestrator/services/cleanup_service.py`).
 With entity indexing enabled, host aliases mention a canonical host when the
 alias name appears in note body text, not just its header tags or title;
 `memory_map` exposes the caller-visible entity mentions.
@@ -84,6 +90,12 @@ Tags:    (none)
 ```
 
 The first line is the store command's output; the remaining lines are the show command's output. Store `--kind state` under another key and verify `show` still returns it but the next first-message block does not. Set `memory.injection.mode=v2` and list `release-check` under `memory.injection.note_rulings`, start a fresh terminal, and verify the global ruling appears under Standing rules; the state note must not appear. An update now needs `cao memory store … --approved-rule`; a listed ruling must fit on one line and at most 300 normalized characters, or the store refuses it. Older unfitting rulings are skipped with a warning rather than partially pinned. An agent with shell access can invoke the flag, so it is not an OS boundary. Remove the key from `memory.injection.note_rulings` to unpin it.
+
+Run `uv run pytest test/services/test_memory_service.py -k TestCleanupConcurrency`.
+Check that cleanup preserves a concurrent save, skips a locked note and removes
+an unchanged expired note after the writer releases the lock.
+Run `uv run pytest test/cli/commands/test_memory_doctor_checks.py -k expiry`
+to check that the report identifies the same notes as the sweep.
 
 In an isolated test home, set `memory.store_scope_feedback.enabled=true` and
 store a synthetic new global note naming the current repository with `memory_store`.

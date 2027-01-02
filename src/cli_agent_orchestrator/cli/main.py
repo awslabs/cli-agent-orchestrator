@@ -34,7 +34,13 @@ _PKG = "cli_agent_orchestrator.cli.commands."
 # (name, module, attribute, short help, hidden). The short help must equal the
 # command's own get_short_help_str(); test/cli/test_agent_help.py enforces it.
 _COMMANDS: tuple[tuple[str, str, str, str, bool], ...] = (
-    ("act", _PKG + "act", "act", "Check what an outward action would make public.", False),
+    (
+        "act",
+        _PKG + "act",
+        "act",
+        "Check an outward action, and keep proposals for a person.",
+        False,
+    ),
     ("agent", _PKG + "agent", "agent", "Orchestrate other agents from the shell.", False),
     ("backlog", _PKG + "backlog", "backlog", "Inspect and manage the checked backlog.", False),
     (
@@ -112,6 +118,13 @@ _COMMANDS: tuple[tuple[str, str, str, str, bool], ...] = (
     ("worker", _PKG + "worker", "worker", "Inspect and talk to workers in a CAO cluster.", False),
     ("workflow", _PKG + "workflow", "workflow", "Author and inspect CAO workflow specs.", False),
     ("workplace", _PKG + "workplace", "workplace", "Set CAO up to work through a list.", False),
+    (
+        "worktrees",
+        _PKG + "worktrees",
+        "worktrees",
+        "List and remove leftover CAO-managed git worktrees.",
+        False,
+    ),
 )
 _BY_NAME = {entry[0]: entry for entry in _COMMANDS}
 

@@ -92,6 +92,11 @@ class TerminalBackend(ABC):
     multiplexer APIs.
     """
 
+    #: Whether the program in front of a pane tells how a launch is going. If
+    #: False, the shell in front never ends a start, and another program in
+    #: front never proves one. An exit is then seen only after the start.
+    foreground_shows_start = True
+
     # --- Session lifecycle ---
 
     @abstractmethod
@@ -180,8 +185,8 @@ class TerminalBackend(ABC):
         The default implementation delegates to ``session_exists`` for backends
         that cannot yet make the distinction; those backends therefore retain the
         old lenient, fail-OPEN behavior, and the teardown guarantee is only as
-        strong as this method. HerdrBackend is in that position — tracked as a
-        follow-up.
+        strong as this method. ``HerdrBackend`` overrides this method to raise
+        on lookup failure.
         """
         return self.session_exists(session_name)
 
@@ -486,6 +491,10 @@ class TerminalBackend(ABC):
             Command name, or None if unavailable
         """
         ...
+
+    def get_pane_shell(self, session_name: str, window_name: str) -> Optional[str]:
+        """The shell of a pane in which nothing else was started yet."""
+        return self.get_pane_current_command(session_name, window_name)
 
     # --- Attach ---
 

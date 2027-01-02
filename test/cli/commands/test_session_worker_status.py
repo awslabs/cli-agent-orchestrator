@@ -14,7 +14,8 @@ from cli_agent_orchestrator.api.main import app
 from cli_agent_orchestrator.cli.commands.session import session
 from cli_agent_orchestrator.clients import database
 from cli_agent_orchestrator.models.terminal import TerminalStatus
-from cli_agent_orchestrator.services import session_service, terminal_service
+from cli_agent_orchestrator.services import session_service, settings_service, terminal_service
+from cli_agent_orchestrator.telemetry import intake, launch
 from cli_agent_orchestrator.utils import api_http
 
 
@@ -38,6 +39,13 @@ def test_status_reads_worker_details(tmp_path, monkeypatch, as_json, selection):
         database.create_terminal(
             terminal_id, "cao-test", terminal_id, "kiro_cli", agent_profile="developer"
         )
+    # The second one was launched without telemetry.
+    monkeypatch.setattr(intake, "TELEMETRY_DIR", tmp_path / "telemetry")
+    monkeypatch.setattr(settings_service, "SETTINGS_FILE", tmp_path / "settings.json")
+    (tmp_path / "settings.json").write_text('{"telemetry": {"enabled": true}}')
+    telemetry = {"state": "unsupported", "reason": "CAO does not take telemetry from kiro_cli yet"}
+    for terminal_id in ("f0000000", "20000000"):
+        launch.note_unsupported(terminal_id, "kiro_cli", "developer")
     monkeypatch.setattr(terminal_service.status_monitor, "get_status", states.__getitem__)
     # LAST extraction is provider-specific; the regression concerns status reads.
     monkeypatch.setattr(terminal_service, "get_output", lambda *args: "response")
@@ -62,6 +70,24 @@ def test_status_reads_worker_details(tmp_path, monkeypatch, as_json, selection):
     try:
         result = CliRunner().invoke(session, args)
         assert result.exit_code == 0, result.output
+        for terminal_id in ids:
+            answers = (
+                terminal_service.get_terminal(terminal_id),
+                client.get(f"/terminals/{terminal_id}").json(),
+            )
+            for answer in answers:
+                if terminal_id == "10000000":
+                    assert "telemetry" not in answer
+                else:
+                    assert answer["telemetry"] == telemetry
+        # The target shows it. The list of --workers leaves it out.
+        if as_json:
+            shown = json.loads(result.output)
+            target = shown["terminal" if selection == "terminal" else "conductor"]
+            assert target["telemetry"] == telemetry
+            assert all("telemetry" not in row for row in shown.get("workers", []))
+        else:
+            assert result.output.lower().count("telemetry:") == 1
         if selection == "workers":
             expected = [
                 client.get(f"/terminals/{terminal_id}").json()["status"] for terminal_id in ids[1:]

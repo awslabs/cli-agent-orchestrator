@@ -391,6 +391,119 @@ except ShimError as exc:
     return f"ERROR: {exc}"         # timeout/transport — degrade to a survivor
 ```
 
+## Stopping for a person with `gate()`
+
+`gate(name, *, summary=None, artifacts=None)` stops a run until a person approves:
+
+```python
+from cao_workflow import gate, step
+
+plan = step("claude_code", "developer", "write plan.md", step_id="plan", recovery="idempotent")
+gate("plan-approved", summary="plan is ready", artifacts=["plan.md"])
+step("claude_code", "developer", "apply plan.md", step_id="apply", recovery="manual")
+```
+
+At a gate that nobody has approved, the script exits and the run's state becomes
+`awaiting_approval`. That is neither `completed` nor `failed`, and `cao workflow run`
+exits 0. No process waits, so the run survives a restart of `cao-server`, and the retention
+sweep leaves it alone.
+
+There is no command or route for the approval yet. It is a Python call on the machine of the
+server:
+
+1. If the server runs with `CAO_HOME_DIR` set, set it to the same value in your shell.
+2. Start the Python that CAO is installed in. After `uv tool install`, this starts it:
+
+   ```bash
+   "$(uv tool dir)/cli-agent-orchestrator/bin/python"
+   ```
+
+   If CAO is installed in a virtual environment, start the `python` of that environment.
+3. Look at the last gate that the run stopped at:
+
+   ```python
+   from cli_agent_orchestrator.services import gate_store
+
+   gate_store.get_gates("my-run")[-1]  # its name, summary and artifacts
+   ```
+
+4. Approve it by its name:
+
+   ```python
+   gate_store.approve("my-run", "plan-approved")  # True if the gate is approved now
+   ```
+
+   `approve()` returns `False` if the run does not wait at that gate. For a gate that was approved
+   earlier it returns `True`, even if the run was cancelled since.
+5. Leave Python and run `cao workflow resume my-run`. The script starts from the top, finished
+   steps are replayed, and the approved `gate()` returns.
+
+A resume without the approval stops at the same gate again. `cao workflow cancel my-run` ends the
+wait instead.
+
+- **Other code before the gate runs again.** Only `step()` and `run_step()` calls are replayed.
+- **Give each gate its own name**, with the characters that a `step_id` allows. The approval is
+  for the name, so passing the same name twice in one script raises an error.
+- **Call it from the script's main thread and process, and do not catch `SystemExit`.** `gate()`
+  prints a line to stdout and exits with code 75. The server does not refuse later steps, so a bare
+  `except` around it runs past the gate. If the line and the exit code do not agree at the end, the
+  run is `failed`. If a script runs past a gate and its line is also lost, the server
+  cannot notice it.
+- **Do not print a line that starts with `CAO_WORKFLOW_GATE:::`,** for example in the output of an
+  agent. The server takes it for a gate that the script ran past, so the run is `failed`.
+- **A misused `gate()` raises `RuntimeError`, not `ShimError`,** so the `except ShimError` around a
+  fan-out unit does not skip it.
+- **Once the run waits, the server refuses steps** from processes that the script left running.
+- **Do not change the run's agent profiles or memory setting while it waits.** If approval
+  enforcement is on, the next agent step after the resume is refused with `plan_inputs_changed`.
+- `approved_by` is the local account that made the call. It is a note, not a checked identity.
+
+## Servers with API authentication
+
+When the server has API authentication on (see
+[Configuration](configuration.md#auth-auth--env-var-only)), every call to
+`/terminals/run-step` needs a credential. Your script does not get the
+operator's token. The server gives each script run its own **run token**
+instead, in the environment variable `CAO_WORKFLOW_RUN_TOKEN`.
+
+With `step` and `run_step` there is nothing to do: the shim reads the variable
+and sends the token. A script that calls the HTTP API directly must send it
+itself, as `Authorization: Bearer <token>`, when the variable is set
+([`loop_raw_http_example.py`](examples/loop_raw_http_example.py) shows how).
+When authentication is off, which is the default, the variable is not set and
+no header is needed.
+
+What the run token allows:
+
+- It works on `POST /terminals/run-step` only. Every other route that needs a
+  credential answers it with `401`, so a script cannot use it to read state or
+  to approve a plan.
+- It works for its own run and generation only. A request that names another
+  run, or no run, is refused with `403`.
+- It stops working when the script exits or reaches its time limit, when the
+  run is cancelled and when the run is resumed (the resumed script gets a new
+  one). On a timeout it stops before the script is signalled. It also stops working
+  if the server restarts. A call with a token that is no longer valid gets
+  `401`; `cao workflow resume` starts the run again with a new token. A call
+  the server had already accepted when the token stopped working still runs.
+- It cannot change who the step runs as. `caller_id` may only repeat the
+  terminal that started the run, `caller_ceiling` is refused when a terminal
+  started the run, and the fields a handoff uses (`orchestration_type`,
+  `delegation_message`, `claim_id`, `job_id`) are refused, all with `403`.
+
+The token is a credential. Do not print it, write it to a file or pass it to an
+agent in a prompt. Processes your script starts inherit its environment, so they
+can read the token for as long as the script runs. CAO redacts a run token from
+the error output it stores and returns for a failed run, but do not rely on
+that: it does not cover your own files or an agent's transcript.
+
+What the run token does not do: it is not a sandbox. It limits what the server
+gives a script, not what a script can take. A script runs as the same OS user as
+`cao-server`, so it can still read the server's own environment, including
+`CAO_AUTH_LOCAL_TOKEN` when that is set (from `/proc/<pid>/environ` on Linux, or
+with `ps` on macOS), and it can write CAO's files directly. Treat a script you
+approve as code that runs with your rights.
+
 ## The `reuse_terminal_id` 422 trap
 
 If you pass `reuse_terminal_id` through `run_step(..., reuse_terminal_id=...)`,

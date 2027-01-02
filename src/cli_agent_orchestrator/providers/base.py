@@ -23,7 +23,7 @@ import logging
 import re
 import time
 from abc import ABC, abstractmethod
-from typing import TYPE_CHECKING, Any, Dict, List, Optional
+from typing import TYPE_CHECKING, Any, Dict, FrozenSet, List, Optional
 
 from cli_agent_orchestrator.models.terminal import TerminalStatus
 from cli_agent_orchestrator.utils.start_failure import (
@@ -217,7 +217,15 @@ class BaseProvider(ABC):
 
         Used by providers to detect when the CLI tool has exited and the
         shell is showing again (current pane command matches this baseline).
+
+        None until the start has succeeded on a backend where the program in front
+        says nothing about a start: there a slow shell hook looks like an exit.
         """
+        if self._shell_baseline and not getattr(self, "_initialized", True):
+            from cli_agent_orchestrator.backends.registry import get_backend
+
+            if not get_backend().foreground_shows_start:
+                return None
         return self._shell_baseline
 
     @shell_baseline.setter
@@ -366,6 +374,17 @@ class BaseProvider(ABC):
     # Uses the stale-processing probe/commit contract; active dialogs must stay waiting.
     supports_stale_waiting_capture: bool = False
 
+    # Opt-in for StatusMonitor to release a latched WAITING_USER_ANSWER on an
+    # unarmed PROCESSING detection. A prompt answered in the pane itself (an
+    # attached user) arms nothing, so without this the latch holds waiting for
+    # the rest of the turn. Set True ONLY when get_status() keeps reading an
+    # open dialog as WAITING_USER_ANSWER from the bottom of the buffer even
+    # after the dialog's first frame has been evicted from the rolling buffer:
+    # otherwise an evicted, still-open dialog reads PROCESSING and the release
+    # would hide it. Providers that leave this False keep the hold, and recover
+    # through the armed path or the stale-waiting capture.
+    waiting_release_on_processing: bool = False
+
     # Opt-in for the mid-burst PROCESSING probe (StatusMonitor._midburst_processing_probe).
     # Set True ONLY alongside a probe_processing_from_screen() override that is
     # side-effect free. The probe runs on a HALF-DRAWN frame, off the two edges
@@ -469,6 +488,31 @@ class BaseProvider(ABC):
         (e.g., Claude Code's Ink renderer).
         """
         return False
+
+    # Names the running CLI can have as the pane's foreground process. Read only together
+    # with ``error_is_failed_turn``; a name not listed here is not taken for the CLI.
+    foreground_commands: FrozenSet[str] = frozenset()
+
+    @property
+    def error_is_failed_turn(self) -> bool:
+        """Whether the current ERROR is the agent's own report that its last turn failed.
+
+        ERROR otherwise means that the CLI may have exited, and CAO types nothing (#1018).
+        True lets a direct send through when the pane's foreground process is also one of
+        ``foreground_commands`` (#2132). Return True only for a report from the agent
+        itself, never for an exit, a crash, a timeout or text read from the screen.
+        """
+        return False
+
+    @staticmethod
+    def _is_error_report_from(app: str, state: str, fields: str) -> bool:
+        """Whether an OSC 7501 report is ``error`` and names ``app``, once, as its sender.
+
+        :param state: The report's ``state`` value.
+        :param fields: The rest of the report, ``:key=value`` pairs.
+        """
+        apps = [field for field in fields.split(":") if field.startswith("app=")]
+        return state == "error" and apps == [f"app={app}"]
 
     @property
     def blocks_orchestrated_input_while_waiting_user_answer(self) -> bool:
@@ -594,6 +638,15 @@ class BaseProvider(ABC):
         self._done_first_detected = 0.0
         self._idle_first_detected = 0.0
 
+    def check_running_agent(self, *, wait: bool = True, hidden_ok: bool = False) -> None:
+        """Raise when the pane no longer runs the agent this terminal was started with.
+
+        Called before CAO types a message. With ``wait`` it may look again for a
+        short time. With ``hidden_ok`` only a sign that names another agent may
+        refuse, not a hidden one, and it looks once. The default has no such sign
+        and never raises.
+        """
+
     def record_dispatched_message(self, message: str) -> None:
         """Record the exact text being delivered after the input boundary is armed.
 
@@ -615,6 +668,15 @@ class BaseProvider(ABC):
         The default delegates to :meth:`mark_input_received` so every provider
         whose bookkeeping does not separate delivery attempts from logical turns
         keeps exactly its previous behavior on the redelivery path.
+        """
+        self.mark_input_received()
+
+    def mark_failed_turn_retry(self) -> None:
+        """Notify the provider of a message that CAO let through after a failed turn (#2132).
+
+        Called instead of :meth:`mark_input_received` for such a message only. The default
+        delegates to it. A provider overrides this when the failed turn's report would
+        otherwise pass for the new turn's status.
         """
         self.mark_input_received()
 

@@ -94,6 +94,8 @@ describe('workflowStats and formatAgo', () => {
     const stats = workflowStats([run('a', 'completed', 1, 30), run('a', 'failed', 2, 90), run('a', 'completed', 3, 60), run('a', 'running', 4, null)])
     expect(stats).toEqual({ total: 4, completed: 2, typicalSeconds: 60 })
     expect(workflowStats([]).typicalSeconds).toBeNull()
+    // A run that waits at a gate has a finished_at too, but it is not finished.
+    expect(workflowStats([run('a', 'completed', 1, 30), run('a', 'awaiting_approval', 2, 90)]).typicalSeconds).toBe(30)
   })
 
   it('says how long ago, in words', () => {

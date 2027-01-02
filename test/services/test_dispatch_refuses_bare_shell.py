@@ -283,8 +283,9 @@ class TestEveryProviderIsRefusedIntoABareShell:
     on that attribute, so no provider type can be special-cased out of it.
 
     What this does NOT test (#1018 review, P3-1): that every provider records a
-    baseline. Each case sets ``shell_baseline`` itself. In production only codex,
-    kiro_cli and omp capture one in ``initialize()``; the other providers reach
+    baseline. Each case sets ``shell_baseline`` itself. In production only
+    claude_code (see test_claude_exit_guard.py), codex, kiro_cli, omp, opencode_cli
+    and vibe capture one in ``initialize()``; the other providers reach
     ``dispatch_input`` with ``shell_baseline`` None and get the status-only
     guard, as the CHANGELOG states. Capturing the baseline for every provider in
     ``terminal_service`` before ``provider.initialize()`` is the follow-up that
@@ -411,6 +412,21 @@ class TestDeferredInitTearsDownAnExitedProvider:
 
         deferred.backend.send_keys.assert_not_called()
         deferred.surface.assert_awaited_once()
+        assert deferred.surface.await_args.kwargs["kind"] == "provider_exited"
+
+    @pytest.mark.asyncio
+    async def test_failed_turn_before_the_first_task_is_torn_down_too(self, deferred):
+        """A first task is not a direct send: a provider-reported failed turn still fails fast."""
+        deferred.provider.error_is_failed_turn = True
+        deferred.provider.foreground_commands = frozenset({"kiro-cli"})
+        deferred.backend.get_pane_current_command.return_value = "kiro-cli"
+        deferred.status_monitor.get_status.return_value = TerminalStatus.ERROR
+
+        await terminal_service._schedule_deferred_init(
+            deferred.provider, "1e293d67", TASK, None, None
+        )
+
+        deferred.backend.send_keys.assert_not_called()
         assert deferred.surface.await_args.kwargs["kind"] == "provider_exited"
 
     @pytest.mark.asyncio

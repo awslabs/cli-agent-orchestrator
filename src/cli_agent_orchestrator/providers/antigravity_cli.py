@@ -989,13 +989,21 @@ class AntigravityCliProvider(BaseProvider):
         """Return the agy IDLE footer pattern for log-file pre-checks."""
         return IDLE_FOOTER_PATTERN_LOG
 
+    # Mode hint that agy can leave in its empty box after a turn:
+    # > Auto mode: edits & safe commands auto-approved (shift+tab to cycle)
+    _COMPOSER_MODE_HINT_RE = re.compile(r"^> \S.* \(shift\+tab to cycle\)$")
+
     def extract_current_composer(self, rendered_pane: str) -> Optional[str]:
-        """Read the live draft between the two matching rails at the foot of the pane."""
+        """Read the live draft between the two matching rails at the foot of the pane.
+
+        Returns "" for an empty box, also when it shows agy's mode hint.
+        """
         rows = [row.rstrip() for row in rendered_pane.rstrip().splitlines()]
         if not rows:
             return None
 
         bottom = len(rows) - 1
+        shortcuts_footer = False
         if not re.fullmatch(SEPARATOR_PATTERN, rows[bottom]):
             # With a draft, agy hides the shortcuts hint. The footer is then
             # blank or contains only a model name aligned to the right rail.
@@ -1005,7 +1013,8 @@ class AntigravityCliProvider(BaseProvider):
                 return None
             width = len(rows[bottom])
             model_only = len(footer) == width and len(footer.lstrip(" ")) <= width // 2
-            if not re.match(IDLE_FOOTER_PATTERN, footer) and not model_only:
+            shortcuts_footer = bool(re.match(IDLE_FOOTER_PATTERN, footer))
+            if not shortcuts_footer and not model_only:
                 return None
 
         rail = rows[bottom]
@@ -1019,6 +1028,10 @@ class AntigravityCliProvider(BaseProvider):
         # tmux trims spaces on a completely blank row, including the indent.
         if any(row and not row.startswith("  ") for row in continuation):
             return None
+        # Without colours the hint looks like typed text. The shortcuts footer,
+        # which a draft hides in agy 1.5.18, must agree that the box is empty.
+        if shortcuts_footer and not continuation and self._COMPOSER_MODE_HINT_RE.match(prompt):
+            return ""
         return "\n".join(row[2:] for row in (prompt, *continuation)).rstrip()
 
     # ------------------------------------------------------------------ #

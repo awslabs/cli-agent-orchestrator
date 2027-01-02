@@ -47,7 +47,9 @@ from cli_agent_orchestrator.utils.tool_mapping import tool_constraint_instructio
 logger = logging.getLogger(__name__)
 
 # ``ESC ] 7501 ; state=<state>[:<key>=<value>...]``, ended by BEL or ST.
-_PROGRAM_STATUS_PATTERN = re.compile(r"\x1b\]7501;state=([a-z]+)(?::[^\x07\x1b]*)?(?:\x07|\x1b\\)")
+_PROGRAM_STATUS_PATTERN = re.compile(
+    r"\x1b\]7501;state=([a-z]+)((?::[^\x07\x1b]*)?)(?:\x07|\x1b\\)"
+)
 _OSC_TERMINATOR_RE = re.compile(r"\x07|\x1b\\")
 _OSC_START = "\x1b]"
 _OSC_CARRY_MAX = 4096
@@ -180,6 +182,9 @@ class VibeCliProvider(BaseProvider):
 
     # get_status() reads OSC 7501 reports and a deadline, not the buffer.
     status_recheck_on_empty_buffer = True
+    # The ``vibe`` script execs the binary ``vibe-rs`` with ``vibe`` as argv[0]: tmux on Linux
+    # reads the command line, other readers the process name.
+    foreground_commands = frozenset({"vibe", "vibe-rs"})
 
     @classmethod
     def honors_model(
@@ -224,6 +229,7 @@ class VibeCliProvider(BaseProvider):
         self._sessions = LOG_DIR / "vibe" / terminal_id / "sessions"
         self._initialized = False
         self._state: Optional[str] = None
+        self._own_error_reported = False
         self._awaiting_turn = False
         self._awaiting_turn_since: Optional[float] = None
         # Whether a turn ran when the awaited message was sent: Vibe reports no new turn for it.
@@ -246,6 +252,15 @@ class VibeCliProvider(BaseProvider):
     def blocks_orchestrated_input_while_waiting_user_answer(self) -> bool:
         """Return True: an Enter in Vibe's permission dialog would allow the tool call."""
         return True
+
+    @property
+    def error_is_failed_turn(self) -> bool:
+        """True while Vibe's own ``error`` report is the latest news of a CLI CAO saw start.
+
+        A new message, any later report and an exit to the shell end it. A report restored
+        from the log does not count: it can be older than the process in the pane.
+        """
+        return self._own_error_reported and bool(self.shell_baseline)
 
     @property
     def assume_processing_on_dispatch(self) -> bool:
@@ -521,9 +536,14 @@ class VibeCliProvider(BaseProvider):
         while a message sent outside a turn waits belongs to an earlier turn and ends nothing.
         """
         data = self._osc_carry + chunk
-        states = _PROGRAM_STATUS_PATTERN.findall(data)
-        if states:
+        reports = _PROGRAM_STATUS_PATTERN.findall(data)
+        states = [state for state, _ in reports]
+        if reports:
             self._state = states[-1]
+            # Before startup ends and after cleanup, an exit is not looked for.
+            self._own_error_reported = self._initialized and self._is_error_report_from(
+                "vibe", *reports[-1]
+            )
             if any(s in ("working", "blocked", "error") for s in states) or (
                 "done" in states and (not self._awaiting_turn or self._turn_active_at_dispatch)
             ):
@@ -555,7 +575,7 @@ class VibeCliProvider(BaseProvider):
                 tail = handle.read().decode("utf-8", errors="ignore")
         except OSError:
             return
-        states = _PROGRAM_STATUS_PATTERN.findall(tail)
+        states = [state for state, _ in _PROGRAM_STATUS_PATTERN.findall(tail)]
         if states and self._state is None:
             self._state = states[-1]
         if any(state in ("working", "blocked", "error", "done") for state in states):
@@ -575,6 +595,8 @@ class VibeCliProvider(BaseProvider):
         if self._initialized and self.shell_baseline:
             command = get_backend().get_pane_current_command(self.session_name, self.window_name)
             if command == self.shell_baseline:
+                # The report was a CLI's that is gone; the next one must send its own.
+                self._own_error_reported = False
                 return TerminalStatus.ERROR
         if not self._log_seeded:
             self._seed_state_from_log()
@@ -616,6 +638,7 @@ class VibeCliProvider(BaseProvider):
         if not self._log_seeded:
             self._seed_state_from_log()
         super().mark_input_received()
+        self._own_error_reported = False
         self._awaiting_turn = True
         self._awaiting_turn_since = time.monotonic()
         self._turn_active_at_dispatch = self._state in ("working", "blocked")
@@ -790,6 +813,7 @@ class VibeCliProvider(BaseProvider):
             caller then keeps the terminal's record, so a later cleanup can try again.
         """
         self._initialized = False
+        self._own_error_reported = False
         try:
             shutil.rmtree(self._root)
         except FileNotFoundError:
