@@ -4,7 +4,7 @@
 //   applyPatch(prev, clientDiff(prev, curr))  deep-equals  curr,
 // including pointer-escaping cases (keys containing '/' and '~').
 
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { applyPatch, clientDiff, deepEqual, parsePointer } from "./patch";
 
