@@ -155,6 +155,7 @@ The stack in `aws/cdk` creates one GPU instance (g4dn.xlarge with a T4), a secur
 - **No IAM:** it uses L1 resources, so it creates no role, profile or policy, and the instance has no
   credentials.
 - **No assumed roles:** it deploys with your own credentials through `CliCredentialsStackSynthesizer`.
+- **Node.js 22 or later:** the `aws-cdk` CLI needs it, and `package.json` sets this floor in `engines`.
 
 ```sh
 cd aws

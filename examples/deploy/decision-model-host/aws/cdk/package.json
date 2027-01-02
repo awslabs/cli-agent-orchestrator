@@ -19,5 +19,8 @@
   "dependencies": {
     "aws-cdk-lib": "^2.280.1",
     "constructs": "^10.4.2"
+  },
+  "engines": {
+    "node": ">=22.0.0"
   }
 }
