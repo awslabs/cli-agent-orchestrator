@@ -120,14 +120,26 @@ function approvalText(need: BacklogNeed): string {
   return `${start}. Your yes approves ${many ? 'them, and their checks stay as they are' : 'it, and its check stays as it is'} now. A task that waits for something else still waits`
 }
 
-function needRow(need: BacklogNeed, open: BacklogOpenItem[]): TaskRow {
+type TaskNeed = BacklogNeed & {
+  ready_count?: number
+  cancelled_prerequisite?: string
+}
+
+function needRow(need: TaskNeed, open: BacklogOpenItem[]): TaskRow {
   const known = NEEDS[need.reason]
   const item = need.item_id ? open.find(entry => entry.item_id === need.item_id) : undefined
   const asks = need.asks ?? (need.ask ? [need.ask] : [])
   const all = asks.length > 1 ? `all ${asks.length} questions` : ''
-  const text = need.reason === 'approval_required' ? approvalText(need)
+  let text = need.reason === 'approval_required' ? approvalText(need)
     : need.reason === 'person_accept' ? `${item?.rule === 'attempt_delivered' ? 'The work is delivered. ' : ''}It needs your OK${all && `, one for ${all}`}`
     : known?.text ?? 'It waits for you'
+  if (need.reason === 'conductor_unbound' && need.ready_count === 0) {
+    text = 'No tasks are ready, and the list has no conductor'
+  }
+  if (need.reason === 'dependency_cancelled') {
+    const prerequisite = need.cancelled_prerequisite
+    text = prerequisite ? `The prerequisite “${prerequisite}” was cancelled` : 'A prerequisite was cancelled'
+  }
   const yes = need.group != null ? 'Run this to say yes to the whole group.' : known?.how
   return {
     id: need.id,

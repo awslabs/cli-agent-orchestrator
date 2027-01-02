@@ -90,6 +90,30 @@ describe('the five parts', () => {
     expect(rows('Waits for you')[0]).toContain(text)
   })
 
+  it('shows a missing conductor when no tasks are ready', async () => {
+    const need = {
+      id: 'missing-conductor', reason: 'conductor_unbound', waiting_since: '2026-12-28T22:10:00+00:00',
+      ready_count: 0, action: 'cao conductor backlog set --workplace demo',
+    }
+    const waiting = backlog.overview.open.filter(item => item.item_id === 'i-text')
+    await open({ [OVERVIEW]: overview({ needs_you: [need], counts: { waiting: 1 }, open: waiting }) })
+    const text = row('Waits for you', 'No agent hands out the tasks')
+    expect(text).toContain('No tasks are ready, and the list has no conductor')
+    expect(text).toContain(need.action)
+  })
+
+  it('names the cancelled prerequisite in the task that waits for you', async () => {
+    const need = {
+      id: 'blocked-task', reason: 'dependency_cancelled', waiting_since: '2026-12-28T22:10:00+00:00',
+      item_id: 'i-text', title: 'Choose the text for the login error', cancelled_prerequisite: 'login:choose-style',
+      action: 'cao backlog undepend --workplace demo login:error-text login:choose-style',
+    }
+    await open({ [OVERVIEW]: overview({ needs_you: [need] }) })
+    const text = row('Waits for you', 'Choose the text')
+    expect(text).toContain('The prerequisite “login:choose-style” was cancelled')
+    expect(text).toContain(need.action)
+  })
+
   it.each([
     ['a task with no check', { without_check: 'Tag it', without_check_key: 'release:tag' }, '“Tag it” (release:tag) has no check that says when it is done. Add one with cao backlog set-check'],
     ['a check that is no longer valid', { invalid_check: 'Tag it', invalid_check_key: 'release:tag' }, 'the check of “Tag it” (release:tag) is no longer valid. Set a new one with cao backlog set-check'],
