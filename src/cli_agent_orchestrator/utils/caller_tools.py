@@ -116,7 +116,9 @@ def caller_has_memory_get(context: Dict[str, Any]) -> bool:
     try:
         loaded = load_agent_profile(profile)
     except Exception as exc:
-        logger.warning("Recall keeps full text: profile %r could not be read (%s)", profile, exc)
+        logger.warning(
+            "Recall keeps full text: profile %r could not be read (%s)", profile, type(exc).__name__
+        )
         return False
     server = (loaded.mcpServers or {}).get("cao-mcp-server")
     if isinstance(server, dict) and server.get("disabledTools"):

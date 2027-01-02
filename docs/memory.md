@@ -497,7 +497,7 @@ memory_recall(
 Use `detail="full"` to read complete recalled content in one call. Use
 `detail="snippet"` for a short excerpt near a query match and a `memory_get`
 hint. When [cards are enabled](#recall-cards-opt-in), use `detail="card"` to
-skim one short summary per note. The format keeps the existing result order.
+skim cards in the existing result order.
 Use `memory_get` to fetch a note's latest entry on demand.
 
 ```
@@ -580,8 +580,8 @@ fails with that HTTP error. Upgrade them with the worker.
 #### Recall cards (opt-in)
 
 With `memory.recall.default_detail` set to `card`, the `memory_recall` MCP tool
-returns `cards` instead of `memories`: one short summary per note, in the same
-order, and a `next` line that says how to open a note. An empty reply has no `next`.
+returns one card per note in `cards`, in the same order, and a `next` line that
+says how to open a note. An empty reply has no `next`.
 
 ```json
 {"success": true,
@@ -590,12 +590,14 @@ order, and a `next` line that says how to open a note. An empty reply has no `ne
  "next": "Cards are summaries. Open a note with memory_get(key=<key>, scope=<scope>) before you rely on it, unless whole is true or the card has content. If a note doesn't answer, open the next card, or recall with detail=\"full\"."}
 ```
 
-- A card always has `key`, `scope`, `type` and `date` (the latest edit). `gist` is
-  the start of the note, or for a `feedback` note its advice. `applies`, `matched`,
-  `status`, `kind`, `related` and `open_with` (extra `memory_get` arguments) appear
-  only when they apply. `whole: true` means there is nothing more to open.
-- A reply of up to 10 notes aims for 2,400 bytes. Lessons and the first three
-  notes keep their `gist` even past that, and no note is left out.
+- A card always has `key`, `scope`, `type` and `date` (the latest edit). When
+  present, `gist` shows the start of the note or the advice in a `feedback` note.
+  `applies`, `matched`, `status`, `kind`, `related` and `open_with` (extra
+  `memory_get` arguments) appear only when they apply. `whole: true` means there
+  is nothing more to open.
+- A reply of up to 10 notes aims for 2,400 bytes. Later cards can omit their
+  summary if the reply gets too long. Lessons and the first three notes keep
+  their `gist` even past the target. Every note still has a card.
 - With cards enabled, explicitly request `detail="full"` for complete recalled
   content or `detail="snippet"` for a short excerpt near a query match. Cards
   are available through the MCP tool.

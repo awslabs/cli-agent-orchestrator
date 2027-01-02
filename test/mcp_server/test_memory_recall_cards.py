@@ -438,6 +438,26 @@ def test_on_the_terminal_is_looked_up_outside_the_event_loop(recall, on_server, 
     assert looked_up and loop_thread not in looked_up
 
 
+def test_the_profile_is_checked_outside_the_event_loop_only_with_cards(
+    recall, on_server, monkeypatch
+):
+    checked: list[int] = []
+
+    def has_memory_get(_context: dict[str, Any]) -> bool:
+        checked.append(threading.get_ident())
+        return True
+
+    monkeypatch.setattr(off_server, "caller_has_memory_get", has_memory_get)
+    monkeypatch.setattr(on_server, "caller_has_memory_get", has_memory_get)
+
+    assert "memories" in recall(off_server, _profile())
+    assert not checked
+
+    assert "cards" in recall(on_server, _profile())
+    assert len(checked) == 1
+    assert checked[0] != threading.get_ident()
+
+
 @pytest.fixture
 def receipts(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
     """What the usage receipts are asked to save, with the switch on."""
@@ -558,6 +578,23 @@ def test_on_a_profile_that_cannot_be_read_keeps_full_text(recall, on_server):
     )
     # Asking for a card by name doesn't make the note openable.
     assert "memories" in recall(on_server, None, detail="card")
+
+
+def test_on_profile_read_failure_logs_the_kind_of_error(monkeypatch, caplog):
+    from cli_agent_orchestrator.utils.caller_tools import caller_has_memory_get
+
+    message = "Synthetic profile read failure"
+
+    def unreadable(_name: str) -> AgentProfile:
+        raise RuntimeError(message)
+
+    monkeypatch.setattr(
+        "cli_agent_orchestrator.utils.agent_profiles.load_agent_profile", unreadable
+    )
+
+    assert not caller_has_memory_get({"agent_profile": "worker"})
+    assert "profile 'worker' could not be read (RuntimeError)" in caplog.text
+    assert message not in caplog.text
 
 
 def test_on_an_ephemeral_agent_gets_cards_without_a_stored_profile(recall, on_server):

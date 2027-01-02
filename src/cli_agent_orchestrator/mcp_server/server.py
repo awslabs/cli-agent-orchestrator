@@ -2575,7 +2575,8 @@ _RECALL_DETAIL_HELP = (
 )
 if _RECALL_CARDS:
     _RECALL_DETAIL_HELP = (
-        'Use detail="card" (default) to skim one short summary per note. '
+        'Use detail="card" (default) to skim cards. '
+        "Later cards may omit their summary if the reply gets too long. "
         'Use detail="snippet" for a short excerpt near a query match. '
         'Use detail="full" to read complete recalled content in one call.'
     )
@@ -2683,7 +2684,7 @@ async def memory_recall(
             and detail not in ("full", "snippet")
             and service is not None
             and (
-                caller_has_memory_get(terminal_context)
+                await asyncio.to_thread(caller_has_memory_get, terminal_context)
                 if terminal_context
                 else not caller_is_bound()
             )
