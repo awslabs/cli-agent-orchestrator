@@ -34,6 +34,15 @@
 - In the live terminal, a one-finger vertical swipe sends line-sized wheel events
   through xterm, so tmux mouse mode can scroll its history. Taps still focus the
   keyboard; desktop wheel input and terminal resizing are unchanged.
+- In the live terminal, mobile dictation and on-screen keyboard text replacements
+  compare edits on xterm's hidden textarea against the plain-text tail confirmed
+  to stand immediately before the cursor (`web/src/components/terminal/xtermSession.ts`).
+  Replaced suffixes send `DEL` per replaced Unicode code point before the updated
+  text. If a control key, cursor move or blur leaves the pre-cursor text uncertain,
+  word replacements send the updated text without deleting (while pure backward
+  deletions such as soft-keyboard Backspace still send `DEL`); xterm mouse, focus,
+  and status reports leave the tracked tail intact. Desktop typing, Japanese and Chinese IME composition and
+  pastes follow xterm's standard paths.
 - The draft, the text on its way and the "may have arrived" mark belong to the
   agent, not to a bar (`web/src/components/mobile/outbox.ts`). A text leaves the draft
   when it is sent and comes back only if it failed or may not have arrived. The
@@ -98,8 +107,8 @@ Expect the provider, stale-prompt, double-tap and write-scope cases to pass.
 Observed on this branch: `60 passed, 2 warnings in 1.24s` (pytest command above with the isolated test temp root;
 warnings from existing Pydantic model config deprecations).
 With Node installed, run `cd web && npm test -- --run src/test/message-bar.test.tsx src/test/latest-output.test.tsx`.
-Run `cd web && npm test -- src/test/xterm-session.test.ts` to check swipe direction,
-tap focus, desktop wheel, multi-touch and listener cleanup.
+Run `cd web && npm test -- src/test/xterm-session.test.ts src/test/xterm-dictation.test.ts` to check swipe direction,
+tap focus, desktop wheel, multi-touch, dictation and keyboard replacements, and listener cleanup.
 Run `cd web && npm test -- src/test/outbox.test.tsx` to check the shared draft.
 For the phone shell, run `cd web && npm test -- src/test/bottom-bar.test.tsx src/test/inbox-screen.test.tsx src/test/more-screen.test.tsx src/test/app-routes.test.tsx`.
 Expect four passing test files covering navigation, Inbox loading and failures, More, and hash routes.
