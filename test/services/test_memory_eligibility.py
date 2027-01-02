@@ -155,12 +155,14 @@ def test_fixture_source_excludes_key_on_every_path(
 
 def test_exclusion_precedes_per_scope_cap(seeded, registry):
     service, factory, ctx = seeded
+    # "blocked" is stamped with the real time, and the entries must stay newer than it. Whole
+    # days from one reading of the clock keep that order on any date: entry-00 is the newest.
+    now = datetime.now(timezone.utc)
     for i in range(11):
         key = f"entry-{i:02}"
         _run(service.store(key=key, content=key, scope="global", terminal_context=ctx))
-        service._update_index(
-            "global", None, key, "reference", "", key, f"2027-01-{12-i:02}T00:00:00Z", "update"
-        )
+        stamp = (now + timedelta(days=11 - i)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        service._update_index("global", None, key, "reference", "", key, stamp, "update")
     registry.register_source(FixtureSource(keys=("entry-00",)))
     block = service.get_memory_context(ctx)
     assert "entry-00:" not in block
