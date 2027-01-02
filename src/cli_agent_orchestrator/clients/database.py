@@ -923,6 +923,45 @@ def get_newest_open_launch_ids(terminal_ids: Collection[str]) -> Dict[str, int]:
         return _current_open_launch_ids(db, terminal_ids)
 
 
+def get_launch_records_for_terminals(
+    terminal_ids: Collection[str],
+) -> Dict[str, List[Dict[str, Any]]]:
+    """These terminal ids' launch records, oldest first, as session and agent with their times.
+
+    A terminal id can be reused, so an id may have several rows; a terminal with no row (a launch
+    from before records existed, or one pruned) is absent from the result. Only ``session_name``,
+    ``target_name``, ``created_at``, ``ended_at`` and whether the row has a ``launch_uid`` are
+    returned: a row with one was saved before its launch started, a row without one by an older
+    version, after its ``terminal.created``. May raise.
+    """
+    result: Dict[str, List[Dict[str, Any]]] = {}
+    with SessionLocal() as db:
+        for chunk in _in_chunks(terminal_ids):
+            rows = (
+                db.query(
+                    LaunchRecordModel.terminal_id,
+                    LaunchRecordModel.session_name,
+                    LaunchRecordModel.target_name,
+                    LaunchRecordModel.created_at,
+                    LaunchRecordModel.ended_at,
+                    LaunchRecordModel.launch_uid,
+                )
+                .filter(LaunchRecordModel.terminal_id.in_(chunk))
+                .order_by(LaunchRecordModel.created_at.asc(), LaunchRecordModel.id.asc())
+            )
+            for terminal_id, session_name, target_name, created_at, ended_at, launch_uid in rows:
+                result.setdefault(str(terminal_id), []).append(
+                    {
+                        "session_name": session_name,
+                        "target_name": target_name,
+                        "created_at": created_at,
+                        "ended_at": ended_at,
+                        "saved_first": launch_uid is not None,
+                    }
+                )
+    return result
+
+
 def prune_spawn_edges(cutoff: datetime) -> int:
     """Delete edges created before ``cutoff`` whose launch has ended. May raise.
 

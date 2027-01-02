@@ -217,6 +217,21 @@ def test_cao_fetch_history_passes_limit_and_kinds_to_endpoint() -> None:
     assert all(c["url"].endswith("/events/history") for c in calls)
 
 
+def test_cao_fetch_history_passes_the_incomplete_sign_through() -> None:
+    """A journal the server could not read is not shown as a plain, shorter history."""
+
+    def _fake_get(url: str, params=None, headers=None, timeout=None):
+        resp = MagicMock()
+        resp.raise_for_status.return_value = None
+        resp.json.return_value = {"events": [], "incomplete": "journal_unreadable"}
+        return resp
+
+    with patch.object(app_tools.requests, "get", _fake_get):
+        result = app_tools._cao_fetch_history_impl(limit=10)
+
+    assert result == {"events": [], "incomplete": "journal_unreadable"}
+
+
 def test_cao_fetch_history_empty_kinds_returns_no_events_and_no_http_call() -> None:
     """kinds=[] returns [] without calling the server (old EventLog.history([]) behavior)."""
 

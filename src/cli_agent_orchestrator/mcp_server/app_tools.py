@@ -296,7 +296,11 @@ def _cao_fetch_history_impl(limit: int = 500, kinds: Optional[List[str]] = None)
             result_events.append({**event, "kind": kind})
         else:
             result_events.append(event)
-    return {"events": result_events}
+    result: Dict[str, Any] = {"events": result_events}
+    if isinstance(payload, dict) and payload.get("incomplete"):
+        # The server could not read the part of history from before its start.
+        result["incomplete"] = payload["incomplete"]
+    return result
 
 
 def _stream_base_url() -> str:

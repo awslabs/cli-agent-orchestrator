@@ -119,10 +119,12 @@ build or a missing frontend build degrades gracefully (logged, never fatal).
 - `render_dashboard` / `render_agent_view` — return a snapshot the host renders in
   the matching `ui://cao/*` view.
 - `render_graph_view` — opens the [knowledge graph](knowledge-graph-viewing.md) in the host.
-- `cao_fetch_history` — fetches normalized events from `cao-server`'s ring buffer
-  over HTTP via `GET /events/history` rather than reading the MCP server process's
-  memory (app-only; used for iframe re-hydration after a re-mount). Returns an
-  error if `cao-server` is unreachable, if MCP Apps is disabled (HTTP 404), if
+- `cao_fetch_history` — fetches normalized events from `cao-server` over HTTP via
+  `GET /events/history` (its ring buffer, and the durable journal for the time before
+  the server's last start; see [History across a restart](#history-across-a-restart))
+  rather than reading the MCP server process's memory (app-only; used for iframe
+  re-hydration after a re-mount). Passes on the `incomplete` key when the server
+  sets it. Returns an error if `cao-server` is unreachable, if MCP Apps is disabled (HTTP 404), if
   authorization is rejected (HTTP 401 or 403), or if an invalid `kind` is passed
   (HTTP 400).
 - `subscribe_events` — returns the live SSE endpoint descriptor. Its `base_url` is
@@ -217,7 +219,9 @@ pull-model equivalent.
   (terminal ids, session names, routing/launch/kill topology). They return
   **404 unless `CAO_MCP_APPS_ENABLED` is set**, and the `event_log_publisher`
   observer no-ops while disabled — so a CAO with the surface off retains no
-  fleet event history and exposes no event timeline.
+  fleet event ring and exposes no event timeline. (The durable
+  [event store](event-store.md) is a separate setting and keeps recording; it is
+  served through `/events/history` only while the surface is on.)
 - **Default posture.** With `CAO_MCP_APPS_ENABLED=true` but no credential configured
   (no IdP and no `CAO_AUTH_LOCAL_TOKEN`), the surface (including `submit_command`
   mutations) inherits CAO's unauthenticated, localhost-only trust model — keep it on
@@ -306,6 +310,61 @@ recorded here because they shape how the MCP Apps surface should evolve.
 - **Event-history input hardening.** `/events/history` clamps `limit` to
   `[0, RING_CAPACITY]` and validates each `kinds` token against the closed event
   vocabulary (unknown kinds → `400`).
+- **Event history after a restart** is read from the durable journal; see
+  [History across a restart](#history-across-a-restart).
+
+## History across a restart
+
+`GET /events/history` answers from the 500-event, 24-hour ring buffer in the
+`cao-server` process, so a restart empties the ring. Since issue #1770 it also reads
+the durable [event store](event-store.md) for the time **before the current server
+process started**, and the ring for everything after. The response body, its
+filters (`limit`, `since`, `kinds`), its newest-last order and its scopes and errors
+are unchanged.
+
+Which kinds survive a restart:
+
+| Kind shown | Survives | From journal row |
+|---|---|---|
+| `launch` (session or terminal started) | yes | `session.created`, `terminal.created` |
+| `completion` (session or terminal ended) | yes | `session.ended`, `terminal.ended` |
+| `handoff` / `a2a_delegation` (a message pasted) | yes | `message.delivered` or `message.read`, with sender, receiver and type from its `message.queued` row |
+| `other`: UI cards (`agent_ui`) and refused components | no, live only | not recorded |
+| `file_mod`, `error` | no | not recorded |
+| Status changes | no, live only | not recorded |
+| Assignments, needs-you, task and store rows | not shown | recorded, but the ring never showed them |
+
+Things a client can rely on:
+
+- **No event twice.** The ring holds only events this process appended, so the journal is read
+  only for rows strictly older than the process start (`event_log_service.STARTED_AT`). The two
+  sources mint different ids and write at different moments, so no id links them.
+  Events from the journal have `detail.source == "journal"` and keep the journal row's own id,
+  which is the same on every call; ring events keep theirs. Resuming by event id after a
+  restart is not possible across the two: that needs one shared id, which is not built.
+- **Newest last, newest `limit`.** Journal events come first. If the ring alone fills `limit`,
+  the journal is not read and the answer is the ring's, as before.
+- **Overflow.** If more than 500 events arrived since the start, the oldest are gone from the ring
+  and are not read back from the journal. With a `kinds` filter the ring cannot fill, the
+  answer can hold events from before the restart, then a gap, then the ring.
+- **Session name.** The journal's terminal rows have none. It comes from the terminal's launch
+  record, matched by time, because a later terminal can reuse a terminal id. A launch saves its
+  record before its agent starts, so the event's record is the newest one created by the event's
+  time. When there is no such record, or it ended more than 60 seconds before the event, or the
+  record is from an older version that saved it just after the event and the id was reused within
+  60 seconds, `session_name` is `null` (and a completion's `agent_name` is `null`): it is not
+  guessed. A launch that failed to start has its own record and only names its own events.
+- **A message with no queued row** (pruned) is left out. A message an `assign` pastes as a
+  worker's first prompt does not go through the inbox, so it is not in the journal and is not
+  replayed. A message to a terminal shows `orchestration_type: null` when the inbox row had none.
+- **Same 24-hour window** as the ring, and metadata only: no message text.
+- **Journal off** (`CAO_EVENTS_ENABLED=false`) or nothing recorded from before the start:
+  the answer is exactly the ring's.
+- **A journal that cannot be read** is not an empty history. The answer is the ring's events
+  plus `"incomplete": "journal_unreadable"` (HTTP 200), and the server logs a warning. The key is
+  absent otherwise.
+
+The AG-UI streams (`/agui/v1/stream`, legacy `/events` replay) still replay from the ring only.
 
 ## See also
 

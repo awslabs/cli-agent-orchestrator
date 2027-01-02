@@ -2905,9 +2905,14 @@ async def events_history(
     kinds: Optional[str] = None,
     _scopes: List[str] = Depends(require_any_scope(SCOPE_READ, SCOPE_WRITE, SCOPE_ADMIN)),
 ) -> Dict:
-    """Replay recent fleet events from the ring buffer (JSON, newest-last).
+    """Replay recent fleet events (JSON, newest-last): the ring buffer, and the journal before a restart.
 
     Events are already normalized to the six-primitive vocabulary at append time.
+    Events from before this server process started come from the durable journal, for the
+    kinds it records (session and terminal start and end, messages that were pasted): each has
+    ``detail.source == "journal"``. With the journal off, or nothing recorded, the answer is the
+    ring alone. If the journal cannot be read the answer is the ring plus
+    ``"incomplete": "journal_unreadable"``, never a bare shorter list.
     ``kinds`` is an optional comma-separated filter; ``since`` is an ISO-8601
     timestamp lower bound (exclusive).
 
@@ -2921,7 +2926,7 @@ async def events_history(
     """
     _require_mcp_apps_enabled()
 
-    from cli_agent_orchestrator.services.event_log_service import get_event_log
+    from cli_agent_orchestrator.services import event_history
 
     kinds_filter = [k.strip() for k in kinds.split(",") if k.strip()] if kinds else None
     if kinds_filter:
@@ -2934,7 +2939,11 @@ async def events_history(
                     f"Valid kinds: {', '.join(EVENT_KINDS)}"
                 ),
             )
-    events = get_event_log().history(limit=limit, since=since, kinds=kinds_filter)
+    events, incomplete = await asyncio.to_thread(
+        event_history.history, limit=limit, since=since, kinds=kinds_filter
+    )
+    if incomplete is not None:
+        return {"events": events, "incomplete": incomplete}
     return {"events": events}
 
 

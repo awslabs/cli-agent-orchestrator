@@ -46,7 +46,10 @@ unaffected.
 
 ### Events and AG-UI
 
-- `/events` and `/events/history` expose the live MCP Apps event ring; `GET /journal`
+- `/events` and `/events/history` expose the live MCP Apps event ring, and
+  `/events/history` also returns session, terminal and message events from before the
+  last server start, read from the journal ([details](mcp-apps.md#history-across-a-restart));
+  `GET /journal`
   reads the independent durable timeline with an exclusive `after` sequence cursor,
   `next_after` and `truncated`. See [event-store.md](event-store.md).
 - `GET /needs-you` is one read-only list of what is waiting for a person, oldest first

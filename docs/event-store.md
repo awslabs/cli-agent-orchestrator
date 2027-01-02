@@ -93,6 +93,10 @@ to UTC, with invalid inputs rejected). `since` is exclusive (`ts > since`);
 `until` is inclusive (`ts <= until`). Maximum page size is 500. Auth-enabled
 servers require read, write or admin scope; there is no HTTP write endpoint.
 
+`GET /events/history` also reads the journal, for session, terminal and message events from
+before the current server process started, in the shape of the MCP Apps event ring. See
+[History across a restart](mcp-apps.md#history-across-a-restart).
+
 ## Settings and retention
 
 `events.enabled` defaults to true; `events.retention_days` defaults to 30 and
