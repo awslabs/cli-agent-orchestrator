@@ -12,7 +12,9 @@ Nothing is sent. The code is in `src/cli_agent_orchestrator/services/actions/`. 
 
 ## How a user reaches it
 
-`cao act check open_pr` or `cao act check push_branch`, in a clone. It is off until
+`cao act check open_pr` or `cao act check push_branch`, in a clone. Both need
+`--workplace`, `--repo`, `--base` and `--branch`. For `open_pr`, also pass
+`--title-file` as shown in the [outward actions guide](../act.md). It is off until
 `cao config set act.enabled true`. It needs no `cao-server`. `--online` makes one read with `gh`.
 
 `cao act rules --workplace NAME` shows where the rules file is and what it says. Write the file by
@@ -27,15 +29,24 @@ makes that one read with `gh` unless it stops earlier.
 This uses a scratch CAO home and a scratch repository, and stays offline:
 
 ```bash
-export CAO_HOME_DIR="$(mktemp -d)" && cd "$(mktemp -d)"
-git init -q -b main && echo one > app.txt && git add . && git commit -qm first
+(
+set -eu
+fmap_action=$(mktemp -d) || exit 1
+trap 'rm -r -- "$fmap_action"' EXIT
+export CAO_HOME_DIR="$fmap_action/cao"
+cd "$fmap_action"
+git init -q -b main
+git config user.name "Feature map check"
+git config user.email "feature-map@example.invalid"
+echo one > app.txt && git add . && git commit -qm first
 git switch -qc fix/login && echo two >> app.txt && git commit -qam "Fix the login"
 cao config set act.enabled true
 cao act check push_branch --workplace shop --repo acme/shop --base main --local-base main \
-  --branch fix/login
+  --branch fix/login || [ "$?" -eq 3 ]
+)
 ```
 
-Output, with exit code 3:
+The check itself exits with code 3:
 
 ```text
 Preview · acme/shop · fix/login → main

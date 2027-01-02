@@ -374,4 +374,4 @@ connection details. CAO validates the full profile after managed `.env` expansio
 If the reported policy differs before and after expansion, or the unexpanded
 policy cannot be verified, the command stops without printing it. Resolve warnings
 or errors locally before proceeding. Previewing neither launches a provider nor
-approves a workflow. See the [two-step example](feature-map/workflows.md#how-to-drive-it).
+approves a workflow. See the [authoring example](feature-map/workflows.md#how-to-drive-it).

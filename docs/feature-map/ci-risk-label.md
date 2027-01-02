@@ -10,7 +10,8 @@ check or a merge blocker. See [the CI guide](../../DEVELOPMENT.md#informational-
 ## How a user reaches it
 
 The scheduled workflow on `main` labels open pull requests about every 15 minutes.
-A failed or cancelled run opens or updates one tracking issue labelled `risk-label-failure`.
+On upstream main, a failed or cancelled classify or apply job triggers an alert
+that opens or updates one tracking issue labelled `risk-label-failure`.
 Maintainers may dispatch `Risk Label` manually, optionally specifying one open PR number.
 Run the script directly with a JSON array on stdin for a local classification.
 

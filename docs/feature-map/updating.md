@@ -18,10 +18,10 @@ Do not upgrade the installed tool just to check this path. Run the mocked
 receipt cases instead:
 
 ```bash
-uv run pytest test/cli/commands/test_update_cmd.py -k local_hint_ -q -p no:cacheprovider --no-cov
+CAO_API_PORT=1 CAO_TUI_AUTOBUILD=0 uv run --no-sync pytest test/cli/commands/test_update_cmd.py -k local_hint_ -q -p no:cacheprovider --no-cov
 ```
 
-Output: `6 passed, 77 deselected` (the tests mock uv subprocess execution).
+Expect the selected receipt tests to pass. They mock uv subprocess execution.
 
 ## What usually lies
 

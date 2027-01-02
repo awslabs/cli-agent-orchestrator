@@ -27,70 +27,19 @@ still reach that family; pre-existing rows without it need a verified live spec.
 
 ## How to drive it
 
-For a live drive, start a **scratch** CAO server on port 19889 with its own
-`CAO_HOME_DIR`, set `ephemeral.enabled` to JSON `true` in that home's
-`settings.json`, and use an authenticated provider that can call CAO MCP tools:
+Run these isolated tests from the checkout with the dev dependencies installed.
+They use fake terminals and the production step recorders. No provider login or
+server process is needed.
 
 ```bash
-export CAO_HOME_DIR="$(mktemp -d)" CAO_API_PORT=19889
-cao init
-# Set ephemeral.enabled to true in this scratch home's settings.json.
-cao-server --port 19889
+CAO_API_PORT=1 CAO_TUI_AUTOBUILD=0 uv run --no-sync pytest --no-cov -q test/services/test_ephemeral_workflow_boundary.py test/mcp_server/test_create_ephemeral_agent.py test/api/test_ephemeral_script_step.py test/services/test_ephemeral_script_claim.py
 ```
 
-For family sharing, enable `memory.role_family.enabled` in the same isolated
-home and pass `memory_family="builder"` to two helper creates. An agent-scope
-lesson written by one is recallable by the other, not by another family.
-
-In another terminal with the same scratch `CAO_HOME_DIR` and `CAO_API_PORT`,
-create a script workflow whose step calls the MCP tool (the operator must approve
-the workflow plan before the run; see
-[workflow approval](../workflows.md#plan-approval-script-tier)):
-
-```python
-from cao_workflow import emit_output, run_step
-
-result = run_step(
-    "claude_code", "developer",
-    "Call create_ephemeral_agent with purpose 'check', brief 'Check only', "
-    "and tools ['fs_read']. Report its refusal rule only.",
-)
-emit_output({"result": result.output})
-```
-
-Save this draft as `ephemeral-check.py`, then run:
-
-```bash
-cao workflow create ephemeral-check --from-file ./ephemeral-check.py
-cao workflow run ephemeral-check
-```
-
-The step's MCP result is `{success: false, rule:
-"runtime_ephemeral_disabled_in_workflows"}`; a direct
-`POST /ephemeral-agents` with the step's `caller_id` returns HTTP 400 with the
-same rule. An operator who sets `allow_runtime_in_workflows: true` permits the
-create and the archive records `runtime_unapproved: true` plus both IDs.
-
-**Live drive unverified here:** `mock_cli` prints prompts but does not invoke MCP
-tools, and this isolated check has no authenticated interactive provider. No
-live server or provider is started by the tests below. They use fake terminals,
-the production step recorders, and a mocked HTTP/MCP relay instead.
-
-From the repository root, install the test dependencies with `uv sync --locked --all-extras --dev`, then run
-the isolated check with the repository's normal pytest tooling:
-
-```bash
-uv run pytest --no-cov -q test/services/test_ephemeral_workflow_boundary.py test/mcp_server/test_create_ephemeral_agent.py
-uv run pytest --no-cov -q test/api/test_ephemeral_script_step.py test/services/test_ephemeral_script_claim.py
-```
-
-Recorded results for commit `7165c3ced6bcaa926704251db57f86e12e27bd66`
-with scratch pytest homes (`--no-cov`, `-p no:cacheprovider`):
-
-```text
-test/services/test_ephemeral_workflow_boundary.py test/mcp_server/test_create_ephemeral_agent.py: 89 passed, 7 warnings
-test/api/test_ephemeral_script_step.py test/services/test_ephemeral_script_claim.py: 50 passed, 2 warnings
-```
+Expect the tests to pass, including `runtime_ephemeral_disabled_in_workflows`.
+To observe the refusal in a live workflow, first enable ephemeral agents in an
+isolated CAO home and sign in to a provider with the CAO MCP tool available. Run a script workflow whose step calls `create_ephemeral_agent` to obtain the refused plan ID. A person must approve that plan
+before the second run can start the step. Follow [workflow plan approval](../workflows.md#plan-approval-script-tier)
+and [ephemeral helper setup](../ephemeral-agents.md) for the live check.
 
 ## What usually lies
 

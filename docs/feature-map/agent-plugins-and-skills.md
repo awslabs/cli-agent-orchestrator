@@ -6,7 +6,7 @@ bundles portable skills and MCP servers as **agent plugins** conforming to Agent
 [event plugins](../plugins.md), which run inside `cao-server` and react to lifecycle
 events.
 
-Code citations in this entry were checked against commit `a463d90a`.
+Code citations were checked against commit `a463d90a`.
 
 ## What exists
 
@@ -75,147 +75,44 @@ Code citations in this entry were checked against commit `a463d90a`.
 
 ## How to drive it
 
-CAO does not run on native Windows (it requires POSIX `fcntl`/`termios` and `tmux`).
-This walkthrough ran in WSL2 Ubuntu against a scratch `HOME` and `CAO_HOME_DIR` on
-commit `a463d90a` so the real user store is never modified. No `cao-server` or model
-credentials are required for these file-based checks.
+Use an installed CAO CLI. This checks a local plugin fixture and its projected
+skill, with no server or provider login.
 
 ```bash
-export SCRATCH="$(mktemp -d /tmp/cao-fm-verify.XXXXXX)"
-export HOME="$SCRATCH/home"
-export CAO_HOME_DIR="$SCRATCH/cao-home"
-mkdir -p "$HOME" "$CAO_HOME_DIR"
-```
-
-### Skills lifecycle
-
-```bash
-cao skills --help
-cao skills list
-
-mkdir -p "$SCRATCH/src/demo-skill"
-cat > "$SCRATCH/src/demo-skill/SKILL.md" <<'EOF'
----
-name: demo-skill
-description: Temporary demo skill for feature-map verification.
----
-
-# Demo Skill
-EOF
-
-cao skills add "$SCRATCH/src/demo-skill"
-cao skills list
-cao skills add "$SCRATCH/src/demo-skill"           # expected failure without --force
-cao skills add "$SCRATCH/src/demo-skill" --force
-cao skills remove demo-skill
-```
-
-Recorded output (abbreviated):
-
-```text
-No skills found
-
-Skill 'demo-skill' installed successfully
-
-Name                             Description
-----------------------------------------------------------------------------------------------------
-demo-skill                       Temporary demo skill for feature-map verification.
-
-Error: Skill 'demo-skill' already exists. Use --force to overwrite it.   # exit 1
-
-Skill 'demo-skill' installed successfully
-
-Skill 'demo-skill' removed successfully
-```
-
-### Agent plugin gate, projection, ownership refusal, and transfer
-
-```bash
-cao plugin list                                    # gate off: exit 1
-
-export CAO_AGENT_PLUGINS_ENABLED=1
-cao plugin --help
-
-mkdir -p "$SCRATCH/src/demo-plugin/skills/plugin-skill"
-cat > "$SCRATCH/src/demo-plugin/plugin.json" <<'EOF'
+(
+    set -eu
+    fmap_plugin_root=$(mktemp -d) || exit 1
+    trap 'rm -r -- "$fmap_plugin_root"' EXIT
+    export CAO_HOME_DIR="$fmap_plugin_root/cao"
+    export CAO_AGENT_PLUGINS_ENABLED=1
+    fmap_plugin="$fmap_plugin_root/demo-plugin"
+    mkdir -p "$fmap_plugin/skills/demo-skill"
+    cat > "$fmap_plugin/plugin.json" <<'JSON'
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "demo-plugin",
   "version": "1.0.0",
-  "description": "Temporary demo plugin for feature-map verification."
+  "description": "Local feature map check."
 }
-EOF
-cat > "$SCRATCH/src/demo-plugin/skills/plugin-skill/SKILL.md" <<'EOF'
+JSON
+    cat > "$fmap_plugin/skills/demo-skill/SKILL.md" <<'SKILL'
 ---
-name: plugin-skill
-description: Skill provided by demo-plugin.
+name: demo-skill
+description: Local feature map check.
 ---
-
-# Plugin Skill
-EOF
-
-cao plugin validate "$SCRATCH/src/demo-plugin"
-cao plugin add "$SCRATCH/src/demo-plugin"
-cao plugin list
-cao skills remove plugin-skill                     # expected refusal: plugin-owned
-
-mkdir -p "$SCRATCH/src/plugin-skill"
-cat > "$SCRATCH/src/plugin-skill/SKILL.md" <<'EOF'
----
-name: plugin-skill
-description: User-owned override of plugin-skill.
----
-
-# User Override
-EOF
-
-cao skills add "$SCRATCH/src/plugin-skill" --force # transfers ownership to user
-cao plugin list
-cao plugin remove demo-plugin --yes
-cao skills list                                    # user-owned override survives
-cao skills remove plugin-skill
-
-rm -rf "$SCRATCH"
+# Demo skill
+SKILL
+    cao plugin validate "$fmap_plugin"
+    cao plugin add "$fmap_plugin"
+    cao skills list
+    cao plugin remove demo-plugin --yes
+    cao skills list
+)
 ```
 
-Recorded output (abbreviated):
-
-```text
-Error: The agent plugin surface is not released yet (pending graduation, #1393; the verb is decision M1, recorded by the issue author in #573). Set CAO_AGENT_PLUGINS_ENABLED=1 to enable it.   # exit 1
-
-demo-plugin: loadable
-  skills: plugin-skill
-
-Warning: Installing an agent plugin runs untrusted code and content from that source: its skills become instructions injected into your agents' prompts. CAO implements no trust model, signing, or provenance verification for agent plugins — the Agent Plugins specification defers all three.
-Agent plugin 'demo-plugin' installed (1 skill(s) projected)
-
-Name                             Version      Skills
-----------------------------------------------------------------------------------------------------
-demo-plugin                      1.0.0        plugin-skill
-
-Error: Skill 'plugin-skill' is provided by agent plugin 'demo-plugin', so it is not yours to remove. Nothing was changed. Run `cao plugin remove demo-plugin` to uninstall the plugin, or `cao skills add <folder> --force` to replace the skill with your own copy and take ownership of the name.   # exit 1
-
-Skill 'plugin-skill' was provided by agent plugin 'demo-plugin'; it is now user-owned and will win future collisions.
-Skill 'plugin-skill' installed successfully
-
-Name                             Version      Skills
-----------------------------------------------------------------------------------------------------
-demo-plugin                      1.0.0        -
-                                              not projected: plugin-skill
-
-Agent plugin 'demo-plugin' removed
-
-Name                             Description
-----------------------------------------------------------------------------------------------------
-plugin-skill                     User-owned override of plugin-skill.
-
-Skill 'plugin-skill' removed successfully
-```
-
-**Unverified live checks:** HTTP `/plugins` routes against a running `cao-server`,
-`affected_sessions()` prompting during live Kiro/OpenCode sessions, and copy-mode
-fallback on a filesystem without symlink support were inspected in source and tests
-rather than executed live here.
+Expect the skill to appear after installation and the last list to say
+`No skills found`. See [plugin skill projection](../agent-plugins.md#how-plugin-skills-reach-your-agents)
+for collision and ownership rules.
 
 ## What usually lies
 
@@ -243,48 +140,22 @@ rather than executed live here.
   symlink at `SKILLS_DIR/<name>` unless `--force` is passed
   (`cli/commands/skills.py:146-148`). **Fix:** pass `--force` if you intend to replace
   the installed skill (and take ownership if a plugin previously projected it).
-- **Symptom:** `cao skills add <folder> --force` or `cao skills remove <name>` fails with
-  `Cannot remove a skill with a mount in it`. **Cause:** `_require_no_mount()`
-  (`cli/commands/skills.py`) found a mount point on or below the installed skill, and the
-  removal would delete the mounted files. **Fix:** unmount the path in the message.
-- **Symptom:** `cao skills remove <name>`, or `cao skills add <folder> --force` in a store
-  that is its own mount, fails with `Cannot remove what another user owns in a sticky
-  folder`. **Cause:** `_require_not_sticky()` (`cli/commands/skills.py`) found an entry
-  that only its owner or the owner of the folder can remove. **Fix:** let the owner of the
-  path in the message remove or replace the skill.
-- **Symptom:** `cao skills remove <name>` refuses to delete a skill that appears in
-  `cao skills list`. **Cause:** `projection_owner()` (`cli/commands/skills.py:288`,
-  `agent_plugins/projection.py:188-254`) identifies a skill as plugin-owned through
-  two routes: (1) a readable install record claim **plus** structural proof from
-  `_is_managed_projection()` (`agent_plugins/projection.py:1037-1087` — a symlink
-  resolving into `AGENT_PLUGINS_DIR`, a directory with a verified
-  `.cao-projection.json` marker, or a directory byte-identical to the plugin's
-  source), or (2) conclusive structural proof alone via `_structural_owner()`
-  (`agent_plugins/projection.py:257-302`) when no readable record claims the name (a
-  live symlink resolving into `AGENT_PLUGINS_DIR`, or a directory with a verified
-  `.cao-projection.json` marker). A readable record claim alone does not qualify, and
-  byte-identity adoption is not reachable without a record. **Fix:** run
-  `cao plugin remove <owner>` to uninstall the plugin, or
-  `cao skills add <folder> --force` to replace it with a user-owned copy.
-- **Symptom:** adding a copy of a plugin's projected skill folder via `cao skills add`
-  might be expected to carry over plugin ownership. **Cause:** `_copy_skill_folder()`
-  explicitly ignores `.cao-projection.json` (`MARKER_FILENAME`) so the copied skill is
-  unambiguously user-owned (`cli/commands/skills.py:72-80`,
-  `agent_plugins/projection.py:73`). Replacing a plugin-projected skill with `--force`
-  also releases the plugin's claim via `release_projection_claim()`
-  (`cli/commands/skills.py:188`, `agent_plugins/projection.py:118`), so the user copy
-  survives later `cao plugin remove` and rebuilds. **Fix:** check `cao plugin list` to
-  confirm the released skill appears under `not projected:`.
-- **Symptom:** `cao skills add <folder>` or `cao skills remove <name>` aborts with
-  `Refusing to change the skill store: another plugin or skill operation is in progress.
-  Nothing was changed; retry when it finishes.` **Cause:** `_lifecycle_guard()` waits up to
-  `_LIFECYCLE_LOCK_TIMEOUT_SECONDS` (60 s) on `.lifecycle.lock` via
-  `installer._lifecycle()` (`cli/commands/skills.py:31-69`,
-  `agent_plugins/installer.py:83-96`). Note that `store.PluginBusyError` and
-  `installer.PluginBusyError` are sibling classes (`agent_plugins/store.py:55`,
-  `agent_plugins/installer.py:71`), so routing through `installer._lifecycle()` is
-  required for the retry message. **Fix:** wait for the concurrent operation to
-  finish and retry.
+- **A mount blocks skill removal or replacement.** `cao skills remove <name>` and
+  `cao skills add <folder> --force` stop before deleting files when a mount is at or below
+  the installed skill (`_require_no_mount()` in `cli/commands/skills.py`). If CAO says
+  `Cannot remove a skill with a mount in it`, unmount the path in the message and retry.
+- **A sticky folder can block skill removal.** `cao skills remove <name>`, or
+  `cao skills add <folder> --force` when the store is its own mount, checks for entries
+  protected by the sticky bit before removing files (`_require_not_sticky()` in
+  `cli/commands/skills.py`). If CAO says `Cannot remove what another user owns in a sticky
+  folder`, ask the owner of the entry or folder to remove or replace the skill.
+- **A projected skill refuses direct removal.** Uninstall its plugin, or use
+  `cao skills add <folder> --force` to replace the projection with your own
+  copy. See [projection and collisions](../agent-plugins.md#how-plugin-skills-reach-your-agents).
+- **A skill replacement may ask you to retry.** Adding, replacing or removing a skill
+  waits up to 60 s for a concurrent plugin or skill operation (`_lifecycle_guard()`
+  in `cli/commands/skills.py`). If CAO says `Refusing to change the skill store`,
+  nothing changed. Retry after the concurrent operation finishes.
 - **Symptom:** `cao skills add` / `remove` succeeds, or prints
   `Warning: failed to refresh installed agent prompts: ...`, yet an existing Copilot
   agent still has an old skill catalog. **Cause:** `_refresh_installed_agents()` is
