@@ -1,13 +1,18 @@
 """The cao-account-quotas example plugin, called through MCP, with fake programs on the PATH."""
 
 import asyncio
+import fcntl
 import json
 import os
 import shlex
+import stat
+import time
 import tomllib
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from importlib.metadata import EntryPoint
 from pathlib import Path
+from threading import Barrier, Thread, get_ident
 from unittest.mock import Mock
 
 import pytest
@@ -15,6 +20,7 @@ from fastmcp import Client, FastMCP
 from hypothesis import given
 from hypothesis import strategies as st
 
+from cli_agent_orchestrator import constants
 from cli_agent_orchestrator.plugins.registry import register_mcp_server_surfaces
 from cli_agent_orchestrator.services import settings_service
 from cli_agent_orchestrator.utils import agent_profiles
@@ -41,8 +47,9 @@ SNAPSHOT = {"isUnlimitedEntitlement": False, "remainingPercentage": 78.25}
 
 
 @pytest.fixture
-def server(monkeypatch):
+def server(monkeypatch, tmp_path):
     """An MCP server on which CAO registered the plugin from its pyproject.toml."""
+    monkeypatch.setattr(constants, "CAO_HOME_DIR", tmp_path / "cao-home")
     monkeypatch.syspath_prepend(str(PLUGIN))
     groups = tomllib.loads((PLUGIN / "pyproject.toml").read_text())["project"]["entry-points"]
     server = FastMCP("test")
@@ -476,8 +483,10 @@ async def test_problem(server, fake, program, steps, error):
     ],
 )
 @pytest.mark.asyncio
-async def test_cache_lifetime(server, fake, monkeypatch, name, steps, error):
+async def test_cache_lifetime(server, fake, monkeypatch, name, steps, error, history):
     """Retry failures after one minute and share valid or unlimited readings for five."""
+    from cao_account_quotas.plugin import AccountQuotasPlugin
+
     clock = Mock(wraps=datetime)
     clock.now.return_value = NOW
     monkeypatch.setattr("cao_account_quotas.plugin.datetime", clock)
@@ -486,6 +495,7 @@ async def test_cache_lifetime(server, fake, monkeypatch, name, steps, error):
     not_installed = f"{name} is not installed, or not on the PATH of the MCP server"
     failed = (await call(server))[provider]
     assert failed["error"] == not_installed
+    assert not history.history_path().exists()
     program = fake(name, 'echo start >> "$0.starts"', *steps)
     for seconds in (59, 60):
         clock.now.return_value = NOW + timedelta(seconds=seconds)
@@ -502,8 +512,49 @@ async def test_cache_lifetime(server, fake, monkeypatch, name, steps, error):
     for seconds in (299, 300):
         clock.now.return_value = refreshed + timedelta(seconds=seconds)
         assert (await call(server))[provider] == first
+    other = FastMCP("second")
+    AccountQuotasPlugin().on_mcp_server(other)
+    fake("codex", *codex(rateLimits={"primary": WINDOW}))
+    shared = await call(other)
+    assert shared[provider] == first
+    assert shared["codex"]["quotas"]  # The first server just cached a failure.
+    history.history_path().unlink()
+    assert (await call(other))[provider] == first
     clock.now.return_value += timedelta(seconds=1)
     assert (await call(server))[provider]["error"] == not_installed
+    assert (await call(other))[provider]["error"] == not_installed
+
+
+@pytest.mark.asyncio
+async def test_clock_setback(server, fake, monkeypatch):
+    """A clock setback invalidates the reading in memory and on disk."""
+    clock = Mock(wraps=datetime)
+    clock.now.return_value = NOW
+    monkeypatch.setattr("cao_account_quotas.plugin.datetime", clock)
+    monkeypatch.setattr("cao_account_quotas.readers.datetime", clock)
+    program = fake("codex", *codex(rateLimits={"primary": WINDOW}))
+    assert (await call(server))["codex"]["quotas"]
+    clock.now.return_value -= timedelta(seconds=1)
+    assert (await call(server))["codex"]["quotas"]
+    assert Path(f"{program}.log").read_text().count("account/rateLimits/read") == 2
+
+
+@pytest.mark.asyncio
+async def test_broken_history(server, profiles, fake, history, caplog):
+    """Keep both tools usable and log only error types from worker threads."""
+    history.history_path().mkdir(parents=True)
+    program = fake("claude", *claude(SESSION))
+    async with Client(server) as client:
+        result = await client.call_tool(RANK, {"profiles": ["first"]})
+        assert result.structured_content["result"][0]["suggested"]
+    program.unlink()
+    assert (await call(server))["claude_code"]["quotas"]
+    logs = [r for r in caplog.records if r.name == "cao_account_quotas.plugin"]
+    assert {r.getMessage() for r in logs} == {
+        "quota history read failed: OSError",
+        "quota history write failed: IsADirectoryError",
+    }
+    assert all(r.thread != get_ident() and not r.exc_info for r in logs)
 
 
 @pytest.fixture(params=["claude", "copilot"])
@@ -552,6 +603,423 @@ async def test_program_gets_no_session_variable(server, fake, monkeypatch, cli):
 
 NOW = datetime(2030, 1, 1, tzinfo=timezone.utc)
 RANK = "rank_profiles_by_quota"
+OFFSET = "2030-01-01T01:00:00+01:00"
+LIMITS = [quota("5h", "all", 25, OFFSET)]
+READING = dict(provider="codex", read_at=OFFSET, quotas=LIMITS, held_resets=0, error=None)
+
+
+@pytest.fixture(scope="module")
+def history():
+    """Load the example without installing it."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.syspath_prepend(str(PLUGIN))
+        from cao_account_quotas import history
+
+    return history
+
+
+def test_private_history(history, tmp_path, monkeypatch):
+    """Resolve CAO's home at call time and protect both new and existing files."""
+    monkeypatch.setattr(constants, "CAO_HOME_DIR", tmp_path / "cao-home")
+    path = constants.CAO_HOME_DIR / "account-quotas" / "readings.jsonl"
+    lock_path = path.with_name(f"{path.name}.lock")
+    assert history.history_path() == path
+    failed = history.Account(provider="codex", read_at=NOW, error="private")
+    history.append([failed])
+    assert history.load_all() == () and not path.parent.exists()
+    valid = history.Account(**READING)
+    notice = history.Account(provider="copilot_cli", read_at=NOW, error=NOTICE)
+    lines = "".join(history.to_json(r).decode() + "\n" for r in (valid, notice))
+    lock = Mock(wraps=fcntl.flock)
+    monkeypatch.setattr(fcntl, "flock", lock)
+    for count in (1, 2):
+        history.append(iter([valid, failed, notice]))
+        assert stat.S_IMODE(path.parent.stat().st_mode) == 0o700
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
+        assert stat.S_IMODE(lock_path.stat().st_mode) == 0o600
+        assert path.read_text() == lines * count
+        assert history.load_all() == (valid, notice) * count
+        path.chmod(0o644)
+        lock_path.chmod(0o644)
+        path.parent.chmod(0o755)
+    assert [c.args[1] for c in lock.call_args_list] == [
+        fcntl.LOCK_EX | fcntl.LOCK_NB,
+        fcntl.LOCK_SH | fcntl.LOCK_NB,
+    ] * 2
+
+
+def test_history_rejects_unsafe_paths(history, tmp_path):
+    """Neither reading nor appending may follow a link or accept a directory or FIFO."""
+    target = tmp_path / "target"
+    target.touch()
+    link = tmp_path / "link"
+    link.symlink_to(target)
+    folder = tmp_path / "folder"
+    folder.mkdir()
+    fifo = tmp_path / "fifo"
+    os.mkfifo(fifo)
+    alias = tmp_path / "alias"
+    alias.symlink_to(tmp_path, target_is_directory=True)
+    for path in (link, folder, fifo, alias / "target"):
+        with pytest.raises(OSError):
+            history.load_all(path)
+        with pytest.raises(OSError):
+            history.append([history.Account(**READING)], path)
+    assert not target.read_bytes()
+
+    # The sidecar lock file must enforce the same regular-file and no-symlink checks.
+    for kind in ("link", "folder", "fifo"):
+        case_dir = tmp_path / f"lock-{kind}"
+        case_dir.mkdir()
+        data = case_dir / "readings.jsonl"
+        data.touch()
+        lock_file = case_dir / "readings.jsonl.lock"
+        if kind == "link":
+            lock_file.symlink_to(target)
+        elif kind == "folder":
+            lock_file.mkdir()
+        else:
+            os.mkfifo(lock_file)
+        with pytest.raises(OSError):
+            history.load_all(data)
+        with pytest.raises(OSError):
+            history.append([history.Account(**READING)], data)
+    assert not target.read_bytes()
+
+
+def test_history_freshness(history, tmp_path):
+    """Check the last valid line per provider before filtering by age."""
+    path = tmp_path / "readings"
+    first = history.Account(**READING)
+    notice = history.Account(provider="copilot_cli", read_at=NOW, error=NOTICE)
+    history.append([first, notice], path)
+    for seconds in (0, 299, 300, 301, -1):
+        stamp = NOW - timedelta(seconds=seconds)
+        last = first.model_copy(update={"read_at": stamp, "held_resets": 2})
+        history.append([last], path)
+        expected = {"copilot_cli": notice}
+        if seconds in (0, 299, 300):
+            expected["codex"] = last
+        assert history.load_fresh(timedelta(minutes=5), NOW, path) == expected
+
+
+def test_history_torn_tail(history, tmp_path):
+    """A partial final line hides neither the previous reading nor the next append."""
+    path = tmp_path / "readings"
+    first = history.Account(**READING)
+    history.append([first], path)
+    with path.open("ab") as stream:
+        stream.write(b'{"provider":')
+    assert history.load_fresh(timedelta(0), NOW, path) == {"codex": first}
+    last = first.model_copy(update={"held_resets": 1})
+    history.append([last], path)
+    assert b'{"provider":\n{' in path.read_bytes()
+    assert history.load_all(path) == (first, last)
+
+
+def test_history_damage(history, tmp_path):
+    """Reject malformed or inconsistent records without disclosing them or losing neighbors."""
+    key = history.account_key("codex")
+    record = READING | {"account_key": key}
+    valid = json.dumps(record).encode()
+
+    def variants(item, **invalid):
+        """Change one field at a time so no other defect can mask it."""
+        yield item | {"extra": None}
+        for field in item:
+            yield {k: v for k, v in item.items() if k != field}
+            for value in invalid[field]:
+                yield item | {field: value}
+
+    dates = [0, "2030-01-01", datetime.min.replace(tzinfo=timezone(timedelta(hours=1))).isoformat()]
+    labels = ["", "\n", "\x00", "\ud800"]
+    bad_keys = [123, "", "a" * 63, "a" * 65, key.upper(), "g" * 64]
+    windows = variants(
+        LIMITS[0], window=labels, models=labels, percent_left=[-1, 101, True, "1"], resets_at=dates
+    )
+    records = variants(
+        record,
+        provider=["private"],
+        account_key=bad_keys,
+        read_at=dates,
+        quotas=[[], *([w] for w in windows)],
+        held_resets=[True, -1, 1.0, "1"],
+        error=["private", NOTICE],
+    )
+    bad = [b"[]", b"[" * 10000, valid.replace(b"all", b"a\xff"), b'{"held_resets":NaN,' + valid[1:]]
+    bad.extend(valid.replace(b"25", n) for n in (b"NaN", b"Infinity", b"-Infinity", b"1e999"))
+    bad.extend(json.dumps(r).encode() for r in records)
+    bad.append(json.dumps(record | {"quotas": [], "error": NOTICE}).encode())
+    bad.append(json.dumps(record | {"held_resets": None, "error": NOTICE}).encode())
+    for line in bad:
+        with pytest.raises(ValueError, match="^invalid stored reading$"):
+            history.from_json(line)
+    path = tmp_path / "readings"
+    path.write_bytes(b"\n".join([valid, *bad, valid]))
+    first, last = history.load_all(path)
+    assert first == last == history.Account(**READING)
+    assert first.read_at.tzinfo is first.quotas[0].resets_at.tzinfo is timezone.utc
+
+
+def test_is_storable_matches_from_json(history, tmp_path):
+    """Reject records that from_json cannot load so append never writes dead lines."""
+    path = tmp_path / "readings.jsonl"
+    base = history.Account(**READING)
+    bad_accounts = [
+        base.model_copy(update={"held_resets": -1}),
+        base.model_copy(update={"provider": "unknown_provider"}),
+        base.model_copy(update={"read_at": datetime(2030, 1, 1)}),
+        base.model_copy(update={"quotas": [base.quotas[0].model_copy(update={"window": ""})]}),
+        base.model_copy(update={"quotas": [base.quotas[0].model_copy(update={"models": "\n"})]}),
+        base.model_copy(update={"quotas": [base.quotas[0].model_copy(update={"models": "\x00"})]}),
+        base.model_copy(
+            update={"quotas": [base.quotas[0].model_copy(update={"percent_left": float("nan")})]}
+        ),
+        base.model_copy(
+            update={"quotas": [base.quotas[0].model_copy(update={"percent_left": float("inf")})]}
+        ),
+        base.model_copy(
+            update={"quotas": [base.quotas[0].model_copy(update={"percent_left": 101})]}
+        ),
+    ]
+    for bad in bad_accounts:
+        assert not history.is_storable(bad)
+    history.append(bad_accounts, path)
+    assert not path.exists()
+
+
+@pytest.mark.asyncio
+async def test_account_key_isolation_and_sharing(server, fake, monkeypatch, history):
+    """Isolate readings by account env vars while ignoring per-session variables."""
+    from cao_account_quotas.plugin import AccountQuotasPlugin
+    from cao_account_quotas.readers import READERS
+
+    assert set(history.ACCOUNT_ENV_VARS) == set(READERS)
+    secret_values = {
+        "claude_code": ("CLAUDE_CONFIG_DIR", "ANTHROPIC_API_KEY"),
+        "codex": ("CODEX_HOME", "OPENAI_API_KEY"),
+        "antigravity_cli": ("ANTIGRAVITY_APP_DATA_DIR", "GEMINI_API_KEY"),
+        "copilot_cli": ("COPILOT_GITHUB_TOKEN", "GH_HOST"),
+    }
+    for provider, names in secret_values.items():
+        base_key = history.account_key(provider, {"HOME": "/home/a"})
+        assert base_key != history.account_key(provider, {"HOME": "/home/b"})
+        for name in names:
+            assert base_key != history.account_key(
+                provider, {"HOME": "/home/a", name: "secret-val"}
+            )
+        session_env = {
+            "HOME": "/home/a",
+            "TMUX_PANE": "%9",
+            "PWD": "/other/dir",
+            "ANTIGRAVITY_CONVERSATION_ID": "conv-123",
+            "ANTIGRAVITY_CSRF_TOKEN": "csrf-xyz",
+        }
+        assert base_key == history.account_key(provider, session_env)
+
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", "/tmp/secret-account-one")
+    monkeypatch.setenv("TMUX_PANE", "%1")
+    first_claude = fake("claude", *claude(SESSION | {"percent": 20}))
+    assert (await call(server))["claude_code"]["quotas"][0]["percent_left"] == 80
+    raw = history.history_path().read_text()
+    assert "secret-account-one" not in raw
+
+    # Different per-session variable with same login still reuses the cached reading.
+    monkeypatch.setenv("TMUX_PANE", "%2")
+    same_login = FastMCP("same-login")
+    AccountQuotasPlugin().on_mcp_server(same_login)
+    assert (await call(same_login))["claude_code"]["quotas"][0]["percent_left"] == 80
+    assert Path(f"{first_claude}.log").read_text().count("skip_behaviors") == 1
+
+    # Different login in the same CAO home must NOT reuse the other account's reading.
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", "/tmp/secret-account-two")
+    second_claude = fake("claude", *claude(SESSION | {"percent": 75}))
+    other_login = FastMCP("other-login")
+    AccountQuotasPlugin().on_mcp_server(other_login)
+    assert (await call(other_login))["claude_code"]["quotas"][0]["percent_left"] == 25
+    assert Path(f"{second_claude}.log").read_text().count("skip_behaviors") == 2
+    assert "secret-account-two" not in history.history_path().read_text()
+
+
+@pytest.mark.asyncio
+async def test_history_single_read_and_reverse_chunks(server, fake, monkeypatch, history, tmp_path):
+    """Read history once per tool call and scan multi-chunk files backwards accurately."""
+    spy = Mock(wraps=history.load_fresh)
+    monkeypatch.setattr(history, "load_fresh", spy)
+    fake("claude", *claude(SESSION))
+    fake("codex", *codex(rateLimits={"primary": WINDOW}))
+    fake("agy", *agy({"window": "5h", "remaining_fraction": 0.5}))
+    fake("copilot", *copilot({"meters": [UNLIMITED]}))
+    await call(server)
+    assert spy.call_count == 1
+    assert set(spy.call_args.kwargs["providers"]) == {
+        "claude_code",
+        "codex",
+        "antigravity_cli",
+        "copilot_cli",
+    }
+
+    # Verify multi-chunk reverse scan handles matching, non-matching, and torn lines.
+    monkeypatch.setattr(history, "_READ_CHUNK_BYTES", 32)
+    path = tmp_path / "chunked.jsonl"
+    older = history.Account(**(READING | {"held_resets": 1, "read_at": NOW - timedelta(minutes=1)}))
+    newer = history.Account(**(READING | {"held_resets": 5, "read_at": NOW}))
+    other_env_line = history.to_json(
+        newer.model_copy(update={"held_resets": 99}),
+        key="0" * 64,
+    )
+    lines = [
+        history.to_json(older),
+        b'{"broken":',
+        history.to_json(newer),
+        other_env_line,
+        b'{"partial":',
+    ]
+    path.write_bytes(b"\n".join(lines))
+    fresh = history.load_fresh(timedelta(minutes=5), NOW, path, providers=("codex",))
+    assert fresh == {"codex": newer}
+
+
+def test_history_trim_and_concurrent_trim(history, tmp_path, monkeypatch):
+    """Trim past MAX_FILE_BYTES on newline boundaries without losing fresh lines or mode."""
+    monkeypatch.setattr(history, "MAX_FILE_BYTES", 600)
+    monkeypatch.setattr(history, "KEEP_FILE_BYTES", 350)
+    path = tmp_path / "readings.jsonl"
+    for n in range(10):
+        acc = history.Account(**(READING | {"held_resets": n}))
+        history.append([acc], path)
+    assert path.stat().st_size <= 600
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    assert not list(tmp_path.glob("*.tmp"))
+    kept = history.load_all(path)
+    assert kept and kept[-1].held_resets == 9
+    assert history.load_fresh(timedelta(minutes=5), NOW, path)["codex"].held_resets == 9
+
+    # A single record larger than KEEP_FILE_BYTES must remain instead of emptying the file.
+    monkeypatch.setattr(history, "MAX_FILE_BYTES", 100)
+    monkeypatch.setattr(history, "KEEP_FILE_BYTES", 50)
+    solo = tmp_path / "solo.jsonl"
+    big = history.Account(**(READING | {"held_resets": 7}))
+    history.append([big], solo)
+    assert history.load_all(solo) == (big,)
+
+    # Concurrent appends triggering trims must leave valid complete lines and no temp files.
+    monkeypatch.setattr(history, "MAX_FILE_BYTES", 600)
+    monkeypatch.setattr(history, "KEEP_FILE_BYTES", 400)
+    race = tmp_path / "race.jsonl"
+    barrier = Barrier(6)
+
+    def write(n):
+        """Release writers together while trims occur."""
+        account = history.Account(**(READING | {"held_resets": n}))
+        barrier.wait(timeout=5)
+        history.append([account], race)
+
+    with ThreadPoolExecutor(barrier.parties) as pool:
+        list(pool.map(write, range(barrier.parties)))
+    assert not list(tmp_path.glob("*.tmp"))
+    assert history.load_all(race)
+    assert len(race.read_bytes().splitlines()) == len(history.load_all(race))
+
+
+@given(value=st.one_of(st.integers(0, 100), st.floats(0, 100)))
+def test_history_percentages(history, value):
+    """Every valid JSON number survives a round trip with an unknown reset."""
+    data = READING | {
+        "account_key": history.account_key("codex"),
+        "quotas": [quota("week", "all", value)],
+    }
+    account = history.from_json(json.dumps(data).encode())
+    assert account.quotas[0].percent_left == value
+    assert history.from_json(history.to_json(account)) == account
+
+
+def test_concurrent_appends(history, tmp_path):
+    """Each simultaneous append adds one complete line."""
+    path = tmp_path / "readings"
+    barrier = Barrier(8)
+
+    def write(n):
+        """Release all writers together."""
+        account = history.Account(**(READING | {"held_resets": n}))
+        barrier.wait(timeout=5)
+        history.append([account], path)
+
+    with ThreadPoolExecutor(barrier.parties) as pool:
+        list(pool.map(write, range(barrier.parties)))
+    lines = path.read_bytes().splitlines()
+    assert sorted(history.from_json(s).held_resets for s in lines) == list(range(barrier.parties))
+
+
+def test_history_lock_timeout_and_retry(history, tmp_path, monkeypatch):
+    """Bound stalled sidecar lock waits and succeed when the lock frees in time."""
+    monkeypatch.setattr(history, "LOCK_TIMEOUT_SECONDS", 0.05)
+    path = tmp_path / "readings.jsonl"
+    acc = history.Account(**READING)
+    history.append([acc], path)
+    holder: int | None = os.open(path.with_name("readings.jsonl.lock"), os.O_RDWR)
+    try:
+        fcntl.flock(holder, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        with pytest.raises(BlockingIOError):
+            history.load_fresh(timedelta(minutes=5), NOW, path)
+        with pytest.raises(BlockingIOError):
+            history.append([acc], path)
+
+        monkeypatch.setattr(history, "LOCK_TIMEOUT_SECONDS", 1.0)
+        fd_to_close = holder
+        holder = None
+
+        def release_later():
+            """Release the exclusive lock after a short delay."""
+            time.sleep(0.03)
+            os.close(fd_to_close)
+
+        releaser = Thread(target=release_later)
+        releaser.start()
+        try:
+            assert history.load_fresh(timedelta(minutes=5), NOW, path) == {"codex": acc}
+        finally:
+            releaser.join(timeout=2)
+    finally:
+        if holder is not None:
+            os.close(holder)
+
+
+def test_history_fallback_lock_on_data_file(history, tmp_path, monkeypatch):
+    """Bound the reader fallback lock when no sidecar lock file exists."""
+    monkeypatch.setattr(history, "LOCK_TIMEOUT_SECONDS", 0.05)
+    path = tmp_path / "readings.jsonl"
+    acc = history.Account(**READING)
+    path.write_bytes(history.to_json(acc) + b"\n")
+    holder = os.open(path, os.O_RDWR)
+    try:
+        fcntl.flock(holder, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        with pytest.raises(BlockingIOError):
+            history.load_fresh(timedelta(minutes=5), NOW, path)
+    finally:
+        os.close(holder)
+
+
+@pytest.mark.asyncio
+async def test_stalled_history_lock_falls_back(server, fake, history, monkeypatch, caplog):
+    """Fall back to live CLI reads when another process holds the history lock."""
+    monkeypatch.setattr(history, "LOCK_TIMEOUT_SECONDS", 0.05)
+    path = history.history_path()
+    history.append([history.Account(**READING)], path)
+    holder = os.open(path.with_name("readings.jsonl.lock"), os.O_RDWR)
+    try:
+        fcntl.flock(holder, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        fake("claude", *claude(SESSION))
+        result = await call(server)
+    finally:
+        os.close(holder)
+    assert result["claude_code"]["quotas"]
+    logs = [r for r in caplog.records if r.name == "cao_account_quotas.plugin"]
+    assert {r.getMessage() for r in logs} == {
+        "quota history read failed: BlockingIOError",
+        "quota history write failed: BlockingIOError",
+    }
+    assert all(not r.exc_info and str(path) not in r.getMessage() for r in logs)
 
 
 def test_window_minutes(monkeypatch):
