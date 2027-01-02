@@ -38,6 +38,22 @@ curl -X POST "http://localhost:9889/sessions?provider=claude_code&agent_profile=
 
 ## Features
 
+### Local inbox socket
+
+Before enabling a local socket, `ClaudeCodeProvider` runs `claude --version` in the launch pane.
+If it cannot confirm Claude Code 2.1.224 or later, CAO falls back to terminal paste.
+With a supported version and a private socket path, CAO passes `--messaging-socket-path`
+and `"crossSessionInbound": "accept"` at launch. The first `assign` or `handoff`
+can start a new session's first turn. A later `send_message` leaves any unsent
+draft in the composer. Manual input and dialog answers still use the terminal.
+
+After a `cao-server` restart, CAO reattaches to the existing `<terminal_id>.sock`
+if its private directory remains reachable. Other processes with the same
+UID can send messages. A repository's `.claude/settings.json` can override the
+setting with `"crossSessionInbound": "hold"` and delay delivery. Claude Code
+2.1.358 can suppress identical messages sent milliseconds apart even with distinct
+message IDs. See [inbox delivery](inbox-delivery.md#overview) for fallback rules.
+
 ### Status Detection
 
 The Claude Code provider detects terminal states by analyzing output patterns:
@@ -161,9 +177,18 @@ The reason is practical. A Claude Code helper once answered with Claude Code's o
 
 ## Eager Inbox Delivery
 
-Claude Code's Ink TUI buffers pasted input even while the agent is processing. CAO exploits this to deliver queued inbox messages during PROCESSING, eliminating inter-turn latency. Enable with `CAO_EAGER_INBOX_DELIVERY=true`. WAITING_USER_ANSWER is excluded: Claude Code's Ink Select widget would consume the paste as the dialog's answer (issue #896), so the message is held until the dialog closes. On the herdr backends, where herdr can report a pane with an open dialog as idle or done, CAO also reads the pane before each delivery and holds the message if a dialog is on screen.
+Set `CAO_EAGER_INBOX_DELIVERY=true` before starting `cao-server` to deliver queued
+messages while Claude Code is `PROCESSING`. When the [local inbox socket](#local-inbox-socket)
+is active, CAO uses it instead of terminal paste, leaving drafts untouched.
+Otherwise, Claude Code's Ink TUI buffers pasted input during the turn.
 
-See [Inbox Delivery](inbox-delivery.md) for the full architecture, two-flag gate, and how to enable this for other providers.
+Eager delivery holds a message while another caller waits for the receiver's answer.
+During `WAITING_USER_ANSWER`, CAO holds messages until the dialog closes because
+Claude Code's Ink Select widget would treat a paste as the answer (issue #896).
+The herdr backends can report a pane with an open dialog as idle or done, so CAO
+also checks the pane for a dialog before each delivery on those backends.
+
+See [Enabling eager delivery](inbox-delivery.md#enabling) for the settings and provider requirements.
 
 ## Native Agent Routing
 

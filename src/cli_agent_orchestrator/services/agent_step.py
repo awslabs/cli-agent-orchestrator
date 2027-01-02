@@ -28,13 +28,18 @@ import time
 from typing import TYPE_CHECKING, Any, Callable, Optional
 
 from cli_agent_orchestrator.clients.database import upsert_handoff_result
+from cli_agent_orchestrator.models.inbox import OrchestrationType
 from cli_agent_orchestrator.models.kiro_engine import (
     KiroEngine,
     canonical_kiro_engine,
     parse_kiro_engine,
 )
 from cli_agent_orchestrator.models.provider import ProviderType
-from cli_agent_orchestrator.models.terminal import AgentStepResult, TerminalStatus
+from cli_agent_orchestrator.models.terminal import (
+    AgentStepResult,
+    TerminalInputBlockedError,
+    TerminalStatus,
+)
 from cli_agent_orchestrator.plugins import PluginRegistry
 from cli_agent_orchestrator.providers.base import OutputExtractionError
 from cli_agent_orchestrator.services import frozen_run_memory, launch_guard, terminal_service
@@ -146,7 +151,7 @@ class StepExecutionError(Exception):
     Carries two structured fields so callers never have to scrape the message:
 
     - ``kind`` distinguishes a worker that *ran long* (``"timeout"``) from one
-      that *crashed* (``"error"``, i.e. the terminal reached ERROR) — the two
+      that reached ERROR or whose prompt delivery is uncertain (``"error"``) — the two
       were previously indistinguishable, both surfacing as a 504 "timed out" —
       and, additively, from one whose provider refused the call *in band*
       (``"provider_error"``), which the step produced no answer for. A consumer
@@ -193,10 +198,13 @@ async def _wait_for_completion(
     cancel_event: Optional["asyncio.Event"] = None,
     *,
     prompt: Optional[str] = None,
+    orchestration_type: OrchestrationType | None = None,
     timeout_excludes_waiting: bool = False,
     max_waiting: Optional[float] = None,
 ) -> float:
     """Wait for a post-input step to settle, polling ``status_monitor`` (issue #409).
+
+    :param orchestration_type: Preserve the initial dialog guard during recovery.
 
     Called strictly AFTER the prompt has been sent, so IDLE here can never be the
     pre-input readiness IDLE the caller already waited past.
@@ -363,6 +371,9 @@ async def _wait_for_completion(
             # step's own deadline classify the outcome, so this wait keeps
             # its documented Raises contract (StepExecutionError /
             # StepCancelledError, never a raw terminal exception).
+            recovery: dict[str, Any] = {}
+            if orchestration_type is not None:
+                recovery["orchestration_type"] = orchestration_type
             try:
                 already_started = await asyncio.to_thread(
                     terminal_service.redeliver_dropped_message,
@@ -370,6 +381,7 @@ async def _wait_for_completion(
                     prompt,
                     redeliveries,
                     full_resend_requires_probe=True,
+                    **recovery,
                 )
             except Exception:
                 logger.warning(
@@ -560,11 +572,15 @@ async def run_agent_step(
     spawn_primitive: str = "unknown",
     lineage_run_id: Optional[str] = None,
     *,
+    orchestration_type: OrchestrationType | None = None,
     timeout_excludes_waiting: bool = False,
     max_waiting: Optional[float] = None,
     produces: Optional[list[str]] = None,
 ) -> AgentStepResult:
     """Run one agent step and return its result (success only).
+
+    :param orchestration_type: An explicit handoff can use the provider's local inbox.
+    :raises TerminalInputBlockedError: Input was refused before delivery to the named worker.
 
     ``delegating_terminal_id`` and ``caller_ceiling`` are forwarded to
     ``create_terminal`` unchanged; see its docstring. Workflow steps pass the
@@ -575,7 +591,7 @@ async def run_agent_step(
     Sequence:
       1. Create a terminal (or reuse ``reuse_terminal_id``).
       2. Wait until it is ready to accept input (IDLE/COMPLETED).
-      3. Send ``prompt`` (sync, bracketed-paste — the existing input path).
+      3. Send ``prompt``, retaining the orchestration type of an explicit handoff.
       4. Wait until COMPLETED (in-process status poll).
       5. Extract the last agent message (provider-specific extraction).
       6. Persist the result durably (issue #447, if ``job_id`` given).
@@ -704,8 +720,7 @@ async def run_agent_step(
             with ``use_worktree`` or ``reuse_terminal_id`` because the directory
             is unknown at the first read. The default ``None`` reads no files.
 
-    Returns:
-        ``AgentStepResult`` with status COMPLETED — ONLY on success.
+    :returns: ``AgentStepResult`` with status COMPLETED on success.
 
     Raises:
         StepExecutionError: readiness/completion wait timed out (``kind="timeout"``),
@@ -951,8 +966,8 @@ async def run_agent_step(
             )
             watermark_unavailable = True
 
-    # Send the prompt. send_input is synchronous tmux I/O (bracketed paste +
-    # key sends); run it off the event loop so a slow tmux call cannot freeze
+    # Send the prompt. Both socket and terminal sends perform synchronous I/O.
+    # Run them off the event loop so a slow call cannot freeze
     # the whole server for other requests (same hazard as issue #382, which was
     # only fixed for DELETE /sessions). Any failure raises and propagates.
     # issue #583 Bolt 2, ``memory-resolve-once``: hand this run's FROZEN memory block to the terminal
@@ -973,18 +988,34 @@ async def run_agent_step(
         terminal_id,
         prompt,
     )
-    if frozen_memory is None:
-        # No `frozen_memory` argument on this path (C-1): a non-workflow step reaches
-        # ``send_input`` without one.
-        await asyncio.to_thread(terminal_service.send_input, terminal_id, prompt, is_task=True)
-    else:
-        await asyncio.to_thread(
-            terminal_service.send_input,
-            terminal_id,
-            prompt,
-            frozen_memory=frozen_memory,
-            is_task=True,
-        )
+    send_options: dict[str, Any] = {}
+    if orchestration_type is not None:
+        send_options["orchestration_type"] = orchestration_type
+    try:
+        if frozen_memory is None:
+            await asyncio.to_thread(
+                terminal_service.send_input, terminal_id, prompt, is_task=True, **send_options
+            )
+        else:
+            await asyncio.to_thread(
+                terminal_service.send_input,
+                terminal_id,
+                prompt,
+                frozen_memory=frozen_memory,
+                is_task=True,
+                **send_options,
+            )
+    except Exception as exc:
+        if isinstance(exc, TerminalInputBlockedError):
+            exc.terminal_id = terminal_id
+            raise
+        if not terminal_service._dispatch_may_have_written(exc):
+            raise
+        raise StepExecutionError(
+            f"uncertain prompt delivery to terminal {terminal_id}: {exc}",
+            kind="error",
+            terminal_id=terminal_id,
+        ) from exc
 
     # Wait for completion — IN-PROCESS poll of status_monitor (NOT the
     # HTTP-polling wait_until_terminal_status, which would reintroduce the
@@ -1008,6 +1039,7 @@ async def run_agent_step(
             timeout,
             cancel_event,
             prompt=prompt,
+            orchestration_type=orchestration_type,
             timeout_excludes_waiting=timeout_excludes_waiting,
             max_waiting=max_waiting,
         )

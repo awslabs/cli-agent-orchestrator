@@ -1,32 +1,41 @@
 """Unit tests for Claude Code provider."""
 
 import json
+import logging
 import os
 import re
 import shlex
+import socket
 import stat
+import subprocess
+import tempfile
 import threading
 import time
 from pathlib import Path
 from test.providers.claude_bypass_dialog import ASKS_FOR_BYPASS, DIALOG, frames
 from test.providers.claude_ready_screen import READY_SCREEN
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, call, patch
+from uuid import UUID
 
 import pyte
 import pytest
 
+from cli_agent_orchestrator.backends.base import InputNotSentError, TerminalBackendError
+from cli_agent_orchestrator.clients.tmux import TmuxLookupError
 from cli_agent_orchestrator.models.agent_profile import (
     AgentProfile,
     ContainerConfig,
     ContainerPathMap,
 )
 from cli_agent_orchestrator.models.terminal import TerminalStatus
+from cli_agent_orchestrator.providers import claude_code
 from cli_agent_orchestrator.providers.claude_code import (
     EXTRACTION_RESPONSE_PATTERN,
     NEW_TUI_BOX_SPINNER_PATTERN,
     ClaudeCodeProvider,
     ProviderError,
 )
+from cli_agent_orchestrator.providers.manager import ProviderManager
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -62,6 +71,7 @@ def _extract_mcp_config(command: str) -> dict:
         mcp_file.unlink(missing_ok=True)
 
 
+@patch.object(claude_code, "_prepare_socket", new=lambda _: None)
 class TestClaudeCodeProviderInitialization:
     """Tests for ClaudeCodeProvider initialization."""
 
@@ -1401,6 +1411,446 @@ Map<String, List<Integer>> nested = getMap();
         assert "Old response" not in result
 
 
+@pytest.fixture
+def socket_home(monkeypatch):
+    """Keep even the runtime fallback short enough for a macOS socket.
+
+    :param monkeypatch: Redirect the home, runtime and fallback socket roots.
+    :yields: The isolated CAO home.
+    """
+    with tempfile.TemporaryDirectory(dir="/tmp") as home:
+        monkeypatch.setattr(claude_code, "CAO_HOME_DIR", Path(home))
+        monkeypatch.setenv("XDG_RUNTIME_DIR", home)
+        monkeypatch.setattr(claude_code, "_SOCKET_FALLBACK_ROOT", Path(home) / "fallback")
+        yield Path(home)
+
+
+@pytest.mark.parametrize("workplace", [None, "demo"])
+def test_socket_settings_and_cleanup(socket_home, workplace):
+    """Combine the inbox with the optional Stop hook and remove both stale and live paths."""
+    provider = ClaudeCodeProvider("worker", "s", "w", stop_hook_workplace=workplace)
+    path = socket_home / "tmp" / "worker.sock"
+    path.parent.mkdir(mode=0o755)
+    path.touch()
+    with patch.object(claude_code, "stop_hook_settings", return_value='{"hooks":{"Stop":[]}}'):
+        args = shlex.split(provider._build_claude_command(None))
+    assert args[args.index("--messaging-socket-path") + 1] == str(path)
+    assert not path.exists() and stat.S_IMODE(path.parent.stat().st_mode) == 0o700
+    assert args.count("--settings") == 1
+    settings = json.loads(args[args.index("--settings") + 1])
+    assert settings.pop("crossSessionInbound") == "accept"
+    assert settings == ({"hooks": {"Stop": []}} if workplace else {})
+    with socket.socket(socket.AF_UNIX) as server:
+        server.bind(str(path))
+        assert not provider.can_send_orchestrated_via_socket()
+        provider._initialized = True
+        assert provider.can_send_orchestrated_via_socket()
+        provider.cleanup()
+        assert not provider.has_messaging_socket and not path.exists()
+
+
+def test_socket_path_byte_limit(socket_home, monkeypatch):
+    """A multibyte home can exceed sun_path with fewer than 96 characters."""
+    monkeypatch.setattr(claude_code, "CAO_HOME_DIR", socket_home / ("é" * 48))
+    args = shlex.split(ClaudeCodeProvider("worker", "s", "w")._build_claude_command(None))
+    path = Path(args[args.index("--messaging-socket-path") + 1])
+    assert path == socket_home / f"cao-sock-{os.getuid()}" / "worker.sock"
+    assert len(os.fsencode(path)) <= 96 and stat.S_IMODE(path.parent.stat().st_mode) == 0o700
+
+
+@pytest.mark.parametrize("reason", ["missing", "shared", "symlink", "unusable"])
+def test_socket_untrusted_runtime_falls_back_to_tmp(socket_home, monkeypatch, reason):
+    """Skip stale or untrusted runtime directories without creating or changing them.
+
+    :param socket_home: Private scratch directory.
+    :param monkeypatch: Isolate runtime path selection.
+    :param reason: Reason the runtime path is unsuitable.
+    """
+    monkeypatch.setattr(claude_code, "CAO_HOME_DIR", socket_home / ("x" * 96))
+    runtime = socket_home / "runtime"
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(runtime))
+    child = f"cao-sock-{os.getuid()}"
+    if reason == "shared":
+        runtime.mkdir()
+        runtime.chmod(0o755)
+    elif reason == "symlink":
+        runtime.symlink_to(socket_home)
+    elif reason == "unusable":
+        runtime.mkdir(mode=0o700)
+        (runtime / child).touch()
+    assert claude_code._prepare_socket("worker") == socket_home / "fallback" / child / "worker.sock"
+    assert not (runtime / child).is_dir()
+    if reason == "missing":
+        assert not runtime.exists()
+
+
+def test_socket_without_uid_uses_only_the_private_home(socket_home):
+    """Exclude shared roots when ownership cannot be verified.
+
+    :param socket_home: Isolated home with an otherwise suitable runtime directory.
+    """
+    assert claude_code._socket_directories(None) == [socket_home / "tmp"]
+
+
+def test_socket_skips_linked_fallback_on_launch_and_restore(socket_home, monkeypatch):
+    """A linked fallback cannot redirect cleanup or delivery to another socket.
+
+    :param socket_home: Private home containing a live socket outside the fallback.
+    :param monkeypatch: Force the fallback by removing the runtime and using a long home.
+    """
+    monkeypatch.delenv("XDG_RUNTIME_DIR")
+    monkeypatch.setattr(claude_code, "CAO_HOME_DIR", socket_home / ("x" * 96))
+    fallback = socket_home / "fallback" / f"cao-sock-{os.getuid()}"
+    fallback.parent.mkdir()
+    fallback.symlink_to(socket_home)
+    path = socket_home / "worker.sock"
+    provider = ClaudeCodeProvider("worker", "s", "w")
+    with socket.socket(socket.AF_UNIX) as server:
+        server.bind(str(path))
+        assert claude_code._prepare_socket("worker") is None
+        provider.restore_messaging_socket()
+        assert path.is_socket() and not provider.has_messaging_socket
+
+
+@pytest.mark.parametrize("reason", ["symlink", "container"])
+def test_socket_disabled(socket_home, reason):
+    """Keep unsafe and container launches on the PTY across repeated builds.
+
+    :param socket_home: Private scratch directory.
+    :param reason: Why the provider cannot use a local socket.
+    """
+    provider = ClaudeCodeProvider("worker", "s", "w")
+    profile = AgentProfile(name="dev", description="d", system_prompt="")
+    if reason == "symlink":
+        (socket_home / "tmp").symlink_to(socket_home)
+    else:
+        profile.container = ContainerConfig()
+    for _ in range(2):
+        assert "--messaging-socket-path" not in provider._build_claude_command(profile)
+        assert not provider.has_messaging_socket
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("wrapper", "enabled"),
+    [
+        ("alias claude='echo 2.1.224'", True),
+        ("claude() { echo '2.1.224 (Claude Code)'; }", True),
+        ("claude() { echo '2.1.223 (Claude Code)'; }", False),
+        ("claude() { :; }", False),
+        ("claude() { echo banner; }", False),
+        (None, False),
+        (TmuxLookupError("listing failed"), False),
+        (TerminalBackendError("pane read failed"), False),
+    ],
+    ids=["alias", "function", "old", "empty", "banner", "timeout", "tmux", "herdr"],
+)
+async def test_initialize_socket_uses_pane_cli(socket_home, monkeypatch, wrapper, enabled):
+    """Only the pane's CLI can authorize both inbox flags on the actual launch.
+
+    :param socket_home: Isolated PATH and CAO home.
+    :param monkeypatch: Control the server CLI and the optional probe timeout.
+    :param wrapper: Pane alias or function, a read error, or None for a silent pane.
+    :param enabled: Whether the pane confirms socket support.
+    """
+    monkeypatch.setenv("PATH", str(socket_home))
+    (socket_home / "sh").symlink_to("/bin/sh")
+    if not enabled:
+        binary = socket_home / "claude"
+        binary.write_text("#!/bin/sh\necho '2.1.358 (Claude Code)'\n")
+        binary.chmod(0o755)
+    backend = MagicMock()
+
+    def read_probe(*args, **kwargs):
+        """Run the probe in the pane shell.
+
+        :param args: Session and window.
+        :param kwargs: History options.
+        :returns: The output visible in the pane.
+        """
+        probe = backend.send_keys.call_args.args[2]
+        return subprocess.check_output(
+            ["/bin/sh", "-c", f"{wrapper}\n{probe}"], text=True, timeout=5
+        )
+
+    if wrapper is None:
+        monkeypatch.setattr(claude_code, "_SOCKET_TIMEOUT", 0.05)
+        backend.get_history.side_effect = ["", AssertionError("socket probe exceeded its budget")]
+    elif isinstance(wrapper, Exception):
+        backend.get_history.side_effect = wrapper
+    else:
+        backend.get_history.side_effect = read_probe
+    provider = ClaudeCodeProvider("worker", "s", "w")
+    with (
+        patch.object(claude_code, "get_backend", return_value=backend),
+        patch.object(claude_code, "wait_for_shell", return_value=True),
+        patch.object(claude_code, "wait_until_status", return_value=True),
+        patch.object(provider, "_handle_startup_prompts"),
+        patch.object(provider, "wait_until_input_ready"),
+        patch.object(provider, "_ensure_skip_bypass_prompt_setting"),
+    ):
+        assert await provider.initialize()
+    probe, launch = [call.args[2] for call in backend.send_keys.call_args_list]
+    assert "claude --version" in probe and '"$(:)"' in probe
+    args = shlex.split(launch.split("; ", 1)[1])
+    assert args[0] == "claude"
+    assert provider.has_messaging_socket is enabled
+    assert ("--messaging-socket-path" in args) is enabled
+    if enabled:
+        assert json.loads(args[args.index("--settings") + 1]) == {"crossSessionInbound": "accept"}
+    else:
+        assert "crossSessionInbound" not in launch
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("history", "level", "message"),
+    [
+        (
+            "CAO_CONTEXT_00000000 2.1.223",
+            logging.INFO,
+            "Claude Code 2.1.223 for worker is too old for the inbox socket, using paste",
+        ),
+        (
+            "CAO_CONTEXT_00000000 banner",
+            logging.WARNING,
+            "Unreadable Claude Code version for worker, using paste",
+        ),
+        (None, logging.WARNING, "Claude Code version probe timed out for worker, using paste"),
+        (
+            TmuxLookupError("listing failed"),
+            logging.WARNING,
+            "Could not read the Claude Code version for worker, using paste: TmuxLookupError",
+        ),
+    ],
+    ids=["old", "unreadable", "timeout", "read-error"],
+)
+async def test_socket_probe_logs_paste_fallback(socket_home, caplog, history, level, message):
+    """Report exactly one reason when the version probe falls back to paste.
+
+    :param socket_home: Private directory for the provisional socket.
+    :param caplog: Capture the provider's fallback log.
+    :param history: Pane output, a read error, or None for an expired probe.
+    :param level: Expected log severity.
+    :param message: Expected reason and terminal identifier.
+    """
+    provider = ClaudeCodeProvider("worker", "s", "w")
+    command = provider._build_claude_command(None)
+    with (
+        patch.object(claude_code, "uuid4", return_value=UUID(int=0)),
+        patch.object(claude_code, "get_backend") as backend,
+        caplog.at_level(logging.INFO, logger=claude_code.__name__),
+    ):
+        backend.return_value.get_history.side_effect = [history]
+        await provider._check_context_launch(command, timeout=0 if history is None else 1)
+    assert not provider.has_messaging_socket
+    assert caplog.record_tuples == [(claude_code.__name__, level, message)]
+
+
+@pytest.mark.asyncio
+async def test_socket_probe_ignores_a_version_that_arrives_too_late(
+    socket_home, monkeypatch, caplog
+):
+    """A slow history read cannot enable the socket after the probe deadline.
+
+    :param socket_home: Private socket directory.
+    :param monkeypatch: Shorten the optional probe budget and fix its nonce.
+    :param caplog: Capture the timeout while the pane read is still in progress.
+    """
+    monkeypatch.setattr(claude_code, "_SOCKET_TIMEOUT", 0.05)
+    monkeypatch.setattr(claude_code, "uuid4", lambda: UUID(int=0))
+    provider = ClaudeCodeProvider("worker", "s", "w")
+    command = provider._build_claude_command(None)
+    with (
+        patch.object(claude_code, "get_backend") as backend,
+        caplog.at_level(logging.INFO, logger=claude_code.__name__),
+    ):
+        backend.return_value.get_history.side_effect = (
+            lambda *args, **kwargs: time.sleep(0.1) or "CAO_CONTEXT_00000000 2.1.358"
+        )
+        launch = await provider._check_context_launch(command, timeout=1)
+    assert "--messaging-socket-path" not in launch
+    assert not provider.has_messaging_socket
+    assert caplog.record_tuples == [
+        (
+            claude_code.__name__,
+            logging.WARNING,
+            "Claude Code version probe timed out for worker, using paste",
+        )
+    ]
+
+
+@pytest.mark.asyncio
+async def test_socket_cleanup_during_probe_keeps_paste_fallback(socket_home, caplog):
+    """Forget an unusable socket even if cleanup overlaps an optional probe.
+
+    :param socket_home: Isolated home for the provisional socket.
+    :param caplog: Capture the failure to remove a directory at the socket path.
+    """
+    provider = ClaudeCodeProvider("worker", "s", "w")
+    command = provider._build_claude_command(None)
+    path = socket_home / "tmp" / "worker.sock"
+    path.mkdir()
+
+    def close_during_read(*args, **kwargs):
+        """Simulate the terminal closing before the version arrives.
+
+        :param args: Session and window.
+        :param kwargs: Pane read options.
+        :raises TerminalBackendError: The pane closed during the read.
+        """
+        provider.cleanup()
+        raise TerminalBackendError("pane closed")
+
+    with patch.object(claude_code, "get_backend") as backend:
+        backend.return_value.get_history.side_effect = close_during_read
+        launch = await provider._check_context_launch(command, timeout=1)
+    assert "Could not remove Claude Code socket" in caplog.text
+    assert path.is_dir() and not provider.has_messaging_socket
+    assert "--messaging-socket-path" not in launch and "crossSessionInbound" not in launch
+
+
+@pytest.mark.asyncio
+async def test_required_context_probe_cannot_time_out_to_paste(socket_home):
+    """An expired version check cannot silently bypass a requested cache lifetime.
+
+    :param socket_home: Private directory for the optional socket.
+    """
+    profile = AgentProfile(name="dev", description="d", claudeConfig={"prompt_cache_ttl": "5m"})
+    provider = ClaudeCodeProvider("worker", "s", "w")
+    command = provider._build_claude_command(profile)
+    with (
+        patch.object(claude_code, "get_backend"),
+        pytest.raises(ProviderError, match="prompt_cache_ttl"),
+    ):
+        await provider._check_context_launch(command, timeout=0, profile=profile)
+
+
+@pytest.mark.parametrize("runtime", [False, True])
+def test_manager_restores_inbox_socket_after_restart(socket_home, runtime):
+    """A reconstructed provider can use and clean up its still-bound private socket.
+
+    :param socket_home: Isolated CAO and runtime roots.
+    :param runtime: Use the runtime fallback with no CAO temp directory.
+    """
+    directory = socket_home / (f"cao-sock-{os.getuid()}" if runtime else "tmp")
+    directory.mkdir(mode=0o700)
+    path = directory / "abc12345.sock"
+    metadata = dict(provider="claude_code", tmux_session="s", tmux_window="w", agent_profile="dev")
+    manager = ProviderManager()
+    with socket.socket(socket.AF_UNIX) as server:
+        server.bind(str(path))
+        with patch(
+            "cli_agent_orchestrator.providers.manager.get_terminal_metadata", return_value=metadata
+        ):
+            provider = manager.get_provider("abc12345")
+        assert provider._messaging_socket_path == path
+        assert provider.can_send_orchestrated_via_socket()
+        assert (socket_home / "tmp").exists() is not runtime
+        assert manager.cleanup_provider("abc12345")
+        assert not path.exists()
+
+
+@pytest.mark.parametrize("reason", ["file", "symlink", "linked_dir", "shared", "writable"])
+def test_socket_restore_rejects_unsafe_paths(socket_home, reason):
+    """Restoring a provider must neither trust nor repair an unsafe path.
+
+    :param socket_home: Isolated CAO home.
+    :param reason: Invalid file type or directory permissions.
+    """
+    directory = socket_home / "tmp"
+    if reason == "linked_dir":
+        directory.symlink_to(socket_home)
+    else:
+        directory.mkdir(mode=0o700)
+    path = directory / "abc12345.sock"
+    with socket.socket(socket.AF_UNIX) as server:
+        if reason == "file":
+            path.touch()
+        elif reason == "symlink":
+            server.bind(str(socket_home / "other.sock"))
+            path.symlink_to(socket_home / "other.sock")
+        else:
+            server.bind(str(path))
+            if reason != "linked_dir":
+                directory.chmod(0o755 if reason == "shared" else 0o770)
+        mode = directory.lstat().st_mode
+        provider = ClaudeCodeProvider("abc12345", "s", "w")
+        provider.restore_messaging_socket()
+        assert not provider.has_messaging_socket
+        assert path.exists() and directory.lstat().st_mode == mode
+        assert not (socket_home / f"cao-sock-{os.getuid()}").exists()
+
+
+@pytest.mark.parametrize("failure", [None, "connect", "sendall", "shutdown", "recv"])
+def test_socket_write_boundary(socket_home, failure):
+    """Only connect failures can retry after the file check, even on timeout."""
+    provider = ClaudeCodeProvider("worker", "s", "w")
+    provider._build_claude_command(None)
+    provider._initialized = True
+    with pytest.raises(claude_code.SocketPreWriteError):
+        provider.send_orchestrated_via_socket("missing")
+    path = provider._messaging_socket_path
+    path.touch()
+    with pytest.raises(claude_code.SocketPreWriteError):
+        provider.send_orchestrated_via_socket("regular file")
+    path.unlink()
+    with socket.socket(socket.AF_UNIX) as server, patch("socket.socket") as factory:
+        server.bind(str(path))
+        sock = factory.return_value.__enter__.return_value
+        sock.recv.return_value = b""
+        if failure:
+            getattr(sock, failure).side_effect = TimeoutError()
+            error = claude_code.SocketPreWriteError if failure == "connect" else TimeoutError
+            with pytest.raises(error):
+                provider.send_orchestrated_via_socket("task")
+            return
+        provider.send_orchestrated_via_socket("λ\nnext", sock.sample)
+        data = sock.sendall.call_args.args[0]
+        assert sock.method_calls[1:4] == [
+            call.connect(str(path)),
+            call.sample(),
+            call.sendall(data),
+        ]
+        assert data.endswith(b"\n") and data.count(b"\n") == 1
+        frame = json.loads(data)
+        assert UUID(frame.pop("msg_id")).version == 4
+        assert frame == {
+            "msgV": 1,
+            "type": "user",
+            "message": {"role": "user", "content": "λ\nnext"},
+            "priority": "next",
+        }
+
+
+@pytest.mark.parametrize("failure", ["encoding", "hook", "connect"])
+def test_socket_programming_errors_do_not_trigger_paste(failure):
+    """Only a connection I/O failure can authorize a fallback.
+
+    :param failure: An encoding error, a hook failure, or an invalid connection argument.
+    """
+    provider = ClaudeCodeProvider("worker", "s", "w")
+    with (
+        patch.object(provider, "can_send_orchestrated_via_socket", return_value=True),
+        patch("socket.socket") as factory,
+    ):
+        sock = factory.return_value.__enter__.return_value
+        hook = MagicMock()
+        if failure == "hook":
+            hook.side_effect = OSError("sampling failed")
+        elif failure == "connect":
+            sock.connect.side_effect = ValueError("invalid address")
+        expected = {"encoding": InputNotSentError, "hook": OSError, "connect": ValueError}
+        with pytest.raises(expected[failure]) as caught:
+            provider.send_orchestrated_via_socket(
+                "\ud800" if failure == "encoding" else "task", hook
+            )
+        assert type(caught.value) is expected[failure]
+        if failure == "encoding":
+            hook.assert_not_called()
+        sock.sendall.assert_not_called()
+
+
 class TestClaudeCodeProviderMisc:
     """Tests for miscellaneous ClaudeCodeProvider methods."""
 
@@ -2442,6 +2892,7 @@ _UPGRADE_NUDGE_FRAME = (
 )
 
 
+@patch.object(claude_code, "_prepare_socket", new=lambda _: None)
 class TestClaudeCodeProviderStartupPrompts:
     """Tests for Claude Code startup prompt handling (trust + bypass + upgrade nudge)."""
 

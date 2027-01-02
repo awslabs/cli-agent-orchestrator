@@ -51,18 +51,38 @@ def _text_blocks(content: Any) -> list[str]:
     ]
 
 
+def _peer_payload(text: str) -> str:
+    """Remove only complete Claude Code peer envelopes, preserving multiline tasks.
+
+    :param text: A user text block from the Messages API.
+    :returns: The enclosed request, or the original block for ordinary input.
+    """
+    heading, _, body = text.partition("\n")
+    if heading in (
+        "Another Claude session sent a message:",
+        "Another Claude session sent a message while you were working:",
+    ):
+        payload, footer, _ = body.rpartition("\n\nThis came from another Claude session")
+        if footer:
+            return payload
+    return text
+
+
 def last_user_text(body: dict[str, Any]) -> str:
     """The newest text the user typed, ignoring tool results.
 
     Claude Code puts injected ``<system-reminder>`` context in separate text
     blocks of the same message; those are not what the user typed.
+
+    :param body: A Messages API request.
+    :returns: The last task, without a peer envelope.
     """
     for message in reversed(body.get("messages") or []):
         if message.get("role") != "user":
             continue
         for text in reversed(_text_blocks(message.get("content"))):
             if text.strip() and not text.lstrip().startswith("<system-reminder>"):
-                return text
+                return _peer_payload(text)
     return ""
 
 

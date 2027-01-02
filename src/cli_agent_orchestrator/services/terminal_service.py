@@ -27,6 +27,7 @@ import secrets
 import threading
 import time
 import uuid
+from contextlib import ExitStack
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -116,6 +117,7 @@ from cli_agent_orchestrator.constants import (
     FIFO_DIR,
     INBOX_HOLD_WARNING_MINUTES,
     INBOX_RECONCILE_INTERVAL,
+    INBOX_TYPING_QUIET_SECONDS,
     PIPE_LIVENESS_TAIL_LINES,
     SESSION_PREFIX,
     TERMINAL_LOG_DIR,
@@ -152,6 +154,7 @@ from cli_agent_orchestrator.providers.base import (
     OutputExtractionError,
     OutputExtractionRejected,
 )
+from cli_agent_orchestrator.providers.claude_code import SocketPreWriteError
 from cli_agent_orchestrator.providers.kiro_capabilities import (
     MISSING_FLAG_REMEDY,
     KiroCapabilities,
@@ -6565,6 +6568,9 @@ def redeliver_dropped_message_with_boundary(
 ) -> tuple[bool, Optional[int]]:
     """Re-deliver a message the TUI never accepted and report the new dispatch boundary.
 
+    :param provider: For socket dispatches only the read-only probe is safe.
+    :returns: Whether work has started and the boundary of any new terminal write.
+
     One attempt of the confirm-and-redeliver loop shared by the deferred-init
     path (#479) and the synchronous step path (#562). First, when the provider
     opts in via ``supports_direct_status_probe``, a live capture-pane check
@@ -6673,6 +6679,9 @@ def redeliver_dropped_message_with_boundary(
             accept_retained_completed=not screen_may_show_previous_turn,
         ):
             return True, None
+    # A held socket message can still run. Anything in the composer belongs to the operator.
+    if getattr(provider, "last_dispatch_used_socket", False) is True:
+        return False, None
     seen: list[Optional[str]] = []
     if (
         full_resend_requires_composer_evidence
@@ -6933,14 +6942,11 @@ async def _confirm_worker_started_or_resubmit(
     earlier_dispatch_generation: Optional[int] = None,
     watch: Optional[_PasteWatch] = None,
 ) -> bool:
-    """Confirm a deferred-init worker began processing; re-submit if not.
+    """Confirm a deferred worker started, retrying only terminal pastes.
 
-    Returns True once the terminal reaches a started status EARNED AFTER dispatch
-    (see ``_wait_for_post_dispatch_start``), False if it never does after all
-    resubmit attempts. Blocking tmux/DB I/O runs off the loop via to_thread so
-    concurrent deferred inits aren't frozen.
-
-    Raises ``_ProviderTaskRefused`` if the provider reports a refusal for this task.
+    :param provider: The worker's provider, resolved on demand if omitted.
+    :returns: Whether the worker showed activity after dispatch.
+    :raises _ProviderTaskRefused: The provider reported a refusal for this task.
 
     ``earlier_dispatch_generation`` is ``dispatch_input``'s first boundary
     sample (``DispatchBoundarySamples.before_preparation``), given when the
@@ -7008,7 +7014,10 @@ async def _confirm_worker_started_or_resubmit(
         )
 
     async def started_after(boundary: Optional[int], earlier: Optional[int]) -> bool:
-        """One wait on ``boundary``; ``earlier`` is the same send's first sample."""
+        """Check the two samples of one send without reading a socket user's draft.
+
+        :returns: Whether activity belongs to this dispatch.
+        """
         if boundary is None or earlier is None or earlier >= boundary:
             earlier = None
         started, refused_earlier_evidence = await wait_for_start(boundary, earlier)
@@ -7031,6 +7040,8 @@ async def _confirm_worker_started_or_resubmit(
                 if error:
                     raise _ProviderTaskRefused(error)
         if not refused_earlier_evidence:
+            return False
+        if getattr(provider, "last_dispatch_used_socket", False) is True:
             return False
         seen: list[Optional[str]] = []
         in_composer = await asyncio.to_thread(_message_in_composer, terminal_id, message, seen)
@@ -8306,6 +8317,10 @@ def _refuse_if_pane_back_at_shell(
         )
 
 
+class DraftBlocksPasteError(InputNotSentError):
+    """The socket was unavailable and a draft prevented a safe paste."""
+
+
 class TerminalRowMissingError(InputNotSentError, ValueError):
     """``dispatch_input`` found no metadata row, or a step before the send raised ``ValueError``.
 
@@ -8384,7 +8399,11 @@ def dispatch_input(
     is_task: bool = False,
     allow_failed_turn: bool = False,
 ) -> int:
-    """Send input to terminal via tmux paste buffer and return its dispatch boundary.
+    """Dispatch orchestrated input through a provider socket when available.
+
+    :param orchestration_type: A machine-originated task, or None for interactive input.
+    :returns: The output generation immediately before the socket write or terminal paste.
+    :raises DraftBlocksPasteError: A draft prevents fallback after a failed connection.
 
     The return value is ``status_monitor.output_generation()`` sampled at the
     dispatch boundary: after the monitor has been armed and the rolling buffer
@@ -8403,7 +8422,7 @@ def dispatch_input(
     (#709); see the comment at the ``send_keys`` call.
     ``boundary_samples``, when given, receives both samples.
 
-    Uses bracketed paste mode (-p) to bypass TUI hotkey handling. The number
+    Terminal input uses bracketed paste (-p) to bypass TUI hotkey handling. The number
     of Enter keys sent after pasting is determined by the provider's
     ``paste_enter_count`` property (e.g., some TUIs need 2 Enters because
     bracketed paste triggers multi-line mode).
@@ -8412,15 +8431,11 @@ def dispatch_input(
     re-send: the very same logical dispatch is being delivered a second time
     because the first attempt never reached the agent, not a new turn. It is
     forwarded as ``mark_redelivery_received()`` so a provider can refresh its
-    per-delivery-attempt state without advancing its logical turn count. It is
-    declared ahead of ``frozen_memory`` so the memory block stays the final
-    parameter.
+    per-delivery-attempt state without advancing its logical turn count.
 
     ``frozen_memory`` is forwarded UNCHANGED to :func:`inject_memory_context` and
     is otherwise none of this function's business — not inspected, not validated,
-    not logged. It is defaulted so existing positional callers (notably
-    ``agent_step.run_agent_step``, which passes two positional arguments) are
-    unaffected.
+    not logged.
 
     ``typed_text``, when given, is typed instead of ``message``, below any memory
     block. ``message`` stays what the memory lookup and the plugins see. The
@@ -8460,6 +8475,7 @@ def dispatch_input(
     # Set just before the backend's send call: a failure before it typed nothing.
     sending = False
     exiting = False
+    resources = ExitStack()
     try:
         if redelivery and allow_failed_turn:
             raise ValueError("A redelivery cannot be allowed after a failed turn")
@@ -8602,6 +8618,7 @@ def dispatch_input(
         # A direct exit command goes out as it is, with no memory block.
         if not exiting:
             message = inject_memory_context(message, terminal_id, frozen_memory)
+        memory_added = message != original_message
         if typed_text is not None:
             # The injection only prepends, so what it added is all but the message.
             message = message[: len(message) - len(original_message)] + typed_text
@@ -8631,6 +8648,29 @@ def dispatch_input(
         after_failed_turn = _refuse_if_provider_gone(
             terminal_id, provider, metadata, allow_failed_turn, passed_error
         )
+
+        backend = get_backend()
+        connection = None
+        has_socket = getattr(provider, "has_messaging_socket", False) is True
+        if orchestration_type is not None and has_socket:
+            try:
+                connection = getattr(provider, "connect_messaging_socket")(resources)
+            except SocketPreWriteError as exc:
+                window = metadata["tmux_session"], metadata["tmux_window"]
+                if (
+                    orchestration_value == OrchestrationType.SEND_MESSAGE.value
+                    and INBOX_TYPING_QUIET_SECONDS > 0
+                    and not backend.supports_event_inbox()
+                    and backend.has_recent_client_input(*window, INBOX_TYPING_QUIET_SECONDS) is True
+                    and not input_box_is_empty(terminal_id, input_pane=True)
+                ):
+                    if memory_added:
+                        with _memory_injected_lock:
+                            _memory_injected_terminals.discard(terminal_id)
+                    raise DraftBlocksPasteError(
+                        "Messaging socket unavailable while a person is typing in the terminal"
+                    ) from exc
+                logger.warning("Socket unavailable for %s, using paste: %s", terminal_id, exc)
 
         # Check how many Enter keys the provider needs after paste
         enter_count = provider.paste_enter_count if provider else 1
@@ -8710,6 +8750,7 @@ def dispatch_input(
             provider.record_dispatched_message(message)
 
         def _resample_dispatch_boundary() -> None:
+            """Mark a possible socket write and capture the last pre-write generation."""
             # The provider bookkeeping above and the backend's own preparation
             # (on tmux a cancel, a foreground-command probe and load-buffer,
             # each a subprocess) all run after the sample above and before any
@@ -8724,7 +8765,9 @@ def dispatch_input(
             # Never raises: the backend calls it between its preparation and
             # the write, and a failed sample must cost only the later boundary,
             # not the send. The earlier sample then stands.
-            nonlocal dispatch_boundary
+            nonlocal dispatch_boundary, sending
+            if connection is not None and provider is not None:
+                sending = provider.last_dispatch_used_socket = True
             try:
                 dispatch_boundary = status_monitor.output_generation(terminal_id)
                 if boundary_samples is not None:
@@ -8737,18 +8780,23 @@ def dispatch_input(
                     exc,
                 )
 
-        backend = get_backend()
-        submit_delay = provider.paste_submit_delay if provider else 0.3
-        sending = True
-        backend.send_keys(
-            metadata["tmux_session"],
-            metadata["tmux_window"],
-            message,
-            enter_count=enter_count,
-            force_bracketed_paste=True,
-            submit_delay=submit_delay,
-            pre_write_hook=_resample_dispatch_boundary,
-        )
+        if connection is not None:
+            send = getattr(provider, "send_orchestrated_via_socket")
+            send(message, pre_write_hook=_resample_dispatch_boundary, connection=connection)
+        else:
+            if provider is not None:
+                provider.last_dispatch_used_socket = False
+            submit_delay = provider.paste_submit_delay if provider else 0.3
+            sending = True
+            backend.send_keys(
+                metadata["tmux_session"],
+                metadata["tmux_window"],
+                message,
+                enter_count=enter_count,
+                force_bracketed_paste=True,
+                submit_delay=submit_delay,
+                pre_write_hook=_resample_dispatch_boundary,
+            )
 
         update_last_active(terminal_id)
         logger.info(f"Sent input to terminal: {terminal_id}")
@@ -8807,6 +8855,8 @@ def dispatch_input(
                 raise TerminalRowMissingError(str(e)) from e
             raise InputNotSentError(f"{type(e).__name__}: {e}") from e
         raise
+    finally:
+        resources.close()
 
 
 def send_special_key(terminal_id: str, key: str) -> bool:

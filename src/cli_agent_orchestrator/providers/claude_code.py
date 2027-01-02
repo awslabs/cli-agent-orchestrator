@@ -8,6 +8,7 @@ import logging
 import os
 import re
 import shlex
+import socket
 import stat
 import threading
 import time
@@ -17,11 +18,17 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Dict, Iterator, List, Optional, Tuple
 from uuid import uuid4
 
+from libtmux.exc import LibTmuxException
+
 if TYPE_CHECKING:
     from cli_agent_orchestrator.models.agent_profile import AgentProfile
 
 from cli_agent_orchestrator.agent_plugins.mcp_delivery import with_plugin_mcp as _with_plugin_mcp
-from cli_agent_orchestrator.backends.base import TerminalReplyTimeoutError
+from cli_agent_orchestrator.backends.base import (
+    InputNotSentError,
+    TerminalBackendError,
+    TerminalReplyTimeoutError,
+)
 from cli_agent_orchestrator.backends.registry import get_backend
 from cli_agent_orchestrator.constants import CAO_HOME_DIR
 from cli_agent_orchestrator.models.provider_context import (
@@ -55,6 +62,63 @@ _SETTINGS_WRITE_LOCK = threading.Lock()
 # The flag that makes Claude Code show its "Bypass Permissions mode" warning, and
 # the only reason CAO ever writes ~/.claude/settings.json.
 BYPASS_PERMISSIONS_FLAG = "--dangerously-skip-permissions"
+_SOCKET_TIMEOUT = 2.0
+_SOCKET_FALLBACK_ROOT = Path("/tmp")
+
+
+class SocketPreWriteError(OSError):
+    """The socket received no bytes, so delivery can fall back to the terminal."""
+
+
+def _socket_directories(uid: Optional[int]) -> list[Path]:
+    """List possible inbox locations without modifying the filesystem.
+
+    :param uid: Owner of the runtime and fallback directories, if available.
+    :returns: Candidate directories in launch order.
+    """
+    directories = [CAO_HOME_DIR / "tmp"]
+    if uid is not None:
+        name = f"cao-sock-{uid}"
+        runtime = Path(os.environ.get("XDG_RUNTIME_DIR", ""))
+        if runtime.is_absolute():
+            try:
+                root = os.lstat(runtime)
+            except OSError as exc:
+                logger.debug("Runtime directory unavailable: %s", exc)
+            else:
+                mode = root.st_mode
+                if stat.S_ISDIR(mode) and root.st_uid == uid and stat.S_IMODE(mode) == 0o700:
+                    directories.append(runtime / name)
+        directories.append(_SOCKET_FALLBACK_ROOT / name)
+    return directories
+
+
+def _prepare_socket(terminal_id: str) -> Path | None:
+    """Reserve a private inbox path within the macOS socket length limit.
+
+    :param terminal_id: Local terminal identifier.
+    :returns: A free socket path, or None for PTY-only launches.
+    """
+    uid = os.getuid() if hasattr(os, "getuid") else None
+    for directory in _socket_directories(uid):
+        path = directory / f"{terminal_id}.sock"
+        if path.parent != directory or len(os.fsencode(path)) > 96:
+            continue
+        try:
+            directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+            info = os.lstat(directory)
+            if not stat.S_ISDIR(info.st_mode) or (uid is not None and info.st_uid != uid):
+                logger.warning("Unsafe Claude Code socket directory: %s", directory)
+                if directory == CAO_HOME_DIR / "tmp":
+                    return None
+                continue
+            if stat.S_IMODE(info.st_mode) != 0o700:
+                os.chmod(directory, 0o700)
+            path.unlink(missing_ok=True)
+            return path
+        except OSError as exc:
+            logger.warning("Claude Code socket unavailable: %s", exc)
+    return None
 
 
 class _SettingsUnusable(Exception):
@@ -891,6 +955,81 @@ def cursor_option_text(text: str) -> Optional[str]:
 class ClaudeCodeProvider(BaseProvider):
     """Provider for Claude Code CLI tool integration."""
 
+    @property
+    def has_messaging_socket(self) -> bool:
+        """Check whether the launch requested a local inbox.
+
+        :returns: True if a socket path was allocated.
+        """
+        return self._messaging_socket_path is not None
+
+    def can_send_orchestrated_via_socket(self) -> bool:
+        """Check inbox readiness without following symbolic links.
+
+        :returns: True when the initialized CLI has bound a Unix socket.
+        """
+        path = self._messaging_socket_path
+        if not self._initialized or path is None:
+            return False
+        try:
+            return stat.S_ISSOCK(os.lstat(path).st_mode)
+        except OSError:
+            return False
+
+    def connect_messaging_socket(self, resources: contextlib.ExitStack) -> socket.socket:
+        """Connect before a dispatch changes the receiver's turn state.
+
+        :param resources: Close the socket on every exit, including failed preparation.
+        :returns: The connected inbox socket.
+        :raises SocketPreWriteError: No inbox is ready or the connection failed.
+        """
+        if not self.can_send_orchestrated_via_socket():
+            raise SocketPreWriteError("Claude Code inbox socket is not ready")
+        try:
+            sock = resources.enter_context(socket.socket(socket.AF_UNIX, socket.SOCK_STREAM))
+            sock.settimeout(_SOCKET_TIMEOUT)
+            sock.connect(str(self._messaging_socket_path))
+        except OSError as exc:
+            raise SocketPreWriteError(str(exc)) from exc
+        return sock
+
+    def send_orchestrated_via_socket(
+        self,
+        payload: str,
+        pre_write_hook: Callable[[], None] | None = None,
+        *,
+        connection: socket.socket | None = None,
+    ) -> None:
+        """Deliver one peer message without touching the composer.
+
+        :param payload: The complete task including any initial memory.
+        :param pre_write_hook: Sample output immediately before the first possible byte.
+        :param connection: A socket already connected by the dispatching caller.
+        :raises SocketPreWriteError: The socket was unavailable before the write.
+        :raises InputNotSentError: The frame cannot be encoded as UTF-8.
+        :raises OSError: Delivery is uncertain once sendall starts.
+        """
+        with contextlib.ExitStack() as resources:
+            sock = connection or self.connect_messaging_socket(resources)
+            frame = {
+                "msgV": 1,
+                "msg_id": str(uuid4()),
+                "type": "user",
+                "message": {"role": "user", "content": payload},
+                "priority": "next",
+            }
+            try:
+                data = (json.dumps(frame, ensure_ascii=False) + "\n").encode()
+            except UnicodeEncodeError as exc:
+                raise InputNotSentError("Claude Code inbox message is not valid UTF-8") from exc
+            if pre_write_hook is not None:
+                pre_write_hook()
+            sock.sendall(data)
+            sock.shutdown(socket.SHUT_WR)
+            # After SHUT_WR, wait for Claude's EOF because it sends no receipt.
+            # A timeout leaves delivery uncertain. Retrying could send the message twice.
+            sock.recv(1024)
+
     @classmethod
     def honors_model(
         cls,
@@ -929,6 +1068,7 @@ class ClaudeCodeProvider(BaseProvider):
         """Initialize provider state."""
         super().__init__(terminal_id, session_name, window_name, allowed_tools, skill_prompt)
         self._initialized = False
+        self._messaging_socket_path: Path | None = None
         # Footers already warned about (see _warn_unrecognised_footer); one warning each.
         self._warned_footers: set = set()
         self._agent_profile = agent_profile
@@ -938,7 +1078,6 @@ class ClaudeCodeProvider(BaseProvider):
         self._ephemeral = ephemeral is True
         # `cao launch --workplace` (#1648): the workplace whose Stop hook this launch gets.
         self._stop_hook_workplace = stop_hook_workplace
-        self._telemetry_settings: Optional[str] = None
         # When set, the launched claude process resumes this Claude Code
         # session id (--resume <sid>) instead of starting a fresh
         # conversation. Used to re-open a supervisor conversation inside a
@@ -983,6 +1122,29 @@ class ClaudeCodeProvider(BaseProvider):
         self._snapshot_tail_hash: Optional[str] = None
         self._snapshot_last_response: Optional[str] = None
         self._snapshot_response_count: int = 0
+
+    def restore_messaging_socket(self) -> None:
+        """Reattach after a server restart only to an owned socket in a private directory."""
+        uid = os.getuid() if hasattr(os, "getuid") else None
+        for directory in _socket_directories(uid):
+            path = directory / f"{self.terminal_id}.sock"
+            if path.parent != directory or len(os.fsencode(path)) > 96:
+                continue
+            try:
+                info = os.lstat(directory)
+                if (
+                    not stat.S_ISDIR(info.st_mode)
+                    or (uid is not None and info.st_uid != uid)
+                    or stat.S_IMODE(info.st_mode) & 0o077
+                ):
+                    continue
+                sock = os.lstat(path)
+            except OSError as exc:
+                logger.debug("Claude Code socket unavailable at %s: %s", path, exc)
+                continue
+            if stat.S_ISSOCK(sock.st_mode) and (uid is None or sock.st_uid == uid):
+                self._messaging_socket_path = path
+                return
 
     @staticmethod
     def _tail_hash(output: str, n: int = 30) -> str:
@@ -1042,7 +1204,9 @@ class ClaudeCodeProvider(BaseProvider):
         except Exception as e:
             raise ProviderError(f"Failed to load agent profile '{self._agent_profile}': {e}")
 
-    def _build_claude_command(self, profile: Optional["AgentProfile"] = _UNSET) -> str:
+    def _build_claude_command(
+        self, profile: Optional["AgentProfile"] = _UNSET, *, enable_socket: bool = True
+    ) -> str:
         """Build Claude Code command with agent profile if provided.
 
         Returns properly escaped shell command string that can be safely sent via tmux.
@@ -1055,10 +1219,10 @@ class ClaudeCodeProvider(BaseProvider):
            native agent store (~/.claude/agents/)
         3. Full CAO profile -> decompose into CLI flags (model, prompt, MCP, etc.)
 
-        Args:
-            profile: Pre-loaded profile. When omitted, the profile is loaded from
-                disk here. initialize() loads it once and passes it in so the
-                profile is not read from disk twice per launch.
+        :param profile: Pre-loaded profile, read from disk only when omitted.
+        :param enable_socket: Reserve an inbox path for a local launch.
+        :returns: The shell-escaped launch command.
+        :raises ProviderError: The MCP configuration cannot be encoded.
         """
         # --dangerously-skip-permissions: bypass the workspace trust dialog and
         # tool permission prompts. CAO already confirms workspace access during
@@ -1100,11 +1264,15 @@ class ClaudeCodeProvider(BaseProvider):
             command_parts.extend(["--session-id", self._session_id])
 
         # For every profile branch, and for this process only: no settings file is written.
-        # Except with telemetry on (#2197): then CAO's private file, which also has the Stop hook.
-        if self._telemetry_settings:
-            command_parts.extend(["--settings", self._telemetry_settings])
-        elif self._stop_hook_workplace:
-            command_parts.extend(["--settings", stop_hook_settings(self._stop_hook_workplace)])
+        launch_settings = {}
+        if self._stop_hook_workplace:
+            launch_settings = json.loads(stop_hook_settings(self._stop_hook_workplace))
+        self._messaging_socket_path = None
+        if enable_socket and getattr(profile, "container", None) is None:
+            self._messaging_socket_path = _prepare_socket(self.terminal_id)
+        if self._messaging_socket_path:
+            command_parts.extend(["--messaging-socket-path", str(self._messaging_socket_path)])
+            launch_settings["crossSessionInbound"] = "accept"
 
         # Route based on profile state
         native = getattr(profile, "native_agent", None) if profile else None
@@ -1274,6 +1442,9 @@ class ClaudeCodeProvider(BaseProvider):
             command_parts[1:1] = ["--autocompact", str(window)]
         if ttl is not None:
             command_parts.insert(0, f"CLAUDE_CODE_PROMPT_CACHE_TTL={ttl}")
+        # Keep the inline settings last so telemetry can replace just this pair after the probe.
+        if launch_settings:
+            command_parts.extend(["--settings", json.dumps(launch_settings)])
         claude_cmd = shlex.join(command_parts)
 
         # When cao-server runs inside a Claude Code session, CLAUDE* env vars
@@ -1282,8 +1453,10 @@ class ClaudeCodeProvider(BaseProvider):
         # Unset all matching vars except CLAUDE_CODE_USE_*,
         # CLAUDE_CODE_SKIP_*_AUTH (needed for provider authentication:
         # Bedrock, Vertex AI, Foundry), and CLAUDE_CODE_EFFORT_LEVEL (user pref).
+        # A bare unset aborts zsh under set -e. Name CLAUDECODE explicitly
+        # so unset always has an argument, even when the filter finds nothing.
         unset_cmd = (
-            "unset $(env | sed -n 's/^\\(CLAUDE[A-Z_]*\\)=.*/\\1/p'"
+            "unset CLAUDECODE $(env | sed -n 's/^\\(CLAUDE[A-Z_]*\\)=.*/\\1/p'"
             " | grep -v -E 'CLAUDE_CODE_USE_(BEDROCK|VERTEX|FOUNDRY)"
             "|CLAUDE_CODE_SKIP_(BEDROCK|VERTEX|FOUNDRY)_AUTH"
             "|CLAUDE_CODE_EFFORT_LEVEL'"
@@ -1291,16 +1464,38 @@ class ClaudeCodeProvider(BaseProvider):
         )
         return f"{unset_cmd}; {claude_cmd}"
 
-    async def _check_context_launch(self, command: str, timeout: float) -> None:
-        """Check the CLI in the pane, which may differ from the server's CLI."""
+    def _disable_socket_for_launch(self, profile: Optional["AgentProfile"]) -> str:
+        """Drop the provisional socket and preserve all other launch settings.
+
+        :param profile: The profile loaded for this launch.
+        :returns: The launch command without socket access.
+        :raises ProviderError: The MCP configuration cannot be encoded.
+        """
+        if self._messaging_socket_path is not None:
+            self._messaging_socket_path.unlink(missing_ok=True)
+            self._messaging_socket_path = None
+        return self._build_claude_command(profile, enable_socket=False)
+
+    async def _check_context_launch(
+        self, command: str, timeout: float, profile: Optional["AgentProfile"] = None
+    ) -> str:
+        """Check required controls and optional socket support in the launch pane.
+
+        :param command: Provisional launch command.
+        :param timeout: Initialization budget in seconds.
+        :param profile: Original profile for a socket-free launch.
+        :returns: The command supported by the pane's CLI.
+        :raises ProviderError: A requested context control cannot be confirmed.
+        """
         _, _, launch = command.partition("; ")
         match = re.match(
             r"(?:CLAUDE_CODE_PROMPT_CACHE_TTL=(5m|1h) )?claude(?: --autocompact ([0-9]+))?",
             launch,
         )
-        if not match or not any(match.groups()):
-            return
-        ttl, window = match.groups()
+        ttl, window = match.groups() if match else (None, None)
+        check_socket = self._messaging_socket_path is not None
+        if not ttl and not window and not check_socket:
+            return command
         required = {}
         if ttl:
             required[CLAUDE_CACHE_TTL] = (2, 1, 242)
@@ -1325,7 +1520,9 @@ class ClaudeCodeProvider(BaseProvider):
                 "s": "DISABLE_PROMPT_CACHING_SONNET",
             }
         switches = {flag: name for flag, (name, _) in overrides.items()} | model_switches
-        flags = "; ".join(f'enabled "${{{name}:-}}" {flag}' for flag, name in switches.items())
+        flags = (
+            "; ".join(f'enabled "${{{name}:-}}" {flag}' for flag, name in switches.items()) or ":"
+        )
 
         nonce = uuid4().hex[:8]
         marker = f"CAO_CONTEXT_{nonce}"
@@ -1346,9 +1543,9 @@ class ClaudeCodeProvider(BaseProvider):
         )
         backend = get_backend()
         await asyncio.to_thread(backend.send_keys, self.session_name, self.window_name, probe)
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
-            output = await asyncio.to_thread(
+        deadline = time.monotonic() + (timeout if required else min(timeout, _SOCKET_TIMEOUT))
+        while (remaining := deadline - time.monotonic()) > 0:
+            history = asyncio.to_thread(
                 backend.get_history,
                 self.session_name,
                 self.window_name,
@@ -1357,6 +1554,29 @@ class ClaudeCodeProvider(BaseProvider):
                 join_wrapped=True,
                 input_pane=True,
             )
+            if required:
+                output = await history
+            else:
+                # A slow pane read must not extend the optional socket probe.
+                try:
+                    output = await asyncio.wait_for(history, remaining)
+                except TimeoutError:
+                    break
+                except (
+                    LibTmuxException,
+                    OSError,
+                    RuntimeError,
+                    TerminalBackendError,
+                    ValueError,
+                ) as exc:
+                    # tmux raises TmuxLookupError (RuntimeError) for a failed listing
+                    # and ValueError for a missing pane. Either leaves the version unknown.
+                    logger.warning(
+                        "Could not read the Claude Code version for %s, using paste: %s",
+                        self.terminal_id,
+                        type(exc).__name__,
+                    )
+                    return await asyncio.to_thread(self._disable_socket_for_launch, profile)
             for line in output.splitlines():
                 prefix, _, result = line.partition(" ")
                 if prefix != marker:
@@ -1364,12 +1584,18 @@ class ClaudeCodeProvider(BaseProvider):
                 version_text, _, active = result.partition(" ")
                 version = re.match(r"(\d+)\.(\d+)\.(\d+)\b", version_text)
                 if not version:
-                    raise ProviderError(unreadable)
+                    if required:
+                        raise ProviderError(unreadable)
+                    logger.warning(
+                        "Unreadable Claude Code version for %s, using paste", self.terminal_id
+                    )
+                    return await asyncio.to_thread(self._disable_socket_for_launch, profile)
+                cli_version = tuple(map(int, version.groups()))
                 for flag, (name, setting) in overrides.items():
                     if flag in active:
                         raise ProviderError(f"{setting} is overridden by {name} in the launch pane")
                 for setting, minimum in required.items():
-                    if tuple(map(int, version.groups())) < minimum:
+                    if cli_version < minimum:
                         floor = ".".join(map(str, minimum))
                         raise ProviderError(f"{setting} requires Claude Code {floor} or later")
                 for flag, name in model_switches.items():
@@ -1378,9 +1604,19 @@ class ClaudeCodeProvider(BaseProvider):
                             "%s in the launch pane disables prompt caching for its model family",
                             name,
                         )
-                return
-            await asyncio.sleep(0.1)
-        raise ProviderError(unreadable)
+                if check_socket and cli_version < (2, 1, 224):
+                    logger.info(
+                        "Claude Code %s for %s is too old for the inbox socket, using paste",
+                        version.group(),
+                        self.terminal_id,
+                    )
+                    return await asyncio.to_thread(self._disable_socket_for_launch, profile)
+                return command
+            await asyncio.sleep(min(0.1, deadline - time.monotonic()))
+        if required:
+            raise ProviderError(unreadable)
+        logger.warning("Claude Code version probe timed out for %s, using paste", self.terminal_id)
+        return await asyncio.to_thread(self._disable_socket_for_launch, profile)
 
     @staticmethod
     def _command_args(command: Optional[str]) -> List[str]:
@@ -2015,20 +2251,32 @@ class ClaudeCodeProvider(BaseProvider):
 
             await asyncio.sleep(1.0)
 
-    async def _prepare_telemetry(self, profile: Optional["AgentProfile"]) -> Optional[str]:
-        """This launch's private settings file, or None. Telemetry never fails a launch."""
-        hook, pane = self._stop_hook_workplace, (self.session_name, self.window_name)
+    async def _prepare_telemetry(
+        self, profile: Optional["AgentProfile"], base_settings: Optional[str]
+    ) -> Optional[str]:
+        """Keep the launch settings whether or not the shell accepts telemetry.
+
+        :param profile: The profile loaded for this launch.
+        :param base_settings: Inline JSON for the Stop hook and supported inbox socket.
+        :returns: The private settings path, or None to keep the inline settings.
+        """
+        pane = (self.session_name, self.window_name)
         return await telemetry_launch.prepare_claude(
             self.terminal_id,
             self._agent_profile,
             lambda: get_backend().get_pane_shell(*pane),
             lambda: get_backend().get_pane_working_directory(*pane),
             contained=profile is not None and profile.container is not None,
-            base_settings=stop_hook_settings(hook) if hook else None,
+            base_settings=base_settings,
         )
 
     async def initialize(self) -> bool:
-        """Initialize Claude Code provider by starting claude command."""
+        """Start Claude Code and wait for its first ready screen.
+
+        :returns: True when the CLI is ready.
+        :raises TimeoutError: The shell or CLI failed to initialize in time.
+        :raises ProviderError: The launch profile or required controls are invalid.
+        """
         from cli_agent_orchestrator.services.status_monitor import status_monitor
 
         # Load the profile once so the per-profile provider_init_timeout override
@@ -2050,10 +2298,9 @@ class ClaudeCodeProvider(BaseProvider):
         if get_backend().foreground_shows_start:
             self._launch_shell = await asyncio.to_thread(self._read_pane_command)
 
-        self._telemetry_settings = await self._prepare_telemetry(profile)
         # Build properly escaped command string
-        command = self._build_claude_command(profile)
-        await self._check_context_launch(command, init_timeout)
+        command = await asyncio.to_thread(self._build_claude_command, profile)
+        command = await self._check_context_launch(command, init_timeout, profile)
 
         # Prevent the bypass permissions dialog from appearing (settings-based
         # fix), but only when this command can show it, and never by replacing a
@@ -2061,9 +2308,6 @@ class ClaudeCodeProvider(BaseProvider):
         # This does blocking file I/O (~/.claude/settings.json read+write)
         # directly on the event loop this coroutine runs on -- small in
         # practice, but offloaded for the same reason as the calls below (#451).
-        # Not exhaustive: wait_for_shell's own backend polling, _load_profile(),
-        # and _build_claude_command's temp-file I/O above/below are still
-        # loop-side -- tens of ms each, not the multi-second pileup #451 fixes.
         if self._command_bypasses_permissions(command):
             await asyncio.to_thread(self._ensure_skip_bypass_prompt_setting)
 
@@ -2074,11 +2318,18 @@ class ClaudeCodeProvider(BaseProvider):
         # single subprocess exec can't add to the same event-loop-blocking
         # pileup under concurrent session creation.
         # Keep the telemetry shell step out of the context and permission checks.
+        unset, separator, invocation = command.partition("; ")
+        args = shlex.split(invocation)
+        base_settings = args[-1] if args[-2:-1] == ["--settings"] else None
+        telemetry_settings = await self._prepare_telemetry(profile, base_settings)
         launch_command = command
-        if self._telemetry_settings:
-            unset, separator, invocation = command.partition("; ")
+        if telemetry_settings:
+            if base_settings:
+                args[-1] = telemetry_settings
+            else:
+                args.extend(["--settings", telemetry_settings])
             telemetry_check = telemetry_launch.check_line(self.terminal_id)
-            launch_command = f"{unset}{separator}{telemetry_check}{invocation}"
+            launch_command = f"{unset}{separator}{telemetry_check}{shlex.join(args)}"
         status_monitor.notify_input_sent(self.terminal_id)
         await asyncio.to_thread(
             get_backend().send_keys, self.session_name, self.window_name, launch_command
@@ -2146,7 +2397,7 @@ class ClaudeCodeProvider(BaseProvider):
         await self.wait_until_input_ready()
 
         await asyncio.to_thread(self._share_launch_shell_with_input_guard)
-        if self._telemetry_settings:
+        if telemetry_settings:
             await telemetry_launch.settle(self.terminal_id, self._agent_profile)
 
         self._initialized = True
@@ -3277,6 +3528,12 @@ class ClaudeCodeProvider(BaseProvider):
     def cleanup(self) -> None:
         """Clean up Claude Code provider."""
         self._initialized = False
+        if self._messaging_socket_path:
+            try:
+                self._messaging_socket_path.unlink(missing_ok=True)
+            except OSError as exc:
+                logger.warning("Could not remove Claude Code socket: %s", exc)
+            self._messaging_socket_path = None
         # Remove temp files created during initialization
         tmp_dir = CAO_HOME_DIR / "tmp"
         for suffix in (".prompt", ".mcp.json"):

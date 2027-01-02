@@ -2,7 +2,15 @@
 
 ## Overview
 
-When an agent calls the `send_message` tool with a `receiver_id` and a `message`, the message is queued in the database and delivered to the target terminal's input area as a bracketed paste. On the tmux backend, how the bracketing is applied depends on the host's tmux version (issue #413):
+CAO queues each `send_message` in the database. A live [Claude Code inbox socket](claude-code.md#local-inbox-socket)
+can receive it while the operator types. If connection fails before the first write,
+CAO checks for recent typing and a possible draft again before falling back to paste.
+Once a socket write starts, CAO never repeats the message or presses Enter for it,
+even after a timeout. Claude Code may still process the message later.
+
+All other providers use terminal paste. Claude Code also uses terminal paste in
+containers, on versions before 2.1.224 or when launched without a private socket.
+The host's tmux version determines how CAO brackets the paste (issue #413).
 
 - **tmux < 3.7**: CAO wraps the buffer in hand-crafted `ESC [200~` / `ESC [201~` markers and pastes with `paste-buffer -r`. This guarantees bracketed framing even for TUIs that never enable bracketed paste mode (DECSET 2004) themselves — e.g. kiro-cli — so multi-line messages arrive as one input.
 - **tmux >= 3.7**: pasted buffer content passes through `vis(3)` sanitization (hardening against bracket-end injection), so hand-crafted markers would render as literal `^[[200~` garbage. CAO loads only the raw message bytes and pastes with `paste-buffer -p`; tmux emits genuine markers conditionally on the pane's DECSET 2004 state. TUIs that never enable 2004 receive raw text and multi-line content submits per line — tmux-sanctioned semantics with no workaround short of `paste-buffer -S`, which CAO refuses because it bypasses the sanitization.
@@ -14,7 +22,7 @@ Delivery has four main paths:
 3. **OpenCode poller**: every `INBOX_POLLING_INTERVAL` (5s) attempts delivery for OpenCode terminals that have pending messages
 4. **Reconciliation sweep**: every `INBOX_RECONCILE_INTERVAL` (30s) attempts delivery for messages the other paths missed (see [Reconciliation Sweep](#reconciliation-sweep))
 
-A few other callers start a delivery attempt too, such as the delegation callback service for the replies it forwards and the herdr TUI inbox service's settle retries. All of them converge on `InboxService.deliver_pending()`, which gates delivery based on terminal status and, on tmux, holds it [while a person types](#while-a-person-types). One call types at most one text: the oldest PENDING message, or, on some terminals, several waiting messages together (see [Messages Typed Together](#messages-typed-together)).
+A few other callers start a delivery attempt too, such as the delegation callback service for the replies it forwards and the herdr TUI inbox service's settle retries. All of them converge on `InboxService.deliver_pending()`, which checks terminal status and holds tmux pastes [while a person types](#while-a-person-types). One call delivers the oldest PENDING message or, on some terminals, several waiting messages together (see [Messages Typed Together](#messages-typed-together)).
 
 ### One Delivery at a Time per Terminal
 
@@ -85,9 +93,11 @@ The send itself (`dispatch_input`) has its own guard, the WAITING_USER_ANSWER gu
 
 On the herdr backends that status is herdr's own agent state, not a reading of the screen, and herdr has reported `idle` and `done` with a Claude Code dialog open. So before typing an orchestrated message (inbox, assign, handoff) into a terminal whose provider sets `blocks_orchestrated_input_while_waiting_user_answer` and implements `shows_user_answer_dialog`, CAO reads the visible pane once and asks the provider whether a dialog is on screen. If the provider sees a dialog, the send is refused with the same error type and reason as a send in WAITING_USER_ANSWER (issue #896). Today only Claude Code implements the check, with the detection its buffer-path status uses on tmux; the other providers that set the flag inherit a method that cannot tell, and their panes are not read. The cost is one pane read per delivery to such a terminal on herdr; tmux reads nothing extra. If the pane cannot be read (the read fails or comes back empty), what happens depends on whether a hold is on for that terminal, that is, whether the check has refused an inbox message there and has not seen a clear screen since (see below for when a hold ends or expires). With no hold, the check fails open: the input is typed on herdr's status, as it was before this check existed. While a hold is on, the check does not fail open: the last screen that CAO could read showed a dialog, so the input is refused as if the dialog were still on screen, until a read succeeds and shows no dialog.
 
-What a refusal by this pane check means depends on what was being sent. An inbox message is held: it goes back to PENDING and is delivered after the dialog is answered. An assign's first task and a handoff sent through `POST /terminals/{id}/input` are refused and CAO does not send them again: the assign is reported as not delivered, the input call returns HTTP 409, and the sender has to send again once the dialog is answered. A handoff that goes through `run-step` types into a terminal it has just created and waited on, and it sends without an orchestration type, so this check does not run for it.
+When the herdr pane check refuses input, CAO returns an inbox message to PENDING until someone answers the dialog. CAO reports a refused assignment as undelivered. A refused handoff through `POST /terminals/{id}/input` returns HTTP 409. If the `WAITING_USER_ANSWER` guard refuses an explicit handoff through `POST /terminals/run-step`, CAO returns HTTP 409. The response includes `kind: "waiting_user_answer"` and the live worker's `terminal_id`. CAO does not automatically retry refused assignments or handoffs.
 
-The refusal differs from the WAITING_USER_ANSWER one in its remedy. The terminal's reported status is still herdr's (`idle` or `completed`), so `GET /terminals/{id}` does not show the hold, and `answer_user_prompt`, which acts only on a terminal whose reported status is `waiting_user_answer`, refuses. The dialog has to be answered in the terminal itself, and the refusal text says so. The hold is visible only in the server log. The first refusal of a held inbox message writes three lines: `Native-status pane check held input to <terminal>` at INFO, `Failed to send input to terminal <terminal>` at ERROR, and `cannot take input yet` at WARNING. The retries while the dialog stays open repeat them at DEBUG, and one INFO line (`Native-status pane check released <terminal>`) marks the end.
+A pane-check refusal requires a different remedy from a `WAITING_USER_ANSWER` refusal. Answer the dialog in the terminal itself, as the refusal text directs. Herdr still reports `idle` or `completed`, so `GET /terminals/{id}` does not show the hold. The `answer_user_prompt` tool works only when the reported status is `waiting_user_answer`.
+
+Only the server log shows the hold. The first refusal of a held inbox message logs `Native-status pane check held input to <terminal>` at INFO, `Failed to send input to terminal <terminal>` at ERROR, and `cannot take input yet` at WARNING. The retries while the dialog stays open repeat them at DEBUG, and one INFO line (`Native-status pane check released <terminal>`) marks the end.
 
 A hold lasts until CAO reads a screen without a dialog. If the detection is wrong about a dialog (an agent reply that ends by quoting a dialog's footer can do it), an idle agent's screen does not change by itself, so the message and the ones queued behind it wait until someone types into that terminal. CAO never delivers a held message because time has passed: the text would go into the dialog if there is one. Instead, a hold that has lasted 10 minutes writes one WARNING, `Native-status pane check has held input to <terminal> for <n> minutes`. When you see it, look at the pane and type into it to clear the dialog. If the pane cannot be read at that moment, the warning says so; the hold then ends after a read succeeds and shows no dialog. Set `CAO_INBOX_HOLD_WARNING_MINUTES` before starting `cao-server` to change the 10 minutes; a value that is not a positive number is ignored. The warning is written by a delivery retry, also while the agent's status reads as busy, so it can come up to one sweep (normally 30s) late. The start time is kept in memory only: after a `cao-server` restart, a hold that is still on is logged as a new one and timed again from zero, so it can warn a second time.
 
@@ -118,7 +128,7 @@ A retry of the message in the hold continues it with the same start time, howeve
 
 ## While a Person Types
 
-On the tmux backend, a message waits while a person types in the receiver's window. CAO delivers a message by typing it into the agent's input box and pressing Enter. If the box held a person's unsent text, the message would join it, and the Enter would submit both as one prompt.
+On tmux, a paste waits while a person types in the receiver's window. Otherwise the paste and Enter could submit both texts as one prompt. Socket delivery leaves the input box untouched.
 
 Before CAO types, it asks tmux whether a client that shows the receiver's pane sent input in the last 60 seconds. A browser terminal is such a client too. If one did, CAO reads the input box:
 
@@ -236,9 +246,11 @@ The first task of an `assign` and the message of a `handoff` do not go through t
 
 ## Submit Confirmation
 
-A delivery is a bracketed paste, a fixed per-provider delay, then Enter. The delay only guesses when the TUI is ready; when it guesses wrong the TUI swallows the Enter and the message sits unsubmitted in the composer while the terminal still reads IDLE (issue #78). Nothing raises, and the message is already DELIVERED, so without a check the sender waits forever and the next message is pasted on top of the first.
+For terminal delivery, CAO uses bracketed paste, waits for the provider's submit delay, then presses Enter. If the TUI is still busy, it can swallow Enter and leave the message in the composer while the terminal reads IDLE (issue #78). CAO has already marked the message DELIVERED. Without a check, the next paste could land on top of it.
 
-After each paste the inbox therefore waits for evidence that the receiver began processing **this** delivery: a PROCESSING / COMPLETED / WAITING_USER_ANSWER status whose output-generation stamp is newer than the dispatch boundary (a status latched from the previous turn does not count). The dispatch boundary is the output generation sampled inside `dispatch_input` just before any key reaches the pane, and the status stamp is read from the same output generation.
+For a [Claude Code inbox socket](claude-code.md#local-inbox-socket) delivery, CAO writes one newline-delimited JSON frame without touching the TUI composer.
+
+For both paths, the inbox waits for evidence that the receiver began processing **this** delivery. A PROCESSING, COMPLETED or WAITING_USER_ANSWER status counts only if its output generation is newer than the dispatch boundary. `dispatch_input` samples that boundary just before the paste or socket write. A status from the previous turn does not count.
 
 **The rule.** The output generation is a per-terminal counter. For a provider read from the screen, it advances each time a chunk of terminal output arrives that changes the text of a screen row. A chunk that changes no row, such as the terminal-mode codes an idle Antigravity CLI repeats every two seconds, does not advance it. For a provider read from raw output, every chunk advances it.
 
@@ -255,22 +267,25 @@ A chunk whose rows to read hold more cells than the comparison budget (a scroll,
 
 The inbox holds the terminal's delivery lock while it waits, so the next message for the same terminal is not sent until the wait ends.
 
-If no evidence arrives within `INBOX_SUBMIT_CONFIRM_TIMEOUT` (8s) the recovery runs, up to `INBOX_SUBMIT_MAX_RESUBMITS` (2) times. The recovery first reads the provider's composer, the editable input box of its TUI:
+If no evidence arrives within `INBOX_SUBMIT_CONFIRM_TIMEOUT` (8s), CAO checks how it sent the message. Only terminal pastes can trigger recovery in the composer, up to `INBOX_SUBMIT_MAX_RESUBMITS` (2) times.
 
-| Provider can... | Recovery |
-|-----------------|----------|
-| read its composer and the text is still there (antigravity_cli, codex, claude_code, cursor_cli, kiro_cli, qwen_cli) | bare Enter |
-| match the entire draft in [OMP's band or box](omp-cli.md#inbox-recovery) or [Kimi Code's box](#unconfirmed-kimi-code-messages) | bare Enter |
-| read its composer holding only one collapsed paste, of exactly the size of the text, after several messages were [typed together](#messages-typed-together) | bare Enter, once |
-| read its composer as exactly empty, and it has a direct status probe without requiring a whole-draft match (no current provider) | full re-send |
-| read its composer holding anything else, such as another collapsed paste (`[Pasted text #4 +299 lines]`) or other text | nothing is sent; the drop is logged |
-| not read its composer (all other providers) | nothing is sent; the drop is logged |
+| Delivery or composer state | Recovery |
+|----------------------------|----------|
+| Claude Code inbox socket (`last_dispatch_used_socket` is true) | CAO sends nothing and never reads the composer. A held frame can still run later. Any composer text is the operator's draft. |
+| The composer still holds the text (antigravity_cli, codex, claude_code **terminal paste only**, cursor_cli, kiro_cli, qwen_cli) | bare Enter |
+| The entire draft matches the message in [OMP's band or box](omp-cli.md#inbox-recovery) or [Kimi Code's box](#unconfirmed-kimi-code-messages) | bare Enter |
+| The composer holds only one collapsed paste, of exactly the size of the text, after several messages were [typed together](#messages-typed-together) | bare Enter, once |
+| The composer is empty and the provider has a direct status probe without requiring a whole-draft match (no current provider) | full re-send |
+| The composer holds anything else, such as another collapsed paste (`[Pasted text #4 +299 lines]`) or other text | CAO sends nothing and logs the drop. |
+| CAO cannot read the composer (all other providers) | CAO sends nothing and logs the drop. |
 
 Special keys, including every bare Enter above, are refused when the pane is back at its launch shell; the refused recovery is logged and the message stays `DELIVERED`. Only claude_code, codex, kiro_cli, omp, opencode_cli and vibe record their launch shell, so other providers have no such check. claude_code records it only when a running Claude Code shows another process name than the shell did before the launch. If `claude` is a bash script that starts the real program without `exec` in a bash pane, the names are the same and the terminal has no check ([details](claude-code.md#after-claude-code-exits)).
 
 A full re-send is never attempted unless the composer reads as exactly empty: otherwise it could paste a second copy on top of the first and submit both.
 
-A new worker's first task (`assign`, `handoff`) is never pasted again onto a box that reads as holding something, or that was seen holding something on an earlier attempt. A box holding one collapsed paste at least as large as the task gets one bare Enter on the first attempt, behind the same dialog guard as the other bare Enter. If the task still does not start, it is reported as `task_not_started`: the report says the box held something, and asks the caller to clear it when the worker is kept. A provider that is gone by then (ERROR, or its pane back at the shell) is reported as `provider_exited_after_dispatch` instead: the task's effect is unknown. Of these two signs, only the pane back at the shell refuses the bare Enter. On ERROR it is still sent, because a live CLI can read ERROR after a lost Enter (issue #2166). Known limit: a box that cannot be read keeps the first task's full re-send, because stopping it would lose recoveries that work today. It may paste a second copy when only the Enter was lost.
+The same socket rule applies to a new worker's first `assign` or `handoff` task. Recovery never reads the composer, presses Enter or resends the task after a socket write.
+
+For terminal paste, a worker's first task is never pasted again onto a box that reads as holding something, or that was seen holding something on an earlier attempt. A box holding one collapsed paste at least as large as the task gets one bare Enter on the first attempt, behind the same dialog guard as the other bare Enter. If the task still does not start, it is reported as `task_not_started`: the report says the box held something, and asks the caller to clear it when the worker is kept. A provider that is gone by then (ERROR, or its pane back at the shell) is reported as `provider_exited_after_dispatch` instead: the task's effect is unknown. Of these two signs, only the pane back at the shell refuses the bare Enter. On ERROR it is still sent, because a live CLI can read ERROR after a lost Enter (issue #2166). Known limit: a box that cannot be read keeps the first task's full re-send, because stopping it would lose recoveries that work today. It may paste a second copy when only the Enter was lost.
 
 A direct status probe is a live read of the pane that does not depend on the cached status. A provider that has one (kimi_cli, opencode_cli, mcode) is probed before either recovery, and a receiver found already working counts as confirmed with nothing sent.
 
@@ -278,11 +293,13 @@ The providers with no composer reader are copilot_cli, grok_cli, hermes, mcode, 
 
 The `WAITING_USER_ANSWER` guard protects dialogs from both recovery paths (issue #896). A full re-send uses the guard in `dispatch_input`. The bare-Enter path checks the same guard before sending Enter, and on herdr the pane check under Standard Delivery too. It skips the key when the receiver is waiting on a prompt and the provider sets `blocks_orchestrated_input_while_waiting_user_answer`. No composer is read on the recorded dialog captures for Antigravity CLI, Claude Code, Codex, OMP, and Qwen Code. The guard also covers a dialog that leaves the composer visible. Cursor CLI does not set that property, so its composer reader protects dialogs instead: it reads no composer on the recorded trust dialog and pickers, or below an approval prompt that CAO recognizes.
 
-Cost: a healthy delivery pays one or two status reads. A dropped one holds **that terminal's** delivery lock for the first wait plus one more wait per recovery actually sent (up to 24s with the defaults). Other terminals are not affected: each delivery runs on its own worker thread, and the sweeps fan out. `POST /terminals/{id}/inbox/messages` answers once the paste has reached the pane (bounded by `INBOX_IMMEDIATE_DELIVERY_WAIT`, 5s, or by `INBOX_DELIVERY_OUTCOME_WAIT`, 45s, when the client sets `wait_for_outcome=true`), not after the confirmation.
+A healthy delivery takes one or two status reads. A dropped delivery holds **that terminal's** delivery lock for the first wait and one wait per recovery attempt (up to 24s by default). Other terminals can still receive messages because each delivery runs on its own worker thread.
+
+`POST /terminals/{id}/inbox/messages` answers when the send returns, before confirmation. The request waits up to `INBOX_IMMEDIATE_DELIVERY_WAIT` (5s) by default. With `wait_for_outcome=true`, it waits up to `INBOX_DELIVERY_OUTCOME_WAIT` (45s).
 
 The confirmation does not run in three cases:
 
-- **The setting is off.** Set `CAO_INBOX_SUBMIT_CONFIRMATION=false` before starting `cao-server` to turn the confirmation off; each delivery is then paste, Enter, done, as before #78, and only the next message waits (see below).
+- **The setting is off.** Set `CAO_INBOX_SUBMIT_CONFIRMATION=false` before starting `cao-server` to turn the confirmation off. Only the next message waits (see below).
 - **Eager deliveries** (see below). The receiver was already PROCESSING when the message was sent, or in WAITING_USER_ANSWER on a provider that does not set `blocks_orchestrated_input_while_waiting_user_answer` (a provider that sets it has the message held as PENDING instead). A status that left the ready state therefore proves nothing.
 - **The herdr TUI backend.** Its inbox service delivers on herdr events from its asyncio event loop, and the blocking wait would stall event handling for the whole session. The skip is per backend, so it applies to every delivery there, including the immediate attempt and the sweeps. The Herdr app backend delivers on a worker thread and does run the confirmation.
 
@@ -348,7 +365,9 @@ export CAO_EAGER_INBOX_DELIVERY=true
 cao-server
 ```
 
-When disabled (default), delivery behavior is unchanged -- messages wait for IDLE or COMPLETED.
+By default, messages wait for IDLE or COMPLETED. Even with eager delivery enabled,
+CAO defers delivery during PROCESSING if another caller is waiting for an answer.
+It also defers a message that opens a wait of its own while the receiver has an open wait.
 
 ### Two-Flag Gate
 

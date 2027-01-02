@@ -109,6 +109,19 @@ def _check_then_deliver(pane):
 ORDERS = pytest.mark.parametrize("idle", [_deliver_then_check, _check_then_deliver])
 
 
+@pytest.mark.parametrize("sender, question", [(X, False), (C, True)])
+def test_eager_delivery_preserves_open_answer(pane, monkeypatch, sender, question):
+    """Neither another caller nor a new question may take over the current answer."""
+    monkeypatch.setattr(inbox_module, "EAGER_INBOX_DELIVERY", True)
+    _ask(C, "first")
+    # Queue both before the first delivery so a second question opens its own wait.
+    _ask(sender, "next", expect_reply=question)
+    assert pane.box.deliver_pending(S) == 1
+    pane.works()
+    assert pane.box.deliver_pending(S) == inbox_module.DELIVERY_DEFERRED
+    assert pane.typed == [(S, "first")]
+
+
 @ORDERS
 @pytest.mark.parametrize("callers", [(C, X), (X, C), (C, X, Y), (C, C), (X, X, C)])
 def test_each_question_gets_its_own_answer(pane, idle, callers):

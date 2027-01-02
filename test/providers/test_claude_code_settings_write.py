@@ -81,16 +81,23 @@ def _run_initialize(
     root: bool = False,
     terminal_id: str = "t1781",
 ) -> _Launch:
-    """Run ``initialize()`` once with only the terminal and the waits faked."""
-    sent: list[str] = []
+    """Run one launch with a pane that immediately confirms socket support.
+
+    :param profile: Agent settings for this launch.
+    :param allowed_tools: Launch tool grants.
+    :param root: Simulate a root user.
+    :param terminal_id: Terminal identifier.
+    :returns: The command after the version probe and the initialization result.
+    """
     backend = MagicMock()
-    backend.send_keys.side_effect = lambda _s, _w, command: sent.append(command)
+    backend.get_history.return_value = "CAO_CONTEXT_12345678 2.1.358"
     provider = ClaudeCodeProvider(
         terminal_id, "sess", "win", "agent-x" if profile else None, allowed_tools=allowed_tools
     )
     euid = (lambda: 0) if root else (lambda: 1000)
     with (
         patch("cli_agent_orchestrator.backends.registry._backend", backend),
+        patch(f"{_CC}.uuid4", return_value=MagicMock(hex="12345678")),
         patch(f"{_CC}.wait_for_shell", return_value=True),
         patch(f"{_CC}.wait_until_status", return_value=True),
         patch.object(ClaudeCodeProvider, "_handle_startup_prompts"),
@@ -99,6 +106,7 @@ def _run_initialize(
         patch(f"{_CC}.os.geteuid", euid, create=True),
     ):
         result = asyncio.run(provider.initialize())
+    sent = [c.args[2] for c in backend.send_keys.call_args_list if "CAO_CONTEXT_" not in c.args[2]]
     assert len(sent) == 1, "the launch command must be sent exactly once"
     return _Launch(sent[0], result)
 

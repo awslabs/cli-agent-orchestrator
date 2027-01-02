@@ -29,6 +29,7 @@ HOOK = '{"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "stop"}]}]
 FAKE = Path(__file__).with_name("fake_claude.py")
 # What it gets as settings, a file or a text, goes to $SEEN. Only words that every shell has.
 CLAUDE = """#!/bin/sh
+if [ "$1" = --version ]; then echo "$TEST_VERSION"; exit 0; fi
 while [ $# -gt 0 ]; do [ "$1" = --settings ] && last=$2; shift; done
 if [ -f "$last" ]; then read -r last < "$last" || :; fi
 echo "$last" > "$SEEN"
@@ -37,6 +38,12 @@ echo "$last" > "$SEEN"
 
 @pytest.fixture
 def home(tmp_path, monkeypatch):
+    """Isolate the launch from the host CLI, settings and socket directory.
+
+    :param tmp_path: Temporary root for the fake CLI and both homes.
+    :param monkeypatch: Redirect the launch paths and disable the optional inbox by default.
+    :returns: The temporary root.
+    """
     cao, user, work = tmp_path / "cao", tmp_path / "user", tmp_path / "user/work"
     for folder in (cao, user / ".claude", work / ".claude"):
         folder.mkdir(parents=True)
@@ -47,9 +54,10 @@ def home(tmp_path, monkeypatch):
     odd.symlink_to(user)
     monkeypatch.setattr(telemetry.Path, "home", lambda: odd)
     monkeypatch.setattr(claude_code, "stop_hook_settings", lambda name: HOOK)
+    monkeypatch.setattr(claude_code, "_prepare_socket", lambda _: None)
     tools = tmp_path / "bin"
     tools.mkdir()
-    for name in ("env", "sed", "grep", "awk", "mv"):
+    for name in ("env", "sed", "grep", "awk", "mv", "sh"):
         (tools / name).symlink_to(shutil.which(name))
     (tools / "claude").write_text(CLAUDE)
     (tools / "claude").chmod(0o700)
@@ -98,9 +106,15 @@ def said():
 
 
 async def launch(home, hook=None, shell="bash", start_up=None, *, pane=None, **variables):
-    """Run the provider's real ``initialize``, with the line that it types in a real shell.
+    """Run the provider's version probe and launch command in a real shell.
 
-    Returns that line, and what Claude Code got as settings. ``start_up``: the shell's own file.
+    :param home: Isolated root with a fake Claude executable.
+    :param hook: Workplace for the optional Stop hook.
+    :param shell: Name of the launch shell.
+    :param start_up: Optional shell startup commands.
+    :param pane: Backend double for observing the launch.
+    :param variables: Extra shell environment variables.
+    :returns: The launch line and the settings Claude received.
     """
     if pane is None:
         pane = MagicMock()
@@ -118,9 +132,16 @@ async def launch(home, hook=None, shell="bash", start_up=None, *, pane=None, **v
         command.append("-i")
 
     def type_in(session, window, line):
+        """Expose shell output to the provider's pane probe.
+
+        :param session: Target session name.
+        :param window: Target window name.
+        :param line: Command sent by the provider.
+        """
         run = [*command, "-c", line]
         done = subprocess.run(run, env=environment, capture_output=True, text=True, timeout=30)
         assert done.returncode == 0 and "PLANT" not in done.stdout + done.stderr
+        pane.get_history.return_value = done.stdout
 
     pane.send_keys.side_effect = type_in
     provider = claude_code.ClaudeCodeProvider(AGENT, "s", "w", stop_hook_workplace=hook)
@@ -206,6 +227,32 @@ async def test_on_from_the_launch_to_the_file(on, monkeypatch):
     for file in (on / "cao").rglob("*"):  # The key was only in that one file.
         assert file.is_dir() or key not in file.read_text(), file
     assert key not in command
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("proxy", ["", "example.invalid"])
+@pytest.mark.parametrize("version", ["2.1.223", "2.1.224"])
+async def test_socket_and_stop_hook_survive_telemetry_shell_check(
+    running, monkeypatch, proxy, version
+):
+    """Keep the inbox and hook in both private files the shell can select.
+
+    :param running: Isolated home with a telemetry receiver.
+    :param monkeypatch: Reserve a deterministic socket path.
+    :param proxy: A proxy blocks the telemetry route in the launch shell.
+    :param version: The last unsupported or first supported inbox version.
+    """
+    path = running / "worker.sock"
+    monkeypatch.setattr(claude_code, "_prepare_socket", lambda _: path)
+    command, got = await launch(running, hook="demo", http_proxy=proxy, TEST_VERSION=version)
+    assert command.count("--settings ") == 1
+    assert ("--messaging-socket-path" in command) == (version == "2.1.224")
+    assert got["hooks"] == json.loads(HOOK)["hooks"]
+    if version == "2.1.224":
+        assert got["crossSessionInbound"] == "accept"
+    else:
+        assert "crossSessionInbound" not in got
+    assert ("env" in got) == (not proxy)
 
 
 @pytest.mark.asyncio
