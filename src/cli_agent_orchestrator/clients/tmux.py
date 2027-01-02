@@ -2563,9 +2563,11 @@ class TmuxClient:
         ``None`` is the only "positively gone" answer here: it means the hinted
         session does not exist, so no pane inside it can carry the id.
 
-        Libtmux's ``Server.sessions`` swallows ``(LibTmuxException, OSError)``
-        and returns an empty ``QueryList``, which would make a failed
-        ``list-sessions`` look identical to a dead server or gone session. Check
+        In libtmux 0.70.0, ``Server.sessions`` swallows
+        ``(LibTmuxException, OSError)`` (re-raising ``TmuxCommandTimeout``, not
+        ``ValueError``) and returns an empty ``QueryList``, which would make a
+        failed ``list-sessions`` look identical to a dead server or gone session.
+        (``Session.windows`` does not swallow exceptions.) Check
         ``_list_session_names_strict`` first (and re-check if libtmux comes back
         empty for a name tmux just listed) so a listing failure fails closed.
 
@@ -2887,10 +2889,11 @@ class TmuxClient:
         tell" reaching it as False is precisely how rows get dropped from under a
         live session (#498).
 
-        Why this does NOT go through ``self.server.sessions``: libtmux's
-        ``Server.sessions`` property wraps its ``list-sessions`` fetch in a bare
-        ``try/except Exception: pass`` and returns whatever it collected. A
-        transient socket or tmux failure therefore yields an EMPTY QueryList,
+        Why this does NOT go through ``self.server.sessions``: in libtmux
+        0.70.0, ``Server.sessions`` swallows ``(LibTmuxException, OSError)``
+        (re-raising ``TmuxCommandTimeout``, not ``ValueError``) and returns an
+        empty ``QueryList``. (``Session.windows`` does not swallow exceptions.)
+        A transient socket or tmux failure therefore yields an EMPTY QueryList,
         indistinguishable from a server with no sessions, and the lookup on it
         reports a clean absence. Any strict check built on that property fails
         OPEN by construction, no matter how its own exceptions are handled. So we
@@ -2971,10 +2974,12 @@ class TmuxClient:
     def _list_session_names_strict(self, description: str) -> List[str]:
         """List live tmux session names, returning ``[]`` only on confirmed no-server.
 
-        Uses ``Server.cmd`` directly because libtmux's ``Server.sessions``
-        swallows ``(LibTmuxException, OSError)`` and returns an empty
-        ``QueryList``. Raises ``TmuxLookupError`` whenever ``list-sessions``
-        fails without positive evidence that no server is listening.
+        Uses ``Server.cmd`` directly because in libtmux 0.70.0,
+        ``Server.sessions`` swallows ``(LibTmuxException, OSError)``
+        (re-raising ``TmuxCommandTimeout``, not ``ValueError``) and returns an
+        empty ``QueryList``. (``Session.windows`` does not swallow exceptions.)
+        Raises ``TmuxLookupError`` whenever ``list-sessions`` fails without
+        positive evidence that no server is listening.
         """
         result = self.server.cmd("list-sessions", "-F", "#{session_name}")
 
