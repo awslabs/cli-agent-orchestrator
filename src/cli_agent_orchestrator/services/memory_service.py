@@ -16,6 +16,7 @@ from datetime import datetime, timezone
 from itertools import islice, product
 from pathlib import Path
 from typing import (
+    IO,
     TYPE_CHECKING,
     Any,
     Callable,
@@ -57,6 +58,12 @@ from cli_agent_orchestrator.services.memory_kind import (
     read_kind,
     set_kind,
     validate_kind,
+)
+from cli_agent_orchestrator.services.memory_state import (
+    HEADING_LENGTH,
+    current_wiki,
+    keep_whole,
+    state_entries,
 )
 from cli_agent_orchestrator.services.vault.binding import VaultBinding
 from cli_agent_orchestrator.services.vault.identity import is_cao_key
@@ -340,22 +347,35 @@ class MemoryNoteBusyError(RuntimeError):
     pass
 
 
+def _read_note(path: Path) -> str:
+    """The note's text, or nothing: one unreadable file must not fail a whole search."""
+    try:
+        return path.read_text(encoding="utf-8")
+    except (OSError, UnicodeError) as error:
+        logger.warning("Skipped an unreadable note: %s (%s)", path, type(error).__name__)
+        return ""
+
+
+def _take_topic_lock(lock_fd: IO[str], wiki_path: Path) -> None:
+    deadline = time.monotonic() + MEMORY_FORGET_LOCK_TIMEOUT_SECONDS
+    while True:
+        try:
+            fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return
+        except BlockingIOError:
+            if time.monotonic() >= deadline:
+                raise MemoryNoteBusyError(
+                    f"Memory note {wiki_path.stem!r} is busy; try again shortly."
+                ) from None
+            time.sleep(_TOPIC_LOCK_POLL_INTERVAL_SECONDS)
+
+
 @contextmanager
 def _topic_lock(wiki_path: Path) -> Iterator[None]:
     wiki_path.parent.mkdir(parents=True, exist_ok=True)
     lock_fd = open(wiki_path.parent / f".{wiki_path.stem}.lock", "w")
     try:
-        deadline = time.monotonic() + MEMORY_FORGET_LOCK_TIMEOUT_SECONDS
-        while True:
-            try:
-                fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                break
-            except BlockingIOError:
-                if time.monotonic() >= deadline:
-                    raise MemoryNoteBusyError(
-                        f"Memory note {wiki_path.stem!r} is busy; try again shortly."
-                    ) from None
-                time.sleep(_TOPIC_LOCK_POLL_INTERVAL_SECONDS)
+        _take_topic_lock(lock_fd, wiki_path)
         yield
     finally:
         try:
@@ -1309,6 +1329,7 @@ class MemoryService:
         _allow_provider_import: bool = False,
         _background_compile: bool = True,
         _exact_key: bool = False,
+        _replace_note: bool = False,
     ) -> Memory:
         """Store or update a memory. Upserts wiki file + index.md.
 
@@ -1338,6 +1359,9 @@ class MemoryService:
         ``_background_compile=False`` leaves out the LLM compile. A caller whose event loop
         ends with this call (``asyncio.run``) needs it: the loop would cancel the compile
         while its CLI is starting, and Python 3.12 then waits forever.
+
+        ``_replace_note=True`` saves a new note in place of the native note with this key.
+        The old note, its history and its records go only when the new file is in place.
         """
         key, scope_id, tags = self._validate_store_request(
             content,
@@ -1368,10 +1392,15 @@ class MemoryService:
         )
         from cli_agent_orchestrator.services.vault.config import read_again
 
+        mapped_meanwhile = (
+            f"{key!r} was not saved: its scope was mapped to a vault meanwhile. Save it again."
+        )
         vault_config = get_vault_config()
         if vault_config.enabled:
             scope_binding = resolve(scope, scope_id, vault_config=vault_config)
             if isinstance(scope_binding, VaultBinding):
+                if _replace_note:
+                    raise ValueError(mapped_meanwhile)
                 if kind is not None:
                     raise ValueError("vault-mapped memories do not support kind; omit kind")
                 if not _allow_provider_import and has_provider_import_tag(tags):
@@ -1456,6 +1485,9 @@ class MemoryService:
             MemoryAppendEntry,
             append_section,
         )
+        from cli_agent_orchestrator.services.settings_service import (
+            is_memory_state_replace_enabled,
+        )
 
         wiki_path = self.get_wiki_path(scope, scope_id, key)
         wiki_path.parent.mkdir(parents=True, exist_ok=True)
@@ -1468,8 +1500,12 @@ class MemoryService:
         topic_lock_path = wiki_path.parent / f".{wiki_path.stem}.lock"
         topic_lock_fd = open(topic_lock_path, "w")
         replaced_version = False
+        note_replaced = False
         try:
-            fcntl.flock(topic_lock_fd, fcntl.LOCK_EX)
+            if _replace_note:
+                _take_topic_lock(topic_lock_fd, wiki_path)
+            else:
+                fcntl.flock(topic_lock_fd, fcntl.LOCK_EX)
             again = read_again.set(True)
             try:
                 vault_config = get_vault_config()
@@ -1478,13 +1514,11 @@ class MemoryService:
             if vault_config.enabled and isinstance(
                 resolve(scope, scope_id, vault_config=vault_config), VaultBinding
             ):
-                raise ValueError(
-                    f"{key!r} was not saved: its scope was mapped to a vault meanwhile. Save it again."
-                )
+                raise ValueError(mapped_meanwhile)
             approved_key = self._require_writable_key(key, approved_rule=_approved_rule)
 
             # Check if topic file already exists (upsert)
-            is_update = wiki_path.exists()
+            is_update = wiki_path.exists() and not _replace_note
             if not is_update and approved_key and kind == "ruling" and not ruling_fits(content):
                 raise ValueError(
                     "approved ruling must be one line, at most 300 characters after normalization"
@@ -1499,6 +1533,8 @@ class MemoryService:
             memory_id = str(uuid.uuid4())
             created_at = now
             previous_kind: Optional[str] = None
+            not_replaced = None
+            state_replace = is_memory_state_replace_enabled()
 
             if is_update:
                 # Read existing file to get original created_at and id from comment
@@ -1506,6 +1542,18 @@ class MemoryService:
                 previous_kind = read_kind(existing_content)
                 if kind is None and _restore_expected_content is None:
                     kind = previous_kind
+                elif (
+                    state_replace
+                    and kind == "state"
+                    and previous_kind != "state"
+                    and _restore_expected_content is None
+                ):  # As a state note it would hide all its entries but the newest.
+                    kind = previous_kind
+                    not_replaced = (
+                        f"Not replaced: this note has {f'kind {kind}' if kind else 'no kind'}, "
+                        "not state. The text was added as a new entry and the note keeps its "
+                        "kind. Save progress under a key of its own."
+                    )
                 if approved_key and kind == "ruling" and not ruling_fits(content):
                     raise ValueError(
                         "approved ruling must be one line, at most 300 characters after normalization"
@@ -1602,11 +1650,23 @@ class MemoryService:
                     existing_content += PROVIDER_IMPORT_MARKER + "\n"
             if kind is not None or (is_update and _restore_expected_content is not None):
                 existing_content = set_kind(existing_content, kind)
+            state_replace = state_replace and kind == "state"
+            if state_replace:
+                content = keep_whole(content)
             appended = append_section(
                 existing_content,
                 MemoryAppendEntry(content=content, occurred_at=occurred_at, now=now),
             )
             new_content = appended.content
+            timestamp = appended.section_at.strftime("%Y-%m-%dT%H:%M:%SZ")
+            same_state = False
+            if shown := state_entries(existing_content):
+                newest_at, body_at = shown[-1][0], shown[-1][0] + HEADING_LENGTH
+                same_state = existing_content[body_at:].strip() == appended.entry_body.strip()
+                if same_state:  # Nothing new to keep: the entry only gets the date of this save.
+                    new_content = (
+                        f"{existing_content[:newest_at]}## {timestamp}{existing_content[body_at:]}"
+                    )
             from cli_agent_orchestrator.services.settings_service import (
                 get_compile_mode,
                 is_memory_auto_supersede_enabled,
@@ -1619,15 +1679,20 @@ class MemoryService:
                 compile_mode_available = True
             except Exception:
                 pass
-            if is_update and not is_memory_auto_supersede_enabled():
+            if is_update and not (state_replace or is_memory_auto_supersede_enabled()):
                 new_content = _strip_version_preamble(new_content)
             if (
                 is_update
                 and old_header is not None
-                and compile_mode == "append"
-                and is_memory_auto_supersede_enabled()
-                and not any(
-                    _COMPILED_MARKER_RE.fullmatch(line) for line in existing_content.splitlines()
+                and not same_state
+                and (
+                    state_replace
+                    or compile_mode == "append"
+                    and is_memory_auto_supersede_enabled()
+                    and not any(
+                        _COMPILED_MARKER_RE.fullmatch(line)
+                        for line in existing_content.splitlines()
+                    )
                 )
             ):
                 old_sections = self._topic_sections(existing_content)
@@ -1681,7 +1746,6 @@ class MemoryService:
                             + clean_entries
                         )
             entry_body = appended.entry_body
-            timestamp = appended.section_at.strftime("%Y-%m-%dT%H:%M:%SZ")
             timestamp_clamped = appended.timestamp_clamped
             if not is_update:
                 created_at = appended.first_section_at
@@ -1715,6 +1779,7 @@ class MemoryService:
             tmp_path = wiki_path.parent / f".{wiki_path.stem}.tmp"
             tmp_path.write_text(new_content, encoding="utf-8")
             os.replace(str(tmp_path), str(wiki_path))
+            note_replaced = _replace_note
             replaced_version = (
                 is_update
                 and old_header is not None
@@ -1727,7 +1792,9 @@ class MemoryService:
                 self._section_version(sections, len(sections) - 2, memory_id) if sections else None
             )
             superseded = (
-                await self._auto_supersede(key, scope, scope_id, replaced_at, compile_mode)
+                await self._auto_supersede(
+                    key, scope, scope_id, replaced_at, compile_mode, state_replace
+                )
                 if auto_supersede
                 else []
             )
@@ -1748,6 +1815,7 @@ class MemoryService:
                     and compile_mode_available
                     and compile_mode == "llm"
                     and not approved_key
+                    and kind != "state"
                 ):
                     self._schedule_background_compile(
                         scope=scope,
@@ -1826,6 +1894,9 @@ class MemoryService:
                     receipt_op = (
                         "superseded" if superseded else "updated" if is_update else "created"
                     )
+                if note_replaced:  # as for a forgotten note, nothing of it goes to the new one
+                    self._delete_metadata(key, scope, scope_id)
+                    self._purge_relationships(key, scope, scope_id)
                 self._upsert_metadata(
                     key=key,
                     memory_type=memory_type,
@@ -1892,6 +1963,8 @@ class MemoryService:
                 fcntl.flock(topic_lock_fd, fcntl.LOCK_UN)
             finally:
                 topic_lock_fd.close()
+            if note_replaced:
+                self._blank_usage_receipts((key, scope, scope_id, "native"), replaced=True)
 
         source_provider = None
         source_terminal_id = None
@@ -1919,6 +1992,7 @@ class MemoryService:
             timestamp_clamped=timestamp_clamped,
         )
         memory.superseded = superseded
+        memory.not_replaced = not_replaced
         return memory
 
     # -------------------------------------------------------------------------
@@ -1975,7 +2049,9 @@ class MemoryService:
 
     def _latest_version_replaced(self, text: str) -> bool:
         """True when the newest entry hides a different previous entry from recall."""
-        if any(_COMPILED_MARKER_RE.fullmatch(line) for line in text.splitlines()):
+        if not state_entries(text) and any(
+            _COMPILED_MARKER_RE.fullmatch(line) for line in text.splitlines()
+        ):
             return False  # recall shows a compiled topic's whole body
         sections = self._topic_sections(text)
         return len(sections) >= 2 and (
@@ -2017,21 +2093,25 @@ class MemoryService:
         scope_id: Optional[str],
         replaced_at: Optional[str],
         compile_mode: str,
+        state_replace: bool,
     ) -> list[SupersededMemory]:
         """Report a changed native entry, only while its history remains append-only."""
         from cli_agent_orchestrator.services.settings_service import (
             is_memory_auto_supersede_enabled,
         )
 
-        if not is_memory_auto_supersede_enabled() or compile_mode != "append":
+        if not state_replace and (
+            not is_memory_auto_supersede_enabled() or compile_mode != "append"
+        ):
             return []
+        reason = "state_replace" if state_replace else "same_key"
         superseded: list[SupersededMemory] = []
         if replaced_at:
             superseded.append(
                 SupersededMemory(
                     key=key,
                     scope=scope,
-                    reason="same_key",
+                    reason=reason,
                     undo=self._undo_hint(key, scope, replaced_at),
                 )
             )
@@ -2040,7 +2120,7 @@ class MemoryService:
                 key=key,
                 scope=scope,
                 scope_id=scope_id,
-                reason="same_key",
+                reason=reason,
                 superseded_by=key,
             )
         return superseded
@@ -2063,23 +2143,26 @@ class MemoryService:
         if not _is_memory_enabled():
             raise MemoryDisabledError(MEMORY_DISABLED_MESSAGE)
         from cli_agent_orchestrator.services.settings_service import (
+            get_compile_mode,
             is_memory_auto_supersede_enabled,
+            is_memory_state_replace_enabled,
         )
 
+        refusal = None  # Undo in a state note needs neither of the two.
         if not is_memory_auto_supersede_enabled():
-            return {
+            refusal = {
                 "success": False,
                 "error_kind": "disabled",
                 "error": "automatic supersede is off",
             }
-        from cli_agent_orchestrator.services.settings_service import get_compile_mode
-
-        if get_compile_mode() != "append":
-            return {
+        elif get_compile_mode() != "append":
+            refusal = {
                 "success": False,
                 "error_kind": "llm_mode",
                 "error": "restore requires append mode",
             }
+        if refusal and not is_memory_state_replace_enabled():
+            return refusal
         MemoryScope(scope)
         from cli_agent_orchestrator.services.memory_scoring import scope_write_allowed
 
@@ -2122,6 +2205,10 @@ class MemoryService:
             }
 
         text = wiki_path.read_text(encoding="utf-8")
+        is_state = bool(state_entries(text))
+        if refusal and not is_state:
+            return refusal
+        reason = "state_replace" if is_state else "same_key"
         sections = self._topic_sections(text)
         id_match = re.search(r"<!-- id: ([a-f0-9\-]+)", text)
         ordinal = version.partition("#")[2].partition(":")[0]
@@ -2149,8 +2236,10 @@ class MemoryService:
                 "error_kind": "metadata_unavailable",
                 "error": "cannot restore without version metadata or a valid topic header",
             }
-        restored_body = re.sub(r"^_Originally recorded: [^\n]+_\n?", "", sections[index][1]).strip()
-        if index < len(sections) - 1 and sections[-1][1] == restored_body:
+        previous = sections[index][1]
+        if not is_state:  # a state note gets back exactly what it showed
+            previous = re.sub(r"^_Originally recorded: [^\n]+_\n?", "", previous).strip()
+        if index < len(sections) - 1 and sections[-1][1] == previous:
             prior_index = len(sections) - 2
             while prior_index >= 0 and (
                 self._strip_existing_see_also(sections[prior_index][1]).strip()
@@ -2185,7 +2274,8 @@ class MemoryService:
                 "error_kind": "stale_version",
                 "error": f"version is not the immediately previous entry: {version}",
             }
-        if any(_COMPILED_MARKER_RE.fullmatch(line) for line in text.splitlines()) or (
+        compiled = any(_COMPILED_MARKER_RE.fullmatch(line) for line in text.splitlines())
+        if (compiled and not is_state) or (
             self._strip_existing_see_also(sections[index][1]).strip()
             == self._strip_existing_see_also(sections[index + 1][1]).strip()
         ):
@@ -2194,8 +2284,6 @@ class MemoryService:
                 "error_kind": "nothing_to_restore",
                 "error": f"memory has no superseded version to restore: {canonical}",
             }
-        _, previous = sections[index]
-        previous = re.sub(r"^_Originally recorded: [^\n]+_\n?", "", previous).strip()
         try:
             await self.store(
                 previous,
@@ -2242,7 +2330,7 @@ class MemoryService:
                 key=canonical,
                 scope=scope,
                 scope_id=scope_id,
-                reason="same_key",
+                reason=reason,
                 superseded_by=canonical,
             )
             raise
@@ -2251,7 +2339,7 @@ class MemoryService:
             key=canonical,
             scope=scope,
             scope_id=scope_id,
-            reason="same_key",
+            reason=reason,
             superseded_by=canonical,
         )
         return {
@@ -2701,6 +2789,8 @@ class MemoryService:
             return "error:approval_settings"
         if approved:
             return "refused:approved_rule"
+        if read_kind(expected_content) == "state":  # Its old entries must never be merged away.
+            return "refused:state_note"
         from cli_agent_orchestrator.services import wiki_compiler
         from cli_agent_orchestrator.services.settings_service import (
             get_compile_timeout_s,
@@ -5774,10 +5864,12 @@ class MemoryService:
                 if not resolved_wiki.exists():
                     continue
 
-                file_content = resolved_wiki.read_text(encoding="utf-8")
+                file_content = _read_note(resolved_wiki)
 
                 # Query matching: check if query terms appear in content (case-insensitive)
-                if query and not _matches_all_terms(query, _strip_version_preamble(file_content)):
+                if query and not _matches_all_terms(
+                    query, _strip_version_preamble(current_wiki(file_content))
+                ):
                     continue
 
                 # Parse memory from file
@@ -6039,7 +6131,7 @@ class MemoryService:
                     continue
                 try:
                     tokens = self._bm25_tokenize(
-                        _strip_version_preamble(wiki_file.read_text(encoding="utf-8"))
+                        _strip_version_preamble(current_wiki(wiki_file.read_text(encoding="utf-8")))
                     )
                 except Exception:
                     continue
@@ -6221,7 +6313,7 @@ class MemoryService:
 
                 # Peek at memory_type from header comment for filtering
                 if memory_type:
-                    head = wiki_file.read_text(encoding="utf-8")[:512]
+                    head = _read_note(wiki_file)[:512]
                     type_match = re.search(r"type: (\S+)", head)
                     file_type = type_match.group(1).rstrip(" |") if type_match else ""
                     if file_type != memory_type:
@@ -6240,9 +6332,9 @@ class MemoryService:
         corpus_tokens: list[list[str]] = []
         contents: list[str] = []
         for wiki_file, _entry in candidates:
-            text = _strip_version_preamble(wiki_file.read_text(encoding="utf-8"))
+            text = _strip_version_preamble(_read_note(wiki_file))
             contents.append(text)
-            corpus_tokens.append(self._bm25_tokenize(text))
+            corpus_tokens.append(self._bm25_tokenize(current_wiki(text)))
         vault_memories: dict[int, Memory] = {}
         vault_indexes: set[int] = set()
         for candidate in vault_candidates:
@@ -6269,7 +6361,7 @@ class MemoryService:
             ):
                 vault_memories[index] = memory
 
-        if not candidates:
+        if not any(corpus_tokens):  # no note, or only unreadable ones
             return []
 
         bm25 = BM25Okapi(corpus_tokens)
@@ -6293,7 +6385,9 @@ class MemoryService:
         all_term_indexes = set()
         if all_terms_first:
             all_term_indexes = {
-                idx for _score, idx in ranked if _matches_all_terms(query, contents[idx])
+                idx
+                for _score, idx in ranked
+                if _matches_all_terms(query, current_wiki(contents[idx]))
             }
             ranked.sort(key=lambda item: item[1] not in all_term_indexes)
         if eligibility is None:
@@ -6498,6 +6592,12 @@ class MemoryService:
             entry["key"], entry.get("scope", "global"), entry.get("scope_id")
         ):
             return None, None
+        full_content, state = file_content, state_entries(file_content)
+        if state:
+            # Only the newest entry's own heading counts here, never a date in its text.
+            newest = state[-1][0]
+            latest_start = newest + HEADING_LENGTH
+            file_content = f"{full_content[: state[0][0]]}{full_content[newest:latest_start]}\n"
         # Extract id from comment
         id_match = re.search(r"<!-- id: ([a-f0-9\-]+)", file_content)
         memory_id = id_match.group(1) if id_match else str(uuid.uuid4())
@@ -6542,7 +6642,7 @@ class MemoryService:
             body_lines.pop(0)
             while body_lines and not body_lines[0].strip():
                 body_lines.pop(0)
-        compiled = bool(body_lines and _COMPILED_MARKER_RE.fullmatch(body_lines[0]))
+        compiled = bool(not state and body_lines and _COMPILED_MARKER_RE.fullmatch(body_lines[0]))
 
         def _entry_time(name: str) -> Optional[datetime]:
             value = entry.get(name)
@@ -6705,7 +6805,13 @@ class MemoryService:
             created_at = min(_entry_time("created_at") or file_time, updated_at)
 
         history_range: Optional[tuple[int, int]] = None
-        if compiled or not timestamps:
+        if state:
+            latest_section = full_content[latest_start:].strip()
+            latest_content = strip_see_also(latest_section).strip()
+            created_at, entry_count = state[0][1], len(state) if count_entries else 0
+            if len(state) > 1:
+                history_range = (state[0][0], newest)
+        elif compiled or not timestamps:
             if compiled:
                 body_lines.pop(0)
                 while body_lines and not body_lines[0].strip():
@@ -6743,7 +6849,9 @@ class MemoryService:
             return None, None
 
         fact_date = min(timestamps) if timestamps else created_at
-        if entry_dates:
+        if state:
+            fact_date = min(date for _, date in state)
+        elif entry_dates:
             fact_date = min(entry_dates)
         if compiled and count_entries:
             compiled_fact_dates = []
@@ -6935,8 +7043,11 @@ class MemoryService:
         self,
         *notes: tuple[str, str, Optional[str], str],
         attempts: Optional[int] = None,
+        replaced: bool = False,
     ) -> None:
         """Take the names of those ``notes`` that are gone out of the usage receipts.
+
+        ``replaced``: they are gone, although a new note has each name now.
 
         Never raises. Runs whether or not receipts are being recorded now, on the
         database this service uses. The receipts' counts stay. It can wait for the
@@ -6948,7 +7059,7 @@ class MemoryService:
             if note[3] == "vault" and "vault" in failed:
                 continue  # it would wait for the same database
             try:
-                if not self._usage_note_exists(*note):
+                if replaced or not self._usage_note_exists(*note):
                     gone.append(note)
             except Exception as exc:  # noqa: BLE001 — the other notes still count
                 failed[note[3]] = type(exc).__name__
@@ -7597,7 +7708,7 @@ class MemoryService:
                     continue
                 if not resolved_wiki.exists():
                     continue
-                file_content = resolved_wiki.read_text(encoding="utf-8")
+                file_content = _read_note(resolved_wiki)
                 if (
                     candidate_query is not None
                     and (entry["key"], entry.get("scope_id") or VAULT_NOTE_SCOPE_ID_SENTINEL)

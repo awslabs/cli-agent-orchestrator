@@ -51,8 +51,10 @@ def extract_content_link_targets(
     cross_scope_only: bool = False,
 ) -> list[str]:
     """Return canonical targets from ``[[wikilinks]]`` and See Also bullets."""
+    from cli_agent_orchestrator.services.memory_state import current_wiki
     from cli_agent_orchestrator.services.vault.links import extract_wikilinks
 
+    content = current_wiki(content)
     targets: list[str] = []
     seen: set[str] = set()
 

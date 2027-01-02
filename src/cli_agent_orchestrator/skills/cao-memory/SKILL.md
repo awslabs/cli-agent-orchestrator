@@ -12,7 +12,8 @@ CAO memory is shared across agents, sessions and providers and is separate from
 provider-native memory. See the tool descriptions and `docs/memory.md` in the CAO
 repository for the full contract.
 The tools are `memory_store`, `memory_recall`, `memory_get`, `memory_related` and `memory_forget`.
-`memory_restore` is exposed only when `memory.supersede.auto` is on at server startup.
+`memory_restore` is exposed only when `memory.supersede.auto` is on or
+`memory.state.replace` is on at server startup.
 `memory_map` is exposed only when `memory.entities.enabled` is on at MCP server startup.
 
 ## What to save, and when
@@ -27,6 +28,8 @@ two sentences. Never save a secret.
   rulings. The operator approves standing rules in `memory.injection.note_rulings` in settings.
 - Use `kind="state"` for current progress. State is recallable and never injected.
   Use `project` or `session` scope and update the same key as progress changes.
+  With `memory.state.replace` on, a save to a state note replaces its current text and keeps
+  history. A note of another kind isn't replaced: use a key of its own for progress.
 
 Omit `kind` for vault-mapped scopes. Without it, new notes have no kind and updates keep the existing kind.
 

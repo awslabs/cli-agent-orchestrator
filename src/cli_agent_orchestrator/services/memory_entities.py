@@ -104,7 +104,9 @@ def _canonical(entity_id: str, aliases: dict[str, str]) -> str:
 
 def extract_mentions(topic: str, aliases: dict[str, str]) -> dict[str, str]:
     from cli_agent_orchestrator.services.memory_content_links import see_also_sections
+    from cli_agent_orchestrator.services.memory_state import current_wiki
 
+    topic = current_wiki(topic)
     header = _HEADER_TAGS.search(topic)
     tags = header.group(1).split(",") if header else []
     mentions: dict[str, str] = {}

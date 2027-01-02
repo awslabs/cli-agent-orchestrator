@@ -438,6 +438,21 @@ class TestContradictionFix:
 
 
 class TestStaleClaimFix:
+    @pytest.mark.parametrize("replace", [False, True])
+    def test_a_state_note_keeps_its_history(self, svc, audit_base, replace):
+        settings_service.set_memory_setting("state.replace", replace)
+        body = "Read src/gone.py for the current status."
+        _run(svc.store(body, scope="global", key="status", kind="state"))
+        path = svc.get_wiki_path("global", None, "status")
+        before = path.read_bytes()
+        issue = _make_issue(
+            issue_type="stale_claim", key="status", description="file not found: src/gone.py"
+        )
+        report = _run(heal([issue], scope="global", scope_id=None, apply=True, svc=svc))
+        assert report.actions[0].status == "skipped"
+        assert report.actions[0].description == "a state note keeps its history"
+        assert path.read_bytes() == before
+
     def test_body_tag_marker_cannot_turn_ordinary_note_into_import(self, svc, audit_base):
         body = (
             "See gone/thing.py here.\n\n"

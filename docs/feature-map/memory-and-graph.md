@@ -51,6 +51,8 @@ See [usage receipts](../memory.md#usage-receipts).
 
 Use MCP `memory_store` and `memory_recall`, or the local `cao memory store` command. `memory.injection.mode=v2` enables task-ranked startup notes. In v2, eligible global `kind=ruling` notes listed in `memory.injection.note_rulings` are pinned after `memory.injection.pinned_rules` in the same six-rule slot. The approval list defaults to empty.
 
+Set `memory.state.replace=true` to show only the newest text of a native `state` note. The older texts stay in the note's file as dated entries, and a store reply carries a `memory_restore` call when the text changed.
+
 Use the `memory.store_scope_feedback.enabled` setting (default `false`) for opt-in
 store replies showing the note's audience and a non-blocking project-scope hint.
 Use `project` for facts about one repository; `global` for facts true in every
@@ -96,6 +98,8 @@ Check that cleanup preserves a concurrent save, skips a locked note and removes
 an unchanged expired note after the writer releases the lock.
 Run `uv run pytest test/cli/commands/test_memory_doctor_checks.py -k expiry`
 to check that the report identifies the same notes as the sweep.
+
+Set `memory.state.replace=true` in the isolated home and restart the MCP server, which registers `memory_restore` only at startup. Then save two bodies to the same key with the MCP tool `memory_store` and `kind="state"`; the `cao memory store` command prints no undo call. Check that `cao memory show` displays the second body and `memory_get(include_history=true)` returns both. Apply the undo call from the second reply and verify `show` displays the first body again.
 
 In an isolated test home, set `memory.store_scope_feedback.enabled=true` and
 store a synthetic new global note naming the current repository with `memory_store`.

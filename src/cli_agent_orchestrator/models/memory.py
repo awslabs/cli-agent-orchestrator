@@ -113,7 +113,7 @@ class MemoryType(str, Enum):
 class SupersededMemory(BaseModel):
     """One note version that a successful store superseded (#1335 change 5).
 
-    ``reason`` is ``same_key`` (a changed entry under the exact same key).
+    ``reason`` is ``same_key`` for an append or ``state_replace`` for a state save.
     ``undo`` is the version-pinned ``memory_restore`` call that reverses it.
     """
 
@@ -223,6 +223,14 @@ class Memory(BaseModel):
         exclude=True,
         description=(
             "Transient store-result list of the versions this store superseded; "
+            "never persisted or serialized by model_dump."
+        ),
+    )
+    not_replaced: Optional[str] = Field(
+        default=None,
+        exclude=True,
+        description=(
+            "Transient store-result reason why a state save did not replace the note; "
             "never persisted or serialized by model_dump."
         ),
     )

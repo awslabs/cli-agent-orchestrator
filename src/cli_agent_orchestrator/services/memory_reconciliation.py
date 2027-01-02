@@ -28,6 +28,7 @@ from cli_agent_orchestrator.services.memory_format import (
     parse_index_entry,
 )
 from cli_agent_orchestrator.services.memory_kind import read_kind
+from cli_agent_orchestrator.services.memory_state import current_wiki
 
 _KEY_RE = re.compile(r"^[a-z0-9-]{1,60}$")
 logger = logging.getLogger(__name__)
@@ -716,6 +717,7 @@ class MemoryReconciliationService:
                 else min(row_created) if row_created else file_time
             )
             updated_at = max(row_updated) if row_updated else file_time
+        text = current_wiki(text)
         return _Topic(
             identity=identity,
             file_path=resolved,

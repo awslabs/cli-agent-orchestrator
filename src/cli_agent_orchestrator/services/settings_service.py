@@ -1063,6 +1063,7 @@ def get_memory_settings() -> Dict[str, Any]:
         "recall": {"v2_fields": False},
         "relationships": {"content_links": False},
         "supersede": {"auto": False},
+        "state": {"replace": False},
         "lifecycle": {"enabled": False},
         "entities": {"enabled": False, "aliases": {}},
         "injection": dict(MEMORY_INJECTION_DEFAULTS),
@@ -1188,6 +1189,11 @@ def is_memory_role_family_enabled(memory_settings: Optional[Dict[str, Any]] = No
     memory = memory_settings if memory_settings is not None else get_memory_settings()
     family = memory.get("role_family") if isinstance(memory, dict) else None
     return isinstance(family, dict) and family.get("enabled") is True
+
+
+def is_memory_state_replace_enabled() -> bool:
+    state = get_memory_settings().get("state", {})
+    return isinstance(state, dict) and state.get("replace") is True
 
 
 def is_memory_store_scope_feedback_enabled() -> bool:
@@ -1858,6 +1864,7 @@ def set_memory_setting(key: str, value: Any) -> Dict[str, Any]:
         ``parser.lenient`` (bool) — parse valid native topics without canonical timestamps.
         ``recall.v2_fields`` (bool) — add recall dates, match reason, status, and history count.
         ``relationships.content_links`` (bool) — parse authored links into relationship edges.
+        ``state.replace`` (bool) — replace the current text of a state note and keep its history.
         ``supersede.auto`` (bool) — report same-key replacements with a version-pinned undo hint.
         ``entities.enabled`` (bool) — opt into the native memory entity map.
         ``dream.retention_days`` (int, 0..365000) — retain isolated dream staging runs.
@@ -1906,6 +1913,7 @@ def set_memory_setting(key: str, value: Any) -> Dict[str, Any]:
         "receipt.enabled",
         "store_scope_feedback.enabled",
         "store_similar.enabled",
+        "state.replace",
         "usage_receipt.enabled",
     }:
         if not isinstance(value, bool):
@@ -2064,6 +2072,9 @@ def set_memory_setting(key: str, value: Any) -> Dict[str, Any]:
             if not isinstance(receipt, dict):
                 receipt = {}
             memory["receipt"] = {**receipt, "enabled": coerced}
+        elif key == "state.replace":
+            state = memory.get("state", {})
+            memory["state"] = {**(state if isinstance(state, dict) else {}), "replace": coerced}
         elif key == "store_scope_feedback.enabled":
             feedback = memory.get("store_scope_feedback", {})
             if not isinstance(feedback, dict):

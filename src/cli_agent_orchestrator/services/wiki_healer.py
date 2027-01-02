@@ -43,6 +43,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from cli_agent_orchestrator.services.audit_log import write_audit
+from cli_agent_orchestrator.services.memory_kind import read_kind
 from cli_agent_orchestrator.services.memory_service import (
     MemoryDisabledError,
     MemoryService,
@@ -637,6 +638,9 @@ async def _heal_stale_claim(
             description=f"read failed: {type(e).__name__}",
         )
 
+    if read_kind(content) == "state":
+        why = "a state note keeps its history"
+        return HealAction("stale_claim_pruned", key, status="skipped", description=why)
     new_content, pre_strip = _strip_stale_paragraph(content, stale_id)
     capped_pre_strip = _cap_pre_strip(pre_strip) if pre_strip is not None else None
 

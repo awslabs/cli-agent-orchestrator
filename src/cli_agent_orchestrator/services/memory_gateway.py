@@ -146,7 +146,10 @@ async def store_memory(
     from cli_agent_orchestrator.models.memory import Memory, SimilarMemory, SupersededMemory
 
     memory = Memory.model_validate(payload["memory"])
-    if kind is not None and memory.kind != kind:
+    not_replaced = payload.get("not_replaced")
+    if kind == "state" and isinstance(not_replaced, str) and not_replaced:
+        memory.not_replaced = not_replaced
+    elif kind is not None and memory.kind != kind:
         raise ValueError("remote memory owner does not support kind; note may have been stored")
     memory.action = payload.get("action")
     if isinstance(payload.get("superseded"), list):

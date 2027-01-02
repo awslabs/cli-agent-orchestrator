@@ -989,11 +989,11 @@ def test_set_kind_round_trips_through_read_kind(topic, kind):
 
 
 @pytest.mark.parametrize("missing_id", [True, False])
-def test_compile_never_loses_existing_state_kind(service, monkeypatch, missing_id):
+def test_compile_never_loses_an_existing_kind(service, monkeypatch, missing_id):
     from cli_agent_orchestrator.services import wiki_compiler
 
     monkeypatch.setattr(settings_service, "get_compile_mode", lambda: "append")
-    asyncio.run(service.store("First", scope="global", key="topic", kind="state"))
+    asyncio.run(service.store("First", scope="global", key="topic", kind="fact"))
     topic = service.get_wiki_path("global", None, "topic")
     original = topic.read_text()
     compiled = original.replace(original.splitlines()[1] + "\n", "") if missing_id else original
@@ -1019,10 +1019,10 @@ def test_compile_never_loses_existing_state_kind(service, monkeypatch, missing_i
     if missing_id:
         assert topic.read_text() == original
     else:
-        assert topic.read_text().count("<!-- cao-kind: state -->") == 1
+        assert topic.read_text().count("<!-- cao-kind: fact -->") == 1
 
 
-@pytest.mark.parametrize("kind", ["state", "ruling"])
+@pytest.mark.parametrize("kind", ["fact", "ruling"])
 def test_fake_llm_compilation_preserves_one_kind_and_clean_rule_body(
     service, tmp_path, monkeypatch, kind
 ):
@@ -1059,9 +1059,7 @@ def test_fake_llm_compilation_preserves_one_kind_and_clean_rule_body(
     assert parsed.content == "Rule one. Rule two."
     recalled = asyncio.run(service.recall(query="Rule one", scope="global"))
     assert recalled[0].content == "Rule one. Rule two."
-    if kind == "state":
-        assert "Rule one. Rule two." not in service.get_memory_context({"cwd": str(tmp_path)})
-    else:
+    if kind == "ruling":
         rules = _approved_rules(service, tmp_path, monkeypatch, ["compiled-rule"])
         assert "Rule one. Rule two." in rules
         assert "cao-kind" not in rules
@@ -1217,7 +1215,17 @@ def test_remote_ruling_stays_unprivileged_and_invalid_http_kind():
         InternalMemoryStoreRequest(content="note", kind="command")
 
 
-def test_remote_older_owner_refuses_kind(monkeypatch):
+@pytest.mark.parametrize(
+    "kind, extra",
+    [
+        ("state", {}),
+        ("state", {"not_replaced": ""}),
+        ("ruling", {"not_replaced": "Not replaced."}),
+        ("fact", {"not_replaced": "Not replaced."}),
+    ],
+    ids=["absent", "empty", "ruling", "fact"],
+)
+def test_remote_older_owner_refuses_kind(monkeypatch, kind, extra):
     from cli_agent_orchestrator.models.memory import Memory
 
     memory = Memory(
@@ -1231,7 +1239,7 @@ def test_remote_older_owner_refuses_kind(monkeypatch):
     )
     monkeypatch.setattr(memory_gateway, "remote_memory_url", lambda: "remote")
     monkeypatch.setattr(
-        memory_gateway, "_post", lambda *args: {"memory": memory.model_dump(mode="json")}
+        memory_gateway, "_post", lambda *args: {"memory": memory.model_dump(mode="json"), **extra}
     )
     with pytest.raises(ValueError, match="does not support kind"):
         asyncio.run(
@@ -1242,7 +1250,7 @@ def test_remote_older_owner_refuses_kind(monkeypatch):
                 key="topic",
                 tags="",
                 terminal_context=None,
-                kind="state",
+                kind=kind,
             )
         )
 

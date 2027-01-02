@@ -2447,9 +2447,9 @@ async def memory_store(
 ) -> Dict[str, Any]:
     """Store a persistent memory. Content is saved to a wiki file and indexed.
 
-    Identical key+scope combinations are updated (upsert) — new content is appended
-    as a timestamped entry. If key is omitted, it is auto-generated as a slug of the
-    first 6 words of content.
+    Identical key+scope combinations append a dated entry by default. With state
+    replacement enabled, a save to a state note replaces its current text and keeps
+    the previous version for undo. An omitted key uses the first 6 words of content.
 
     Use this to persist facts, decisions, user preferences, and project conventions
     that should be available across agent sessions.
@@ -2514,6 +2514,10 @@ async def memory_store(
             result["requested_key"] = key
         if memory.superseded:
             result["superseded"] = [item.model_dump(mode="json") for item in memory.superseded]
+            if memory.superseded[0].reason == "state_replace":
+                result["replacement"] = f"Replaced previous text. Undo: {memory.superseded[0].undo}"
+        if memory.not_replaced:
+            result["replacement"] = memory.not_replaced
         if memory.similar:
             result["similar"] = [item.model_dump(mode="json") for item in memory.similar]
         if is_memory_store_scope_feedback_enabled():
@@ -2893,9 +2897,13 @@ async def memory_map(
 
 
 def _register_memory_restore(function):
-    from cli_agent_orchestrator.services.settings_service import is_memory_auto_supersede_enabled
+    from cli_agent_orchestrator.services.settings_service import (
+        is_memory_auto_supersede_enabled,
+        is_memory_state_replace_enabled,
+    )
 
-    return mcp.tool()(function) if is_memory_auto_supersede_enabled() else function
+    enabled = is_memory_auto_supersede_enabled() or is_memory_state_replace_enabled()
+    return mcp.tool()(function) if enabled else function
 
 
 @_register_memory_restore
@@ -2911,7 +2919,7 @@ async def memory_restore(
         default=None, description="Exact version from the store undo hint"
     ),
 ) -> Dict[str, Any]:
-    """Undo an automatic supersede that a memory_store result reported.
+    """Undo an automatic supersede or state replacement that a memory_store result reported.
 
     Only a previous version of the same native key can be restored. Pass the
     version from the store result; retries return already_restored without a

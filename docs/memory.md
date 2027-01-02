@@ -202,8 +202,8 @@ other. After that it still succeeds, the name stays until its receipts age out,
 and the log says so. A note without receipts waits only if another process locks
 the database even for reading; that can add the same time with the switch off
 too. A note that is only updated or superseded keeps its receipts, but an OKF
-import that replaces a note clears its name from them, because the import
-forgets the old note first.
+import that replaces a note clears its name from them, because the new note
+starts without history.
 Recall, injection, ranking and expiry never read receipts, so a receipt never
 causes a note to be deleted.
 
@@ -376,7 +376,7 @@ Agents use these tools via the `cao-mcp-server` MCP server.
 
 ### `memory_store`
 
-Store or update a memory. If the key already exists, the new content is appended as a timestamped entry (upsert).
+Store or update a memory. By default, an existing key gets another timestamped entry.
 
 ```
 memory_store(
@@ -408,6 +408,34 @@ reads every note in the scope, as a recall does. It starts after the note is sav
 fails, takes longer than two seconds, or another search is still running, the reply just
 has no `similar`.
 With remote memory, the setting of the memory owner counts.
+
+`cao config set memory.state.replace true` makes a native `state` note show only its newest
+text. A save still adds a dated entry to the note's file, and no save deletes an entry:
+recall, search and the main export leave the older entries out, and
+`memory_get(include_history=true)` returns them all. (`cao memory import --conflict replace`
+replaces the whole note, as its name says.) State notes are not in the startup context,
+whether the setting is on or off. The setting changes only what is shown, so turning it
+off makes the older entries searchable again. Links and entities follow at the note's
+next save, or for all notes with `cao memory repair --apply`. CAO never compacts a state
+note, whether the setting is on or off.
+
+With the setting on:
+
+- When the text changed, the reply has a one-line `replacement` message with the undo call. Undo works in both
+  compile modes, also without `memory.supersede.auto`.
+- A save with `kind="state"` to a note of another kind, or without a kind, adds an entry
+  and the note keeps its kind. The reply says so.
+- Saving the same text again adds no entry and gives no undo call. The newest entry gets
+  the date of the save, so the 14 days of a session note start again.
+- A line of your text that is exactly an entry heading (`## 2026-01-01T00:00:00Z`, with
+  nothing before or after it) gets a second space after the `##`, so that it can't split
+  the text. Inline code and other lines stay as they are. With the setting off, such a
+  date inside a line can still split the text, as in every other note.
+
+The file grows with each new text, and the older texts can be read by anyone who opens it.
+If a state note becomes another kind, all its entries are found again and it can be
+compacted. Set the setting on remote workers as well as on the memory owner, then restart
+MCP to expose `memory_restore`.
 
 > Agents can write `kind=ruling` via `memory_store`, and the operator can write
 > it via `cao memory store`. `import` bulk-writes bundle topics through the same
@@ -716,7 +744,7 @@ memory_forget(
 
 ### `memory_restore`
 
-Undo an automatic supersede that a `memory_store` result reported.
+Undo an automatic supersede or state replacement that a `memory_store` result reported.
 
 ```
 memory_restore(
@@ -737,8 +765,8 @@ How restore works:
 - Unchanged repeated writes do not invalidate an earlier version. A later
   different write does: the old version then returns `stale_version`.
 - Restore brings back the previous type, tags and kind when their version
-  metadata is present. Version metadata is a bounded comment per version in the
-  topic file, written while automatic supersede is on. Without it, restore keeps
+  metadata is present. Automatic supersede and state replacement write this
+  metadata in the topic file. Without it, restore keeps
   the current type, tags and kind and returns `metadata_restored: false`.
 - Restoring a prior kind can change whether a note is eligible for first-message
   injection (for example, from `state` to unset or back).
@@ -748,7 +776,7 @@ How restore works:
   `<!-- id: ... -->` line. Without such a header there is no `reverse_undo`, even
   when version metadata lets the restore go ahead.
 - Repeating a restore returns `restored: "already_restored"` without a second
-  write, and the same `reverse_undo`.
+  write, and the same `reverse_undo`. The note's date stays as it is.
 - If the content is saved but the index or metadata write fails, the result has
   `error_kind: "memory_metadata_partial_write"` and a `partial_write` object.
   `partial_write.reverse_undo` follows the same header rule. Over HTTP this is
@@ -807,8 +835,8 @@ Failures return `success: false` and one of these `error_kind` values:
 
 | `error_kind` | When it is returned |
 | --- | --- |
-| `disabled` | `memory.supersede.auto` is off. |
-| `llm_mode` | `memory.compile_mode` is not `append`. |
+| `disabled` | `memory.supersede.auto` is off. Undo in a state note works without it while `memory.state.replace` is on. |
+| `llm_mode` | `memory.compile_mode` is not `append`. Undo in a state note works in both modes while `memory.state.replace` is on. |
 | `vault_mapped` | Vault is enabled and the scope is bound to a vault, so its notes are not native notes. |
 | `not_found` | No topic file exists for the key in this scope, or a session, project or agent scope cannot resolve its ID. |
 | `version_required` | The key exists, but no `version` was passed. |
@@ -833,16 +861,16 @@ hidden or resurrected by this feature.
 
 Every supersede and every undo writes one line to the memory audit log
 (`logs/memory/<date>.md`): `memory_superseded` or `memory_supersede_undone`,
-with the key, scope, reason and superseding key. The line never contains note
-content.
+with the key, scope, reason and superseding key. A replaced state note and its
+undo use the reason `state_replace`. The line never contains note content.
 
 `memory.supersede.auto` defaults to `false`. Before you turn it on, set
 `memory.compile_mode` to `append` (its default is `llm`). In `llm` mode the
 setting has no effect and `memory_restore` answers `error_kind: llm_mode`. Set
 `memory.supersede.auto` to `true` to report same-key replacements in append
 mode. Env override: `CAO_MEMORY_SUPERSEDE_AUTO`.
-Off produces no supersede audit lines; `memory_restore` is unavailable as an
-MCP tool and the internal restore route refuses requests while off. Registration
+Off produces no automatic supersede audit lines. State replacement can expose
+`memory_restore` and use undo in either compile mode. Registration
 is read at MCP server startup; restart the server after enabling the setting.
 For remote workers, enable the setting on both the worker MCP server and the
 memory owner before startup; otherwise the worker may receive an undo hint for
@@ -1381,9 +1409,14 @@ In a note with no canonical entry heading, export also does not carry the text a
 heading that starts with a time, such as `## 2026-01-02T03:04Z`: that heading starts the
 note's entries, so the text above it is in neither the body nor `history/`.
 
+With `memory.state.replace` on, `--conflict merge` makes the topic's text the newest one of a
+state note; the report says only `merged`, and the earlier text stays in the note's history.
+If the text is the same and the topic's `timestamp` is neither older than the note's date nor
+in the future, the note takes that `timestamp` and its history stays as it is.
+
 An import does not start the LLM compile, so a merged note is compacted at its next save or
 with `cao memory compact --scope global` (or `project`). A `federated` note is compacted only at
-its next save. A script of your own that saves to an existing note with
+its next save, and a state note never. A script of your own that saves to an existing note with
 `asyncio.run(MemoryService().store(...))` can hang on Python 3.12: set
 `CAO_MEMORY_COMPILE_MODE=append` for it.
 

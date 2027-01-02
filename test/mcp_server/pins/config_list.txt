@@ -35,6 +35,7 @@ memory.recall.v2_fields = false
 memory.receipt.enabled = false
 memory.relationships.content_links = false
 memory.role_family.enabled = false
+memory.state.replace = false
 memory.store_scope_feedback.enabled = false
 memory.store_similar.enabled = false
 memory.supersede.auto = false
