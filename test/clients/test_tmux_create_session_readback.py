@@ -2,9 +2,10 @@
 
 ``new_session`` runs ``new-session -P`` and then builds its ``Session`` from what
 tmux printed. If that read-back raises, tmux already has the session, but
-``create_session`` never returns, so the caller's rollback never fires. Unless
-``create_session`` removes the session itself, it is left behind and a retry
-under the same name fails with "Session already exists".
+the caller's rollback never fires. So ``create_session`` looks the session up
+again and carries on with it, and removes it itself when that fails too.
+Otherwise it is left behind and a retry under the same name fails with "Session
+already exists".
 
 Which exception the read-back raises depends on the libtmux version:
 
@@ -81,7 +82,16 @@ def _fail_read_back_once(client: TmuxClient, monkeypatch, error: Exception) -> N
     monkeypatch.setattr(client.server, "new_session", new_session)
 
 
-@pytest.mark.parametrize(
+def _fail_second_lookup(client: TmuxClient, monkeypatch) -> None:
+    """Make the lookup after a failed read-back fail too."""
+
+    def find_session(name):
+        raise TmuxLookupError("still unreadable")
+
+    monkeypatch.setattr(client, "_find_session", find_session)
+
+
+READ_BACK_ERRORS = pytest.mark.parametrize(
     "error",
     [
         ValueError("zip() argument 2 is shorter than argument 1"),
@@ -90,10 +100,24 @@ def _fail_read_back_once(client: TmuxClient, monkeypatch, error: Exception) -> N
     ],
     ids=["ValueError", "IndexError", "TmuxObjectDoesNotExist"],
 )
+
+
+@READ_BACK_ERRORS
+def test_failed_read_back_keeps_a_session_a_second_lookup_finds(
+    client, session_name, monkeypatch, tmp_path, error
+):
+    _fail_read_back_once(client, monkeypatch, error)
+
+    assert client.create_session(session_name, "win", "tid-first", str(tmp_path)) == "win"
+    assert _tmux_has_session(session_name)
+
+
+@READ_BACK_ERRORS
 def test_failed_read_back_removes_the_session_and_allows_a_retry(
     client, session_name, monkeypatch, tmp_path, error
 ):
     _fail_read_back_once(client, monkeypatch, error)
+    _fail_second_lookup(client, monkeypatch)
 
     with pytest.raises(TmuxLookupError):
         client.create_session(session_name, "win", "tid-first", str(tmp_path))
@@ -114,6 +138,7 @@ def test_empty_new_session_output_removes_the_session(client, session_name, monk
         return proc
 
     monkeypatch.setattr(client.server, "cmd", cmd)
+    _fail_second_lookup(client, monkeypatch)
 
     with pytest.raises(TmuxLookupError) as raised:
         client.create_session(session_name, "win", "tid-first", str(tmp_path))
@@ -164,6 +189,7 @@ def test_read_back_error_does_not_blame_a_listing(
     at ``list-sessions`` parsing.
     """
     _fail_read_back_once(client, monkeypatch, IndexError("list index out of range"))
+    _fail_second_lookup(client, monkeypatch)
 
     with caplog.at_level("ERROR", logger="cli_agent_orchestrator.clients.tmux"):
         with pytest.raises(TmuxLookupError) as raised:
@@ -180,6 +206,7 @@ def test_read_back_error_does_not_blame_a_listing(
 def test_failed_cleanup_is_not_reported_as_removed(client, session_name, monkeypatch, tmp_path):
     """If the CLI kill fails and tmux still has the session, the error says so."""
     _fail_read_back_once(client, monkeypatch, IndexError("list index out of range"))
+    _fail_second_lookup(client, monkeypatch)
     monkeypatch.setattr(client, "_kill_via_cli", lambda *args, **kwargs: False)
 
     with pytest.raises(TmuxLookupError) as raised:

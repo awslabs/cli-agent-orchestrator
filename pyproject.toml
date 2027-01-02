@@ -57,7 +57,8 @@ dependencies = [
     # from 0.53.1 through 0.70.0 (the newest this bound admits, and the locked
     # one) has it. Checked by reading `libtmux/neo.py` in every wheel from 0.53.0
     # to 0.70.0, and by passing `parse_output` a short row in 0.53.1, 0.62.0,
-    # 0.67.1, 0.69.0 and 0.70.0, which each raise that ValueError. The cap has
+    # 0.67.1, 0.69.0 and 0.70.0, which each raise that ValueError. In 0.70.0 the
+    # listing calls raise LibTmuxException for such a row before they reach it. The cap has
     # followed the locked version: #1025 (0.62.0), #1575 (0.67.1) and #1613
     # (0.70.0) each moved it with a dependency bump. clients/tmux.py wraps every
     # listing call so a parse failure is a retryable TmuxLookupError rather than
