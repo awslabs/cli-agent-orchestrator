@@ -165,7 +165,8 @@ def look_at(
 
     ``online`` reads GitHub and compares with its base branch as it is now. Without it, the state of
     GitHub is the one that was read for the proposal. If the copy, or the history that it borrows,
-    can't be read, the measurement has only what was saved, and the reason.
+    can't be read, the measurement has only what was saved, and the reason. With ``online`` it never
+    has a saved state of GitHub: what this run didn't read there is unknown.
     """
     shared = {name: getattr(action, name) for name in _SHARED}
     repo, head = action.repo, action.head_oid
@@ -176,7 +177,7 @@ def look_at(
     if not online:
         detail = f"the copy of {action.id} needs the clone that it came from. Reject it and propose"
         detail += f" again, or run: cao act status {action.id} --online"
-    known = then
+    known = RemoteFacts() if online else then
     try:
         with (
             snapshot.open_copy(action.workplace, action.id) as (folder, check),
@@ -185,7 +186,7 @@ def look_at(
 
             def read(it: ActionIntent) -> RemoteFacts:
                 nonlocal known
-                known, gh = RemoteFacts(), find_program("gh")
+                gh = find_program("gh")
                 known = _read_now(action, it, gh)
                 check()
                 if _get_base(action, known.base.tip, repository, gh):

@@ -243,6 +243,40 @@ def test_github_that_does_not_answer(act, github):
     assert_unknown(online(act, action_id, exit_code=3), "not on GitHub any more")
 
 
+@pytest.mark.parametrize(
+    "missing, why",
+    [
+        ("copy", "objects_missing · the copy of "),
+        ("access to the copy", "objects_missing · the copy of "),
+        ("git", "git_failed · git was not found on PATH"),
+        ("gh", "github_unavailable · gh was not found on PATH"),
+    ],
+)
+def test_what_was_saved_is_not_shown_as_github_now(act, repo, github, monkeypatch, missing, why):
+    """CAO stops before it has asked GitHub, so it knows nothing of GitHub's state now."""
+    action_id, base = act.new(), repo.oid("main")
+    calls, folder = len(github.gh.calls), act.home / "act" / "shop" / "actions" / action_id
+    if missing == "copy":
+        shutil.rmtree(folder)
+    elif missing == "access to the copy":
+        folder.chmod(0)
+    else:
+        programs, other = act.tmp_path / "programs", "gh" if missing == "git" else "git"
+        programs.mkdir()
+        (programs / other).symlink_to(act.tmp_path / "bin" / other)
+        monkeypatch.setenv("PATH", str(programs))
+    try:
+        output = online(act, action_id, exit_code=3)
+    finally:
+        if folder.exists():
+            folder.chmod(0o700)
+    assert_unknown(output, f"incomplete: {why}")
+    assert "GitHub was asked" not in output and "Branch on GitHub" not in output
+    assert "open pull request" not in output and "is now" not in output
+    assert f"Base: {base}, where GitHub's main was then\n" in output
+    assert len(github.gh.calls) == calls and github.fetches == []
+
+
 def test_a_fetch_that_fails_says_what_git_said(act, github):
     action_id = act.new()
     new = github.moves()
@@ -538,13 +572,16 @@ def test_something_else_in_the_folder_is_named_as_the_reason(act):
     (act.home / "act" / "shop" / "actions" / action_id / "notes.txt").write_text("mine")
     output = act.run("reject", action_id)
     assert "CAO doesn't remove it, because something else is in the folder" in output
+    assert "Move that away, or remove the folder yourself" in output
     assert "tries again" not in output + act.run("status", action_id)
 
 
-def test_a_copy_that_can_not_be_read_is_only_a_note(act):
+@pytest.mark.parametrize("closed, mode", [("the copy", 0), ("the folder around it", 0o100)])
+def test_a_copy_that_can_not_be_read_is_only_a_note(act, closed, mode):
     action_id = act.new()
-    folder = act.home / "act" / "shop" / "actions" / action_id
-    folder.chmod(0)
+    folder = act.home / "act" / "shop" / "actions"
+    folder = folder / action_id if closed == "the copy" else folder
+    folder.chmod(mode)
     try:
         waiting = act.run("status", action_id)
         assert f"the copy of {action_id} can't be read" in waiting
@@ -552,12 +589,24 @@ def test_a_copy_that_can_not_be_read_is_only_a_note(act):
         for command in ("reject", "status"):
             output = act.run(command, action_id)
             assert "is still there: it can't be read (Permission denied)" in output
+            assert "Give your user access to this path, or remove it yourself" in output
+            assert "tries again" not in output
         assert "Nothing waits" in act.run("status")
         assert act.rows()[0]["outcome"] == "rejected"
     finally:
         folder.chmod(0o700)
     act.run("status")
     assert act.folders == []
+
+
+def test_a_file_in_the_place_of_a_copy_is_for_the_person_to_remove(act):
+    action_id = act.new()
+    folder = act.home / "act" / "shop" / "actions" / action_id
+    shutil.rmtree(folder)
+    folder.write_text("mine")
+    output = act.run("reject", action_id) + act.run("status", action_id)
+    assert output.count("it isn't a folder, so CAO doesn't remove it. Remove it yourself") == 2
+    assert "tries again" not in output and folder.read_text() == "mine"
 
 
 def test_a_new_proposal_does_not_wait_for_the_clean_up(act):

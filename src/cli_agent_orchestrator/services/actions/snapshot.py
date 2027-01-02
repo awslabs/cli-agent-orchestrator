@@ -1,7 +1,9 @@
 """The private folder of one proposal: a small git folder with the commits that would go out.
 
 It lies in CAO's home and only its owner can enter it. The outgoing commits are copied. Older history
-is borrowed from the clone, so without the clone the copy can't be measured any more.
+is borrowed from the clone, so without the clone the copy can't be measured any more, until
+``cao act status ID --online`` has fetched the history of the base branch into it. While the clone is
+there, that command fetches only what the saved base lacks, and the copy still needs the clone.
 
 Whoever makes a folder holds a lock on it until the proposal is saved. Only :func:`sweep` removes
 one: if nobody has locked it and no proposal waits for it. A link is never followed below CAO's home.
@@ -78,14 +80,21 @@ def open_copy(workplace: str, action_id: str) -> Iterator[tuple[Path, Callable[[
 
 def why_left(workplace: str, action_id: str) -> str | None:
     """Why the copy of an ended proposal is still there. None if it isn't."""
-    path = snapshot_path(workplace, action_id)
     try:
-        if set(os.listdir(path)) - {".git"}:
-            return "CAO doesn't remove it, because something else is in the folder, too"
+        with _opened("act", workplace, "actions", action_id) as folder:  # As the sweep opens it.
+            names = set(os.listdir(folder))
     except FileNotFoundError:
         return None
+    except NotADirectoryError:
+        return "it isn't a folder, so CAO doesn't remove it. Remove it yourself"
+    except PermissionError as error:
+        why = f"it can't be read ({error.strerror}), so CAO doesn't remove it"
+        return f"{why}. Give your user access to this path, or remove it yourself"
     except OSError as error:
-        return f"it can't be read ({error.strerror}); the next command tries again"
+        return f"it can't be read ({error.strerror or error}); the next command tries again"
+    if names - {".git"}:
+        why = "CAO doesn't remove it, because something else is in the folder, too"
+        return f"{why}. Move that away, or remove the folder yourself"
     return "it is in use or can't be removed; the next command tries again"
 
 

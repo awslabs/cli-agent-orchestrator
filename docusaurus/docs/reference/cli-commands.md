@@ -554,7 +554,7 @@ output, the exit codes and the limits.
 |------------|--------------|
 | `check KIND --workplace NAME --repo OWNER/NAME [OPTIONS]` | Measure `open_pr` or `push_branch` and send nothing |
 | `propose open_pr --workplace NAME --repo OWNER/NAME --base BRANCH --branch BRANCH --title-file FILE [OPTIONS]` | Save a pull request for a person to read |
-| `status [ID]` | List the proposals that wait, or show one in full |
+| `status [ID [--online]]` | List the proposals that wait, or show one in full. `--online` compares it with GitHub as it is now; exit code 3 means that something is unknown |
 | `reject ID [--reason TEXT]` | End a proposal that waits |
 | `rules [confirm] --workplace NAME` | Show your rules for a workplace, or confirm them in a terminal |
 
@@ -566,6 +566,7 @@ cao act check push_branch --workplace shop --repo acme/shop --base main --branch
 cao act propose open_pr --workplace shop --repo acme/shop --base main --branch fix/login \
   --title-file title.txt --body-file body.txt
 cao act status
+cao act status 7b82b771 --online
 cao act reject 7b82b771 --reason "Too big"
 ```
 

@@ -176,8 +176,10 @@ CAO makes one read through your own `gh`, or two if it has to fetch, and shows i
 commit, CAO fetches the base branch from github.com into the copy, not into your clone. It uses https
 and the login of `gh`, also if your clone uses an SSH key; Git gets the token from `gh`, not from CAO.
 Your Git settings don't count for this fetch, so a proxy or a certificate that is set only there isn't
-used; one in the environment is. GitHub learns which commit was the base before, and no other commit of
-your clone. A fetch stops after 10 minutes. If the base branch moves meanwhile, the answer says "try
+used. In the environment, `https_proxy`, `all_proxy` and `no_proxy` count, also in capital letters. CAO
+drops `GIT_SSL_CAINFO` and every other variable that starts with `GIT_`, so a certificate has to be one
+that your Git trusts without them. GitHub learns which commit was the base before, and no other commit
+of your clone. A fetch stops after 10 minutes. If the base branch moves meanwhile, the answer says "try
 again" (`base_moved`).
 
 GitHub's own id of the repository has to be the saved one. The address of a fetch has only the name, so
@@ -200,9 +202,13 @@ and like the rules they are no protection against a program that runs as you. If
 the database file, the commands stop. They also stop if one of these folders is a link. If you switch
 `act.enabled` off, what was saved stays.
 
-The folder holds only the outgoing commits and borrows older history from your clone. If you delete
-or move the clone, the ids, the title and the text are still shown, but the size and the secret scan
-are not. Use `--online` then, or reject the proposal and propose it again.
+At first the folder holds only the outgoing commits and borrows older history from your clone. If you
+delete or move the clone, the ids, the title and the text are still shown, but the size and the secret
+scan are not. Use `--online` then, or reject the proposal and propose it again.
+
+`--online` can add commits of the base branch to the folder. While the clone is there, these are only
+the ones that the saved base lacks, so the copy still needs the clone. Without the clone it is the
+whole history of the base branch, and then the copy usually doesn't need the clone any more.
 
 ## What is measured
 
