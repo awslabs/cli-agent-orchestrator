@@ -54,6 +54,7 @@ start with **basics**, end with **showcases**.
 - [`magic-hour-media/`](integrations/magic-hour-media/README.md): images, short clips and voiceovers from a brief
 - [`flatkey-media/`](integrations/flatkey-media/README.md): images and short clips with a key that has its own spending limit
 - [`martllm-media/`](integrations/martllm-media/README.md): pictures, video, music and voiceovers under a dollar cap per request
+- [`loadcap-build-queue/`](integrations/loadcap-build-queue/README.md): parallel workers whose builds and test suites take turns
 - [`obsidian-vault-demo/`](integrations/obsidian-vault-demo/README.md): an Obsidian vault as memory
 - [`plugins/`](integrations/plugins/README.md): event plugins (Discord, account quotas)
 - [`agent-plugins/`](integrations/agent-plugins/README.md): agent plugin install, bench and dog-food
