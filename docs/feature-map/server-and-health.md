@@ -30,7 +30,7 @@ first.
   server stop or a cancelled create cut off stays open with `start_confirmed_at` `null`. The
   server does not start when it can't complete the columns for this
   (`database.LaunchSchemaError`). The `terminal.created` event in `cao_events` carries the
-  same parent as an optional `parent` object. `GET /terminals/{terminal_id}/lineage` walks these rows from one agent, up to who started it and down to whom it started.
+  same parent as an optional `parent` object, and the `launch_uid` of the launch and of its parent. `GET /terminals/{terminal_id}/lineage` walks these rows from one agent, up to who started it and down to whom it started.
   Its nodes are launches, never terminal ids, because a later agent can reuse an id
   ([api.md](../api.md#terminal-lineage); issue #1667). `truncated` is `true` when `depth`
   or the 1000-node cap left a node out, so a caller that acts on a whole branch refuses
@@ -44,8 +44,9 @@ first.
 - **`GET /journal`**: ordered, retained lifecycle metadata from `cao_events`;
   unlike `/events/history`, it works without the MCP Apps surface. A failed
   inbox delivery records each attempt (`final=false` for a retry); removing
-  a terminal row records `terminal.ended`. Disabling events also pauses
-  retention until recording is re-enabled.
+  a terminal row records `terminal.ended` with the `launch_uid` of that row, so it pairs
+  with the right `terminal.created` also when a terminal id was reused. Disabling events
+  also pauses retention until recording is re-enabled.
 - **`GET /needs-you`**: one read-only list of what is waiting for a person, oldest first
   (issue #1669, first step). Metadata only, with three kinds of item that are always on and two
   optional ones: a `worker_question` is a

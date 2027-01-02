@@ -971,8 +971,10 @@ class TestTerminalCreatedParent:
             "run_id": None,
             "primitive": "operator_launch",
             "source": "shell_env",
+            "launch_uid": database.get_launch_record(sup)["launch_uid"],
         }
         assert edge["parent_launch_id"] is not None
+        assert payload["parent"]["launch_uid"]
 
     @pytest.mark.asyncio
     async def test_workflow_step_with_no_caller_names_its_run(self, replay):
@@ -995,17 +997,59 @@ class TestTerminalCreatedParent:
             "run_id": "run-parent-1",
             "primitive": "workflow_step",
             "source": "workflow_run",
+            "launch_uid": None,
         }
 
     @pytest.mark.asyncio
     async def test_a_root_has_a_null_parent_terminal(self, replay):
         child = await replay({"new_session": True, "spawn_primitive": "operator_launch"})
-        parent = _created_parent(child.id)["parent"]
+        payload = _created_parent(child.id)
+        parent = payload["parent"]
         assert (parent["terminal_id"], parent["launch_id"], parent["source"]) == (
             None,
             None,
             "root",
         )
+        assert parent["launch_uid"] is None
+        assert payload["launch_uid"] == child.launch_uid
+
+    @pytest.mark.asyncio
+    async def test_a_reused_terminal_id_keeps_its_two_launches_apart(self, replay):
+        """created/ended pair on launch_uid; a child names the parent launch it really had."""
+        options = {"new_session": True, "spawn_primitive": "operator_launch"}
+        sup = await _supervisor(replay)
+        uids, children = [], []
+        for _ in range(2):
+            uids.append(database.get_terminal_metadata(sup)["launch_uid"])
+            child = await replay(
+                {"new_session": True, "caller_id": sup, "spawn_primitive": "assign"}
+            )
+            children.append(_created_parent(child.id)["parent"]["launch_uid"])
+            database.delete_terminal(sup, end_reason="deleted")
+            if len(uids) == 1:
+                with patch.object(terminal_service, "generate_terminal_id", return_value=sup):
+                    await replay({**options, "allowed_tools": ["*"]})
+        assert len(set(uids)) == 2 and all(uids)
+        assert children == uids
+        events = event_store.read(subject_id=sup)["events"]
+        assert [(e["kind"], e["payload"]["launch_uid"]) for e in events] == [
+            ("terminal.created", uids[0]),
+            ("terminal.ended", uids[0]),
+            ("terminal.created", uids[1]),
+            ("terminal.ended", uids[1]),
+        ]
+
+    @pytest.mark.asyncio
+    async def test_a_parent_from_before_launch_ids_is_null(self, replay):
+        """The parent's launch is known, but it was recorded without a launch_uid."""
+        database.create_terminal("0ld00001", "cao-old", "w", "codex", allowed_tools=["*"])
+        database.create_launch_record("0ld00001", "cao-old", "codex", None, None, None, None)
+        child = await replay(
+            {"new_session": True, "caller_id": "0ld00001", "spawn_primitive": "assign"}
+        )
+        parent = _created_parent(child.id)["parent"]
+        assert parent["launch_id"] == database.get_launch_record("0ld00001")["id"]
+        assert parent["launch_uid"] is None
 
     def test_the_payload_schema_accepts_parent_and_rejects_unknown_fields(self):
         from cli_agent_orchestrator.models.event_store import validate_payload
@@ -1023,6 +1067,12 @@ class TestTerminalCreatedParent:
         }
         assert validate_payload("terminal.created", ok) == ok
         assert validate_payload("terminal.created", {"caller_id": None}) == {"caller_id": None}
+        assert validate_payload("terminal.ended", {"reason": "deleted"}) == {"reason": "deleted"}
+        for uid in ("launch-1", None):
+            new = {**ok, "launch_uid": uid, "parent": {**ok["parent"], "launch_uid": uid}}
+            assert validate_payload("terminal.created", new) == new
+            ended = {"reason": "deleted", "launch_uid": uid}
+            assert validate_payload("terminal.ended", ended) == ended
         with pytest.raises(ValueError):
             validate_payload(
                 "terminal.created",
