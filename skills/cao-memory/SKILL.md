@@ -1,9 +1,9 @@
 ---
 name: cao-memory
-description: Store, recall, and forget durable facts with CAO memory — user preferences,
-  project conventions, decisions, and corrections that should persist across sessions and
-  agents. Use proactively to check memory before asking the user, and to save anything
-  worth remembering. Distinct from any provider-native memory.
+description: Store, recall, and forget facts with CAO memory, shared across sessions and
+  agents. Use proactively to check memory before asking the user, to save what lasts and you
+  could not have read from the code, such as corrections, preferences, references and user
+  decisions, and to fix a stale note. Distinct from any provider-native memory.
 ---
 
 # CAO Memory

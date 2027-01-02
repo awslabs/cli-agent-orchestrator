@@ -1823,15 +1823,17 @@ Add a `## Memory` section to the agent's system prompt:
 ```markdown
 ## Memory
 
-When you discover something worth remembering — user preferences, project conventions,
-important decisions, recurring corrections — store it immediately using the `memory_store`
-CAO tool. Keep each memory to 1–2 sentences. Store decisions and conclusions, not conversation.
+Save only what lasts, and hand over progress as `kind="state"`. Use the `memory_store` CAO tool
+once you learn a correction, convention, preference or other fact that you could not have read
+from the code, or the user makes a lasting decision. Keep one fact per note, in one or two
+sentences. Save the conclusion, not the conversation. Never save a secret.
 Use `memory_recall` to check if you already know something before asking the user.
 Use `detail="snippet"` for compact search results and `memory_get` when you need
 one result's latest entry (or available history when requested).
 
 Note: `memory_store`, `memory_recall`, and `memory_get` are CAO's cross-provider
-memory tools, distinct from any provider-native memory system.
+memory tools, distinct from any provider-native memory system. The `cao-memory` skill
+has the full rules.
 ```
 
 ## Self-Learning (builds on memory)
