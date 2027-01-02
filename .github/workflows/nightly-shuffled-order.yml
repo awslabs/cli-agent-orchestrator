@@ -20,7 +20,7 @@ jobs:
     name: Python 3.12 shuffled-order tests
     if: github.repository == 'awslabs/cli-agent-orchestrator'
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 120
 
     steps:
       - name: Checkout code
@@ -50,9 +50,12 @@ jobs:
           export CAO_TEST_SHUFFLE_SEED="${{ github.run_id }}"
           # CI intentionally includes integration-marked tests except for the Kiro
           # provider test, which requires an authenticated external CLI.
+          # --no-cov: addopts turns coverage on, nothing here reads it, and it
+          # adds about a third to the run time (#2264).
           uv run pytest test/ examples/basics/workflow/tests/ examples/basics/skills/tests/ examples/deploy/ec2/tests/ \
             apps/cao-shelf/hermes/tests/ \
             --ignore=test/providers/test_kiro_cli_integration.py \
             --ignore=test/e2e \
             -m "not e2e" \
+            --no-cov \
             -v
