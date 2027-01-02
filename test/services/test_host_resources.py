@@ -15,7 +15,6 @@ import os
 import socket
 import subprocess
 import sys
-import time
 from test._support.agui_conformance import parse_sse
 from test._support.agui_stream_harness import install
 from typing import Any, Dict, List, Optional
