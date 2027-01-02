@@ -69,7 +69,7 @@ from pydantic import (
 )
 
 from cli_agent_orchestrator.backends import TerminalBackendError, TerminalNotFoundError
-from cli_agent_orchestrator.backends.base import only_looking
+from cli_agent_orchestrator.backends.base import answer_wanted, only_looking
 from cli_agent_orchestrator.backends.herdr_app_backend import HerdrAppBackend
 from cli_agent_orchestrator.backends.herdr_backend import HerdrBackend
 from cli_agent_orchestrator.backends.registry import get_backend
@@ -6679,8 +6679,9 @@ async def get_terminal_working_directory(
 
 _HISTORY_REFUSAL = f"{HISTORY_UNAVAILABLE}. Nothing was typed: try again in a few minutes."
 _ANSWER_UNREAD = f"{HISTORY_UNAVAILABLE}. Try again in a few minutes."
-# How long ``mode=last`` waits for its turn, as it did when all reads shared a connection.
-_LAST_ANSWER_WAIT_S = 10.0
+# How long ``mode=last`` and the quick replies wait for their turn, as they did when all reads
+# shared a connection. In this time another history read ends or is marked as a hang.
+_TURN_WAIT_S = 10.0
 
 
 class PromptAnswerRequest(BaseModel):
@@ -6739,7 +6740,10 @@ async def terminal_answer_options(
                 terminal = terminal_service.get_terminal(terminal_id)
                 if terminal.get("status") != "waiting_user_answer":
                     return {"answers": []}
-                only_looking.set(True)  # in this call only: no thread waits for the turn
+                # In this call only: no thread waits for the turn, but after a hang it goes
+                # before those who only look, as the answer itself does.
+                only_looking.set(True)
+                answer_wanted.set(True)
                 output = terminal_service.get_output(terminal_id)
                 return {
                     "answers": prompt_chip_answers(terminal.get("provider", ""), output),
@@ -6747,7 +6751,17 @@ async def terminal_answer_options(
                     "server_run_id": _prompt_answer_server_run_id,
                 }
 
-        return await asyncio.to_thread(read_options)
+        give_up = time.monotonic() + _TURN_WAIT_S
+        while True:
+            try:
+                return await asyncio.to_thread(read_options)
+            except HistoryUnavailableError:
+                # Without a mark the terminal is only busy: with another read, or with input.
+                if time.monotonic() >= give_up or await asyncio.to_thread(
+                    terminal_service.history_unavailable, terminal_id
+                ):
+                    raise
+            await asyncio.sleep(0.5)
     except HistoryUnavailableError:
         raise HTTPException(status_code=503, detail=_ANSWER_UNREAD)
     except (ValueError, TerminalNotFoundError) as exc:
@@ -7018,7 +7032,7 @@ async def get_terminal_output(
         # extraction over the scrollback — run it off the loop so a large
         # transcript can't stall the whole server.
         only_looking.set(True)  # in this request only: no thread waits for a busy terminal
-        give_up = time.monotonic() + _LAST_ANSWER_WAIT_S
+        give_up = time.monotonic() + _TURN_WAIT_S
         while True:
             try:
                 output = await asyncio.to_thread(terminal_service.get_output, terminal_id, mode)
@@ -7293,7 +7307,8 @@ async def run_step(
     - An output-extraction failure (the step ran on a known worker, but no
       usable answer could be read from it) -> 500 with the structured detail
       ``{"message": str, "kind": "extraction_failed", "terminal_id": str|None}``
-      (issue #1261). ``terminal_id`` names that worker.
+      (issue #1261). ``terminal_id`` names that worker. ``"terminal_kept": True`` is
+      added if the worker stays because its answer can be read later.
     - A bad terminal reference -> 404; any other unclassified failure (the
       catch-all) -> 500 (plain-string detail, no ``kind``, no worker known —
       these are not step-execution outcomes). A client never reads a terminal
@@ -8037,6 +8052,8 @@ async def run_step(
                 "message": str(e),
                 "kind": "extraction_failed",
                 "terminal_id": worker_id,
+                # Only when true: a client on another node then doesn't delete the worker.
+                **({"terminal_kept": True} if e.terminal_kept is True else {}),
             },
         )
     except TerminalLimitError as e:

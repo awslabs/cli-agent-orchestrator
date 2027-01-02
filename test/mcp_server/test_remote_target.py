@@ -439,6 +439,27 @@ class TestHandoffRemoteFailureCleanup:
         assert result.terminal_id == "beef0004"
         mock_requests.delete.assert_called_once()
 
+    @pytest.mark.parametrize("kept", [True, False])
+    @patch(f"{_SRV}._get_cleanup_nudge", return_value="")
+    @patch(f"{_SRV}._resolve_remote_provider", return_value="mock_cli")
+    @patch(f"{_SRV}.requests")
+    def test_a_worker_whose_answer_is_still_there_is_not_deleted(
+        self, mock_requests, _prov, _nudge, kept
+    ):
+        detail = {"message": "m", "kind": "extraction_failed", "terminal_id": "beef0007"}
+        if kept:
+            detail["terminal_kept"] = True
+        mock_requests.post.return_value = _response(500, {"detail": detail})
+        mock_requests.delete.return_value = _response(200)
+        result = asyncio.run(_handoff_impl("developer", "Task", target_host="cao-worker-0"))
+        assert (result.success, result.terminal_id) == (False, "beef0007")
+        assert mock_requests.delete.called is not kept
+        assert ("cleaned up" in result.message) is not kept
+        assert (
+            "GET http://cao-worker-0:9889/terminals/beef0007/output?mode=last, then "
+            "delete_terminal('beef0007', target_host='cao-worker-0')" in result.message
+        ) is kept
+
     @patch(f"{_SRV}._get_cleanup_nudge", return_value="")
     @patch(f"{_SRV}._resolve_remote_provider", return_value="mock_cli")
     # Patch the two methods individually (NOT the whole requests module) so

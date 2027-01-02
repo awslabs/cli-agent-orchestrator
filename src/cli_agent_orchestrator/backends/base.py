@@ -36,7 +36,8 @@ class TerminalReplyTimeoutError(TerminalBackendError):
 #: read then never waits for its turn: it raises ``HistoryUnavailableError`` at once.
 only_looking: ContextVar[bool] = ContextVar("only_looking", default=False)
 #: Set while a history read is made to take the agent's answer from it
-#: (``get_output`` with ``mode=last``). After a hang it goes before those who only look. Without
+#: (``get_output`` with ``mode=last``), or to show a person the answers to its question (always
+#: with ``only_looking``). After a hang it goes before those who only look. Without
 #: ``only_looking``, CAO itself stores or forwards the text as a finished answer: then the read
 #: raises ``HistoryUnavailableError`` instead of giving the screen of an agent that works.
 answer_wanted: ContextVar[bool] = ContextVar("answer_wanted", default=False)

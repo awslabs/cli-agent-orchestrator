@@ -77,6 +77,14 @@ class TestTheMark:
         until(lambda: not marked.history_unavailable("aaaa0001"))
         assert marked.get_history(*A) == "history\n" + core.SCREEN
 
+    def test_asking_for_the_mark_does_not_call_the_core(self, core, marked):
+        """A page asks for each of its terminals, again and again."""
+        lists = len(core.calls_to("terminal.list"))
+        for _ in range(5):
+            assert marked.history_unavailable("aaaa0001") is True
+            assert marked.history_unavailable("aaaa0002") is False
+        assert len(core.calls_to("terminal.list")) == lists
+
     def test_reads_do_not_pile_up_behind_the_stuck_one(self, core, marked):
         until(lambda: core.waiting[core.a] == 2)  # the stuck one and the one try
         for _ in range(20):

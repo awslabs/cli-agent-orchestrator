@@ -2283,7 +2283,14 @@ class TestAnAnswerThatCantBeReadForNow:
             "answer there later"
         )
         assert raised.value.terminal_id == "abc12345"
+        assert raised.value.terminal_kept is True
         self.deleted.assert_not_called()
+
+    def test_an_answer_that_is_not_there_keeps_no_agent(self, monkeypatch):
+        with pytest.raises(OutputExtractionError) as raised:
+            self.run(monkeypatch, OutputExtractionError("no marker"))
+        assert raised.value.terminal_kept is False
+        self.deleted.assert_called_once()
 
     def test_a_cancel_ends_the_wait(self, monkeypatch):
         async def event():

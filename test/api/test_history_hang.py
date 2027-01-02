@@ -123,7 +123,7 @@ class TestOutput:
     def test_the_last_answer_is_refused_for_now(self, cao, monkeypatch):
         """A screen is no answer, also when it holds something that looks like one."""
         monkeypatch.setattr(HangingCore, "SCREEN", "⏺ the end of a longer answer")
-        monkeypatch.setattr(main, "_LAST_ANSWER_WAIT_S", 0.0)
+        monkeypatch.setattr(main, "_TURN_WAIT_S", 0.0)
         cao.hang()
         for _ in range(2):  # the read that times out, and one while marked
             answer = cao.client.get(f"/terminals/{A}/output?mode=last")
@@ -339,16 +339,55 @@ class TestAnAnswerToAPrompt:
         answer = cao.client.get(f"/terminals/{A}/answer-options")
         assert answer.status_code == 503 and HISTORY_UNAVAILABLE in answer.json()["detail"]
 
-    def test_quick_replies_never_wait_for_the_turn(self, cao, monkeypatch):
-        """A page asks for them, and each wait would hold a thread that all requests share."""
+    @pytest.mark.parametrize("seconds, status", [(9.9, 200), (10.0, 503)])
+    def test_quick_replies_wait_a_little_for_their_turn(self, cao, monkeypatch, seconds, status):
+        """Another read or input is no hang. No thread waits: all requests share the threads."""
+        clock, refused = [0.0], threading.Event()
+        monkeypatch.setattr(main, "time", SimpleNamespace(monotonic=lambda: clock[0]))
         monkeypatch.setattr(herdr_app_backend, "RPC_TIMEOUT_S", 10_000.0)
+        real = terminal_service.get_output
+
+        def get_output(*args):
+            try:
+                return real(*args)
+            except HistoryUnavailableError:
+                refused.set()
+                raise
+
+        monkeypatch.setattr(terminal_service, "get_output", get_output)
         line = registry.get_backend()._line(cao.addresses[A])
         line.take(0)
+        answers = []
+        url = f"/terminals/{A}/answer-options"
+        ask = threading.Thread(target=lambda: answers.append(cao.client.get(url)), daemon=True)
+        ask.start()
         try:
-            answer = in_time(lambda: cao.client.get(f"/terminals/{A}/answer-options"))
+            assert refused.wait(60)
+            clock[0] = seconds
+            if status == 200:
+                line.free()
+            ask.join(60)
         finally:
             line.free()
+        assert answers[0].status_code == status
+        assert status == 503 or answers[0].json()["prompt_digest"] == self.seen["prompt_digest"]
+
+    def test_quick_replies_do_not_wait_for_a_hang(self, cao, monkeypatch):
+        cao.hang()
+        cao.client.get(f"/terminals/{A}/output")
+        monkeypatch.setattr(main, "time", SimpleNamespace(monotonic=lambda: 0.0))  # for ever
+        answer = in_time(lambda: cao.client.get(f"/terminals/{A}/answer-options"))
         assert answer.status_code == 503
+
+    def test_quick_replies_are_there_also_in_the_time_after_a_hang(self, cao, monkeypatch):
+        """That time is kept for who needs the terminal, and the answer needs them."""
+        cao.hang()
+        cao.client.get(f"/terminals/{A}/output")
+        assert registry.get_backend().history_unavailable(A, wanted=True) is True
+        cao.free()
+        assert cao.client.get(f"/terminals/{A}/output").json()["output"].startswith("[")
+        monkeypatch.setattr(main, "_TURN_WAIT_S", 0.0)
+        assert cao.client.get(f"/terminals/{A}/answer-options").status_code == 200
 
 
 class TestAWaitingCaller:

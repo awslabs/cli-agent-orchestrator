@@ -55,6 +55,8 @@ class OutputExtractionError(ValueError):
     """
 
     terminal_id: Optional[str] = None
+    #: The worker stays although its step failed: the answer can still be read there.
+    terminal_kept: bool = False
 
 
 class ProviderExitedError(RuntimeError):

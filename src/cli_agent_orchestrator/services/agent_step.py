@@ -1063,6 +1063,7 @@ async def run_agent_step(
             # The id also rides as a field, which the run-step route relays (#1261).
             prefixed = type(exc)(f"terminal {terminal_id}: {exc}")
             prefixed.terminal_id = terminal_id
+            prefixed.terminal_kept = answer_stays
             raise prefixed from exc
         raise
 

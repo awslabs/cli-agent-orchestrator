@@ -9033,7 +9033,7 @@ def get_output(terminal_id: str, mode: OutputMode = OutputMode.FULL) -> str:
     # Escalation steps used when the provider does not declare extraction_tail_lines.
     _ESCALATION_STEPS = [200, 500, 1000, 5000]
 
-    wanted = answer_wanted.set(mode == OutputMode.LAST)
+    wanted = answer_wanted.set(answer_wanted.get() or mode == OutputMode.LAST)
     try:
         metadata = get_terminal_metadata(terminal_id)
         if not metadata:

@@ -1612,6 +1612,14 @@ def _parse_run_step_error(
     return None, fallback, None, None
 
 
+def _step_kept_its_worker(response: requests.Response) -> bool:
+    """Whether a failed step left its worker because its answer can still be read there."""
+    try:
+        return response.json()["detail"]["terminal_kept"] is True
+    except (KeyError, TypeError, ValueError):
+        return False  # also an older server
+
+
 def _bounded_launch_message(message: object, fallback: str) -> str:
     """Bound decoded launch text before relaying and normalise whitespace."""
     if not isinstance(message, str):
@@ -1965,7 +1973,8 @@ def _run_step_and_build_result_sync(
             msg = f"Handoff failed: {structured_detail}"
         resolved_tid = tid or known_terminal_id
         remote_cleaned = False
-        if target_host and resolved_tid:
+        answer_stays = _step_kept_its_worker(response)
+        if target_host and resolved_tid and not answer_stays:
             # A failed/timed-out step leaves its terminal ALIVE server-side
             # (run_agent_step only tears down on success). Locally the
             # supervisor can delete_terminal it; remotely that terminal
@@ -1980,7 +1989,13 @@ def _run_step_and_build_result_sync(
             job_suffix = f" (job {job_id})" if job_id else ""
             msg += job_suffix + _teardown_sentence(resolved_tid, torn_down=remote_cleaned)
         if target_host and resolved_tid:
-            if remote_cleaned:
+            if answer_stays:
+                msg += (
+                    f". It still occupies a slot on {target_host}: get the answer with "
+                    f"GET {base_url}/terminals/{resolved_tid}/output?mode=last, then "
+                    f"delete_terminal('{resolved_tid}', target_host='{target_host}')."
+                )
+            elif remote_cleaned:
                 msg += f" (remote terminal {resolved_tid} on {target_host} cleaned up)"
             else:
                 # After the teardown sentence the period is already there; without it,

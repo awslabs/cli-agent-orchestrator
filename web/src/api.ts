@@ -1262,9 +1262,10 @@ export const api = {
   getTerminalOutput: (id: string, mode: 'full' | 'last' = 'full') =>
     fetchJSON<{ output: string; mode: string }>(
       `/terminals/${id}/output?mode=${mode}`,
-      // The server may need up to 20.5 s to say that it can't read the last answer (503):
-      // it tries for 10 s (_LAST_ANSWER_WAIT_S), and a try can hang for 10 s more.
-      mode === 'last' ? { timeoutMs: 25_000 } : undefined,
+      // The longest the server takes for the last answer, or to say that it can't read it (503),
+      // is about 100 s. Its last try starts within 10.5 s (_TURN_WAIT_S) and makes up to five
+      // reads. In the 45 s after a hang a read may take 30 s (two fit), any other 10 s.
+      mode === 'last' ? { timeoutMs: 120_000 } : undefined,
     ),
   // Both wait out the server, which can hold text or a key back for up to 90 s
   // after someone typed in the terminal (herdr-app). A page that gives up first
@@ -1276,7 +1277,11 @@ export const api = {
   sendKey: (id: string, key: string) =>
     fetchJSON<{ success: boolean }>(`/terminals/${encodeURIComponent(id)}/key?key=${encodeURIComponent(key)}`, { method: 'POST', timeoutMs: 95_000 }),
   getPromptOptions: (id: string) =>
-    fetchJSON<{ answers: string[]; prompt_digest?: string; server_run_id?: string }>(`/terminals/${encodeURIComponent(id)}/answer-options`),
+    fetchJSON<{ answers: string[]; prompt_digest?: string; server_run_id?: string }>(
+      `/terminals/${encodeURIComponent(id)}/answer-options`,
+      // As for the last answer, but one read: 10.5 s and 30 s.
+      { timeoutMs: 45_000 },
+    ),
   answerPrompt: (id: string, action: ({ answer: string } | { key: string }) & { prompt_digest?: string; server_run_id?: string }, statusGeneration: number) =>
     fetchJSON<{ success: boolean }>(`/terminals/${encodeURIComponent(id)}/answer`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ ...action, status_generation: statusGeneration }),

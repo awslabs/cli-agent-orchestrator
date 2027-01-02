@@ -160,6 +160,7 @@ class _Line:
         self._busy = False
         self.stuck = False
         self.wanted = False  # somebody who doesn't only look was refused
+        self.terminal_id: Optional[str] = None  # CAO's id, known once it was marked
         self._first_until = 0.0
 
     def take(self, timeout: float) -> bool:
@@ -176,8 +177,9 @@ class _Line:
             self._busy = True
             return first
 
-    def mark(self) -> None:
+    def mark(self, terminal_id: Optional[str]) -> None:
         with self._cond:
+            self.terminal_id = terminal_id
             self.stuck, self.wanted = True, not _goes_last()
             self._cond.notify_all()
 
@@ -864,11 +866,13 @@ class HerdrAppBackend(TerminalBackend):
             lines = HC_READ_MAX_LINES
         else:
             lines = min(tail_lines or 500, HC_READ_MAX_LINES)
-        address = self._address(session_name, window_name)
+        terminal = self._terminal(session_name, window_name)
+        address = str(terminal["address"])
         if lines == 0:
             result = self._call("terminal.read", terminal=address, lines=0)
         else:
-            result = self._read_history(address, lines)
+            labels = terminal.get("labels") or {}
+            result = self._read_history(address, lines, labels.get("cao.terminal_id"))
             # Other reasons for only the screen can last as long as the program runs (it takes
             # no mouse wheel, say), so an answer is still taken from it there.
             works = result.get("how") == "screen" and result.get("why") == "working"
@@ -880,13 +884,9 @@ class HerdrAppBackend(TerminalBackend):
 
     def history_unavailable(self, terminal_id: str, wanted: bool = False) -> bool:
         with self._input_lock:
-            marked = {address: line for address, line in self._lines.items() if line.stuck}
-        if not marked:
-            return False  # nearly always: no lookup
-        try:
-            line = marked.get(self.get_pane_id(terminal_id))
-        except TerminalBackendError:
-            return False
+            lines = list(self._lines.values())
+        # Asked for every terminal of a page, so without a call to the core.
+        line = next((ln for ln in lines if ln.stuck and ln.terminal_id == terminal_id), None)
         if line is not None and wanted:
             line.wanted = True
         return line is not None
@@ -895,7 +895,7 @@ class HerdrAppBackend(TerminalBackend):
         with self._input_lock:
             return self._lines.setdefault(address, _Line())
 
-    def _read_history(self, address: str, lines: int) -> Dict[str, Any]:
+    def _read_history(self, address: str, lines: int, terminal_id: Optional[str]) -> Dict[str, Any]:
         line = self._line(address)
         first = line.take(RPC_TIMEOUT_S)
         try:
@@ -903,7 +903,7 @@ class HerdrAppBackend(TerminalBackend):
                 address, lines, HISTORY_SLOW_READ_S if first else RPC_TIMEOUT_S
             )
         except TerminalReplyTimeoutError as exc:
-            line.mark()
+            line.mark(terminal_id)
             logger.warning(
                 "herdr-app: no answer to a history read of terminal %s; until one works, CAO "
                 "shows only its screen and types nothing into it",
