@@ -1141,7 +1141,7 @@ A note with nothing else reads like this one:
 
 ```text
 came back: b-120 (owner/name#12, changes requested) "Add the export" [backlog cao wake 9c1d0b7e3f2a, as of 14:05Z]
-What came back needs work on its pull request: backlog_start can't start it.
+What came back needs a decision or work on its pull request. backlog_start can't start it while it waits.
 Handle one now or say why not.
 ```
 
