@@ -94,7 +94,9 @@ emit_output({"reviewed": True})
   `env_vars` + `reuse_terminal_id` together (422) — the call fails fast
   client-side with a `ShimError` instead of round-tripping an opaque 422. If
   you genuinely need terminal reuse without the identity fence, call the
-  HTTP API directly.
+  HTTP API directly. That works only when API authentication is off: with it
+  on, the script's run token is refused (403) on a request that names no run.
+  See "Servers with API authentication" below.
 
 ## YAML vs. script: which tier should this workflow use?
 
@@ -529,6 +531,12 @@ Passing it through `**opts` would always produce an opaque 422; the shim
 fails fast instead so the mutual exclusivity is visible immediately. If you
 need terminal reuse without the identity fence, that's a case for calling
 `/terminals/run-step` directly over HTTP, outside the shim.
+
+That direct call works only when API authentication is off. With it on, the
+only credential a script has is its run token, and the server refuses a
+run-token request that names no run with `403` (see
+[Servers with API authentication](#servers-with-api-authentication)). So with
+authentication on, a script cannot reuse a terminal with its run token.
 
 ## Examples
 

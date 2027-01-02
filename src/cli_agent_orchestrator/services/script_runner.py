@@ -1572,13 +1572,15 @@ async def _drive_process(
     bearer, and the constructed env deliberately carries none of the server's.
     So a run token is minted here, bound to this run and the generation being
     spawned, and passed to the child as ``CAO_WORKFLOW_RUN_TOKEN``. It is
-    revoked as soon as the script's exit is observed (or its timeout reaped),
-    before the drive waits for the pipes or sweeps, so a process the script
-    left behind cannot launch another step with it; the ``finally`` covers
-    every other way out (a failed spawn, a cancelled task). Minting here, on the one path all
-    three callers share, is what keeps the blocking run, the background run and
-    the resume from differing. With authentication off no token exists and the
-    env is passed through untouched.
+    revoked as soon as the script's exit is observed, before the drive waits
+    for the pipes or sweeps, so a process the script left behind cannot launch
+    another step with it. When the script reaches its time limit, the token is
+    revoked before the script is signalled, so a script that traps the signal
+    has no usable token while it is reaped. The ``finally`` covers every other
+    way out (a failed spawn, a cancelled task). Minting here, on the one path
+    all three callers share, is what keeps the blocking run, the background run
+    and the resume from differing. With authentication off no token exists and
+    the env is passed through untouched.
     """
     # The check on the one spawn path, for every caller. A drive whose run was
     # cancelled, or cancelled and then resumed, before this point must neither
@@ -1626,9 +1628,11 @@ async def _spawn_and_reap(
 ) -> WorkflowRunResult:
     """Spawn, drain both pipes concurrently, reap under the bound, interpret exit.
 
-    ``on_exit`` is called once, as soon as the script process is known to be
-    gone (it exited, or the timeout arm reaped it) and before anything that can
-    wait: the pipe drain, the orphan sweep, the journal write.
+    ``on_exit`` is called once. For a script that exits, that is as soon as
+    its exit is observed. For a script that reaches its time limit, that is
+    before it is signalled: it can stay alive for the whole termination grace.
+    In both cases the call comes before anything that can wait: the reap, the
+    pipe drain, the orphan sweep, the journal write.
     """
     try:
         record.process = await asyncio.create_subprocess_exec(
