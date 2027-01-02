@@ -342,6 +342,7 @@ class TerminalBackend(ABC):
         force_bracketed_paste: bool = False,
         submit_delay: float = 0.3,
         pre_write_hook: Optional[Callable[[], None]] = None,
+        pre_submit_hook: Optional[Callable[[], bool]] = None,
     ) -> None:
         """Send text input to a window.
 
@@ -373,6 +374,19 @@ class TerminalBackend(ABC):
                 sample for a backend that never calls it. The hook must not
                 raise: backends do not guard the call, so an exception
                 propagates and nothing is written.
+            pre_submit_hook: Optional callback, invoked synchronously on the
+                calling thread at most once, after the text is in the pane and
+                the wait that follows it, immediately before the first
+                submitting Enter. If it returns ``True`` the backend sends no
+                Enter at all and returns normally: the text stays typed and
+                unsubmitted. ``dispatch_input`` uses it to look once more for
+                a dialog that opened after its pre-send check, so the Enter
+                cannot answer it (#1523). It is not called when ``enter_count``
+                is 0 or when the call fails before that point. A backend whose
+                write and Enter are one call cannot offer this point and does
+                not call it (herdr-app). The hook must not raise: backends do
+                not guard the call, so an exception propagates with the text
+                already typed.
         """
         ...
 

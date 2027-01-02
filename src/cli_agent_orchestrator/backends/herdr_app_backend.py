@@ -688,6 +688,7 @@ class HerdrAppBackend(TerminalBackend):
         force_bracketed_paste: bool = False,
         submit_delay: float = 0.3,
         pre_write_hook: Optional[Callable[[], None]] = None,
+        pre_submit_hook: Optional[Callable[[], bool]] = None,
     ) -> None:
         try:
             address = self._address(session_name, window_name)
@@ -719,6 +720,10 @@ class HerdrAppBackend(TerminalBackend):
         # ``pre_write_hook`` runs here, immediately before the one call that
         # types: hc pastes and presses Enter inside terminal.send, so there is
         # no later point this backend can offer (#709).
+        #
+        # ``pre_submit_hook`` is accepted and never called, for the same
+        # reason: the Enter follows the paste inside terminal.send, so there
+        # is no point between them at which to ask (#1523).
         if pre_write_hook is not None:
             pre_write_hook()
         try:

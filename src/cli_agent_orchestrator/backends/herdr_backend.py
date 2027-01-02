@@ -710,6 +710,7 @@ class HerdrBackend(TerminalBackend):
         force_bracketed_paste: bool = False,
         submit_delay: float = 0.3,
         pre_write_hook: Optional[Callable[[], None]] = None,
+        pre_submit_hook: Optional[Callable[[], bool]] = None,
     ) -> None:
         """Send text to a pane via herdr pane send-text + send-keys Enter.
 
@@ -725,6 +726,11 @@ class HerdrBackend(TerminalBackend):
         ``pre_write_hook``, if given, runs immediately before ``pane send-text``:
         the pane lookup and the foreground-command probe above it only read, so
         that is the last point before this call writes to the pane (#709).
+
+        ``pre_submit_hook``, if given, runs once after the post-paste wait and
+        immediately before the first ``pane send-keys Enter``. If it returns
+        ``True`` no Enter is sent and the text stays in the pane unsubmitted
+        (#1523).
         """
         # Resolve pane_id from terminal_id stored in DB metadata
         # The window_name is used as a lookup key in CAO's DB → terminal_id mapping
@@ -765,6 +771,11 @@ class HerdrBackend(TerminalBackend):
             time.sleep(2.0)
         elif self._send_delay_ms > 0:
             time.sleep(self._send_delay_ms / 1000.0)
+
+        # A dialog can open during the wait above, and the Enter below would
+        # answer it (#1523).
+        if enter_count > 0 and pre_submit_hook is not None and pre_submit_hook() is True:
+            return
 
         # Send Enter key(s)
         for _ in range(enter_count):

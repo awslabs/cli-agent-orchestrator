@@ -1997,6 +1997,7 @@ class TmuxClient:
         force_bracketed_paste: bool = False,
         submit_delay: float = 0.3,
         pre_write_hook: Optional[Callable[[], None]] = None,
+        pre_submit_hook: Optional[Callable[[], bool]] = None,
     ) -> None:
         """Send keys to window using tmux paste-buffer for instant delivery.
 
@@ -2057,6 +2058,14 @@ class TmuxClient:
                 point before the pane is written to (#709). It is not called
                 when an earlier step raises. It must not raise: an exception
                 propagates like any other failure here and nothing is pasted.
+            pre_submit_hook: If given, called at most once, after paste-buffer
+                and the ``submit_delay`` sleep and immediately before the
+                first submitting Enter. If it returns ``True`` no Enter is
+                sent (and no pre-Enter cancel): the pasted text stays in the
+                pane unsubmitted and this call returns normally (#1523). Not
+                called when ``enter_count`` is 0 or an earlier step raises.
+                It must not raise: an exception propagates with the text
+                already pasted.
         """
         # Defence-in-depth: re-validate at the sink even though callers
         # validate at the API/MCP boundary. Both halves flow into a
@@ -2152,6 +2161,10 @@ class TmuxClient:
             # paste-buffer, leaving the message unsubmitted. The duration is
             # provider-tunable via ``submit_delay`` (BaseProvider.paste_submit_delay).
             time.sleep(submit_delay)
+            # A dialog can open during the sleep, and the Enter below would
+            # answer it (#1523).
+            if enter_count > 0 and pre_submit_hook is not None and pre_submit_hook() is True:
+                return
             for i in range(enter_count):
                 if i > 0:
                     # Delay between Enter presses for TUIs that need time to

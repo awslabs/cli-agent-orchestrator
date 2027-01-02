@@ -6395,6 +6395,40 @@ def _normalized_box_text(text: str) -> str:
     return "".join(character.casefold() for character in text if character.isalnum())
 
 
+# A collapsed paste as Claude Code, Codex, Qwen and Kimi, as OMP, and as Kiro show it.
+_PASTE_MARKERS = ("[paste", "📄", "lines▸")
+
+
+def input_box_may_hold(terminal_id: str, text: str) -> Optional[bool]:
+    """Whether the CLI's input box may still hold ``text``, which CAO typed there (#1523).
+
+    False only for an empty box, or one with other readable text, such as a prompt
+    that the CLI suggests. In doubt it is True: a joined prompt is worse than a late
+    one. ``None``: nothing to wait for, but the text may still be there: this CLI's
+    provider can never read its box, or the pane is back at its shell. The CLI has
+    exited there or is only suspended, and ``dispatch_input`` refuses the next message.
+    """
+    metadata = get_terminal_metadata(terminal_id)
+    if metadata is None:
+        return False  # deleted
+    provider = provider_manager.get_provider(terminal_id)
+    if _pane_back_at_shell(provider, metadata) is not None:
+        return None
+    reader = getattr(type(provider), "extract_current_composer", None)
+    if reader is BaseProvider.extract_current_composer:
+        return None
+    box = _capture_current_composer_region(terminal_id)
+    if not box:
+        return box is None
+    rows = [row for row in map(_normalized_box_text, box.splitlines()) if row]
+    unwrapped = "".join(box.split()).casefold()
+    if not rows or any(marker in unwrapped for marker in _PASTE_MARKERS):
+        return True
+    shown, typed = "".join(rows), _normalized_box_text(text)
+    # A person can have typed around the text, and the box can show only a part of it.
+    return typed[:8] in shown or typed[-8:] in shown or any(row in typed for row in rows)
+
+
 def _message_in_composer(
     terminal_id: str,
     message: str,
@@ -8726,6 +8760,44 @@ def dispatch_input(
                     exc,
                 )
 
+        def _dialog_opened_since_the_paste() -> bool:
+            # The dialog guard above ran before the paste, and the Enter goes out up
+            # to 2s after it. The Enter would answer a dialog that opened in between
+            # (#1523), so the backend asks here right before it, and True keeps it back.
+            #
+            # The same two tests as the bare-Enter recovery. The text stays where it
+            # is and the send counts as made: a message put back to PENDING would be
+            # pasted a second time. The inbox lists the terminal for a person and
+            # types nothing more there while its input box still holds the text.
+            #
+            # Never raises, and sends the Enter when the check fails, as before.
+            try:
+                blocked_by_status = _dialog_blocks_orchestrated_input(
+                    provider, orchestration_type, status_monitor.get_status(terminal_id)
+                )
+                if not blocked_by_status and not _pane_shows_dialog_native_status_missed(
+                    terminal_id, provider, orchestration_type, metadata
+                ):
+                    return False
+            except Exception as exc:  # noqa: BLE001 - see above
+                logger.warning(
+                    "Could not check %s for a dialog before the Enter (%r); sending it",
+                    terminal_id,
+                    exc,
+                )
+                return False
+            from cli_agent_orchestrator.services.inbox_service import inbox_service
+
+            inbox_service.note_enter_withheld(terminal_id, message)
+            logger.warning(
+                "Input to %s is typed but NOT submitted: a user-answer dialog opened after "
+                "the paste%s, and the Enter would answer it. Answer the dialog, then press "
+                "Enter in the terminal if the text is still in its input box",
+                terminal_id,
+                "" if blocked_by_status else " (found by the native-status pane check)",
+            )
+            return True
+
         backend = get_backend()
         submit_delay = provider.paste_submit_delay if provider else 0.3
         sending = True
@@ -8737,6 +8809,7 @@ def dispatch_input(
             force_bracketed_paste=True,
             submit_delay=submit_delay,
             pre_write_hook=_resample_dispatch_boundary,
+            pre_submit_hook=_dialog_opened_since_the_paste,
         )
 
         update_last_active(terminal_id)

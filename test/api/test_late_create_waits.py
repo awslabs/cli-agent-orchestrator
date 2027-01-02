@@ -32,6 +32,7 @@ def provider(isolated_memory_db, monkeypatch):
     backend.create_window.return_value = "worker"
     backend.supports_event_inbox.return_value = False
     monkeypatch.setattr(ts, "get_backend", lambda: backend)
+    monkeypatch.setattr(ts, "fifo_manager", MagicMock())
     monkeypatch.setattr(ts, "build_skill_catalog", lambda _profile: None)
     monkeypatch.setattr(ts.provider_manager, "create_provider", lambda *_a, **_k: provider)
     monkeypatch.setattr(ts, "dispatch_input", lambda *_a, **_k: 0)

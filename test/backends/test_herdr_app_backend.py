@@ -226,6 +226,20 @@ class TestInput:
         assert fired == []
         assert hc.calls_to("terminal.send") == [] and hc.calls_to("terminal.keys") == []
 
+    def test_pre_submit_hook_is_accepted_and_never_asked(self, backend, hc, two_windows):
+        """hc pastes and presses Enter inside terminal.send: no point between them (#1523)."""
+        fired = []
+
+        def hook():
+            fired.append(True)
+            return True
+
+        backend.send_keys("cao-a", "w1", "hello", enter_count=2, pre_submit_hook=hook)
+
+        assert fired == []
+        assert len(hc.calls_to("terminal.send")) == 1
+        assert hc.calls_to("terminal.keys")[-1]["keys"] == ["enter"]
+
 
 def _fail_send_with(hc, monkeypatch, error):
     """Make herdr-core answer terminal.send with ``error``; other calls are unchanged."""

@@ -188,6 +188,15 @@ were not run in this check.
   the wait has a limit there: 5 minutes (5 times the 60 s) after the first check that held
   the message, the next trigger types it, also into an unsent draft. The log then says
   `Message <id> waits no longer`. `0` turns the check off.
+- **Symptom:** The same, and `GET /needs-you` lists the receiver as `unconfirmed_messages`.
+  **Cause:** A dialog opened after CAO pasted an earlier text, so CAO did not press Enter, and
+  the text may still be in the input box
+  ([inbox-delivery.md](../inbox-delivery.md#a-dialog-that-opens-after-the-paste)).
+  **Fix:** Press Enter in the receiver's window, or empty its input box and ask the sender to
+  send the message again: it stays `DELIVERED`, and CAO does not tell the sender. CAO notices
+  at the latest in its next sweep after the receiver is ready, normally within 30 s. For a CLI
+  whose input box CAO can't read (Grok, Hermes, MCode, Vibe), the entry ends only after the
+  next message.
 - **Symptom:** `handoff` or `assign` launches a different CLI than the caller's provider.
   **Cause:** Neither `handoff` nor `assign` accepts a `provider` argument; the target
   profile's `provider:` field decides (`mcp_server/server.py:400-532`, `766-812`).

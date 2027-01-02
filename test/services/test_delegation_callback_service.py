@@ -152,6 +152,8 @@ def env():
         sm.get_status.return_value = TerminalStatus.IDLE
         sm.started_on_last_input.return_value = True
         ts.get_output.return_value = "final answer"
+        inbox.unsubmitted_text_waits.return_value = False
+        inbox.withheld_since.return_value = None
         yield {"sent": sent, "status": sm, "pending": pending, "ts": ts, "inbox": inbox}
 
 

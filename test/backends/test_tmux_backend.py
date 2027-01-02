@@ -125,6 +125,7 @@ class TestTmuxBackendDelegation:
             force_bracketed_paste=False,
             submit_delay=0.3,
             pre_write_hook=None,
+            pre_submit_hook=None,
         )
 
     def test_send_keys_forwards_pre_write_hook(self, backend, mock_client):
@@ -139,6 +140,23 @@ class TestTmuxBackendDelegation:
             force_bracketed_paste=False,
             submit_delay=0.3,
             pre_write_hook=hook,
+            pre_submit_hook=None,
+        )
+        hook.assert_not_called()
+
+    def test_send_keys_forwards_pre_submit_hook(self, backend, mock_client):
+        """The hook reaches TmuxClient.send_keys untouched; the client asks it (#1523)."""
+        hook = MagicMock()
+        backend.send_keys("cao-test", "window-0", "hello", pre_submit_hook=hook)
+        mock_client.send_keys.assert_called_once_with(
+            "cao-test",
+            "window-0",
+            "hello",
+            enter_count=1,
+            force_bracketed_paste=False,
+            submit_delay=0.3,
+            pre_write_hook=None,
+            pre_submit_hook=hook,
         )
         hook.assert_not_called()
 

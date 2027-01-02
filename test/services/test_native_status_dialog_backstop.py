@@ -46,7 +46,7 @@ from cli_agent_orchestrator.providers.base import BaseProvider
 from cli_agent_orchestrator.providers.claude_code import ClaudeCodeProvider
 from cli_agent_orchestrator.providers.codex import CodexProvider
 from cli_agent_orchestrator.services import terminal_service as ts
-from cli_agent_orchestrator.services.inbox_service import InboxService
+from cli_agent_orchestrator.services.inbox_service import InboxService, inbox_service
 
 FIXTURES = Path(__file__).parent.parent / "providers" / "fixtures"
 MESSAGE = "MSG1: refactor module A so the retry policy lives in one place"
@@ -1671,3 +1671,182 @@ class TestHoldEpisodeLogging:
                 "term-1", {"tmux_session": "cao-session", "tmux_window": "developer-abcd"}
             )
         assert set(ts._pane_check_holding) == {"term-2"}
+
+
+WITHHELD = "Input to term-1 is typed but NOT submitted"
+
+
+class _PaneThatOpensADialogAfterThePaste:
+    """A backend's ``send_keys`` as tmux and the herdr TUI run it: paste, wait, ask, Enter.
+
+    ``on_pasted`` runs where the backend waits between the paste and the Enter,
+    which is where the dialog of #1523 opens. ``keys`` records what reached the
+    pane.
+    """
+
+    def __init__(self, on_pasted: Any) -> None:
+        self.on_pasted = on_pasted
+        self.keys: List[str] = []
+
+    def __call__(self, _session: str, _window: str, text: str, **kwargs: Any) -> None:
+        self.keys.append(text)
+        self.on_pasted()
+        hook = kwargs.get("pre_submit_hook")
+        if hook is not None and hook() is True:
+            return
+        self.keys.extend(["Enter"] * kwargs["enter_count"])
+
+
+class TestDialogThatOpensAfterThePaste:
+    """#1523: the pre-send checks pass, and a dialog opens before the Enter.
+
+    The text is already typed by then. ``dispatch_input`` looks once more from
+    the backend's ``pre_submit_hook`` and withholds the Enter, so it cannot
+    answer the dialog. It does not raise: a refusal would put an inbox message
+    back to PENDING and paste a second copy on top of this one.
+    """
+
+    @pytest.fixture(autouse=True)
+    def listed(self, monkeypatch):
+        """The shared inbox service's record of these terminals, empty again after each test."""
+        listed: dict = {}
+        monkeypatch.setattr(inbox_service, "_unsubmitted", listed, raising=False)
+        monkeypatch.setattr(inbox_service, "_withheld_since", {}, raising=False)
+        return listed
+
+    def _herdr_pane_that_changes(self, later: str) -> tuple[MagicMock, Any]:
+        backend = _backend(READY_PANES["herdr_idle"], native=TerminalStatus.IDLE)
+        pane = _PaneThatOpensADialogAfterThePaste(
+            lambda: setattr(backend.get_history, "return_value", later)
+        )
+        backend.send_keys.side_effect = pane
+        return backend, pane
+
+    @pytest.mark.parametrize("name", [ASK_USER_QUESTION, PLAN_APPROVAL, "bash_permission_prompt"])
+    def test_herdr_dialog_opened_after_the_paste_gets_no_enter(self, name, caplog, listed):
+        """THE REGRESSION on the pane-check path. Fails on main: the Enter is sent."""
+        backend, pane = self._herdr_pane_that_changes(DIALOG_PANES[name])
+        with _terminal(_claude(), backend) as monitor, caplog.at_level("WARNING"):
+            assert monitor.get_status("term-1") == TerminalStatus.IDLE
+            ts.dispatch_input("term-1", MESSAGE, orchestration_type=OrchestrationType.SEND_MESSAGE)
+        assert pane.keys == [MESSAGE]
+        backend.send_special_key.assert_not_called()
+        # One read before the paste, one before the Enter.
+        assert len(_screen_reads(backend)) == 2
+        assert _levels(caplog, WITHHELD) == ["WARNING"]
+        assert "found by the native-status pane check" in caplog.text
+        assert list(listed) == ["term-1"]
+
+    def test_status_that_turned_waiting_after_the_paste_gets_no_enter(self, caplog, listed):
+        """THE REGRESSION on the status path, which is all tmux has. Fails on main."""
+        backend = _backend("", native=None, event_inbox=False)
+        with (
+            _terminal(_claude(), backend, status=TerminalStatus.IDLE) as monitor,
+            caplog.at_level("WARNING"),
+        ):
+            pane = _PaneThatOpensADialogAfterThePaste(
+                lambda: setattr(
+                    monitor.get_status, "return_value", TerminalStatus.WAITING_USER_ANSWER
+                )
+            )
+            backend.send_keys.side_effect = pane
+            ts.dispatch_input("term-1", MESSAGE, orchestration_type=OrchestrationType.SEND_MESSAGE)
+        assert pane.keys == [MESSAGE]
+        assert _screen_reads(backend) == []
+        assert _levels(caplog, WITHHELD) == ["WARNING"]
+        assert "native-status pane check" not in caplog.text
+        assert list(listed) == ["term-1"]
+
+    def test_the_send_still_counts_as_made(self):
+        """No exception, the boundary is returned and the terminal is marked active."""
+        backend, _pane = self._herdr_pane_that_changes(DIALOG_PANES[ASK_USER_QUESTION])
+        with _terminal(_claude(), backend):
+            boundary = ts.dispatch_input(
+                "term-1", MESSAGE, orchestration_type=OrchestrationType.SEND_MESSAGE
+            )
+            ts.update_last_active.assert_called_once_with("term-1")  # type: ignore[attr-defined]
+        assert boundary == 7
+
+    @pytest.mark.parametrize("name", sorted(READY_PANES))
+    def test_pane_that_stays_ready_gets_its_enter(self, name, caplog, listed):
+        backend, pane = self._herdr_pane_that_changes(READY_PANES[name])
+        with _terminal(_claude(), backend), caplog.at_level("WARNING"):
+            ts.dispatch_input("term-1", MESSAGE, orchestration_type=OrchestrationType.SEND_MESSAGE)
+        assert pane.keys == [MESSAGE, "Enter", "Enter"][: 1 + _claude().paste_enter_count]
+        assert WITHHELD not in caplog.text
+        assert listed == {}
+
+    def test_message_that_quotes_a_dialog_footer_is_left_unsubmitted(self, caplog):
+        """KNOWN COST, pinned. The second look reads the pane with the message
+        already in the input box, so a short message that quotes a dialog's
+        footer reads as a dialog and loses its Enter. Before #1523 it was
+        submitted. The frame is built from a ready capture, not captured live.
+        """
+        quoting = "the dialog says: Enter to select · ↑/↓ to navigate · Esc to cancel"
+        rows = READY_PANES["herdr_idle"].rstrip("\n").split("\n")
+        prompt = max(i for i, row in enumerate(rows) if row.startswith("❯"))
+        typed = "\n".join(rows[:prompt] + [f"❯ {quoting}"] + rows[prompt + 1 :])
+        backend, pane = self._herdr_pane_that_changes(typed)
+        with _terminal(_claude(), backend), caplog.at_level("WARNING"):
+            ts.dispatch_input("term-1", quoting, orchestration_type=OrchestrationType.SEND_MESSAGE)
+        assert pane.keys == [quoting]
+        assert _levels(caplog, WITHHELD) == ["WARNING"]
+
+    def test_operator_input_still_gets_its_enter(self):
+        """No orchestration type: a human, or answer_user_prompt, answering the dialog."""
+        backend, pane = self._herdr_pane_that_changes(DIALOG_PANES[ASK_USER_QUESTION])
+        with _terminal(_claude(), backend):
+            ts.dispatch_input("term-1", "1")
+        assert pane.keys[0] == "1" and pane.keys[1:] and set(pane.keys[1:]) == {"Enter"}
+        assert _screen_reads(backend) == []
+
+    def test_provider_that_does_not_block_at_dialogs_still_gets_its_enter(self):
+        provider = MagicMock()
+        provider.blocks_orchestrated_input_while_waiting_user_answer = False
+        provider.shows_user_answer_dialog.return_value = True
+        provider.paste_enter_count = 1
+        backend = _backend(READY_PANES["herdr_idle"], native=TerminalStatus.IDLE)
+        with _terminal(provider, backend, status=TerminalStatus.IDLE) as monitor:
+            pane = _PaneThatOpensADialogAfterThePaste(
+                lambda: setattr(
+                    monitor.get_status, "return_value", TerminalStatus.WAITING_USER_ANSWER
+                )
+            )
+            backend.send_keys.side_effect = pane
+            ts.dispatch_input("term-1", MESSAGE, orchestration_type=OrchestrationType.SEND_MESSAGE)
+        assert pane.keys == [MESSAGE, "Enter"]
+        backend.get_history.assert_not_called()
+
+    def test_failed_pane_read_before_the_enter_fails_open(self, caplog):
+        """As before the paste: a herdr hiccup must not leave a message unsubmitted."""
+        backend = _backend(READY_PANES["herdr_idle"], native=TerminalStatus.IDLE)
+        pane = _PaneThatOpensADialogAfterThePaste(
+            lambda: setattr(backend.get_history, "side_effect", RuntimeError("socket closed"))
+        )
+        backend.send_keys.side_effect = pane
+        provider = MagicMock()
+        provider.blocks_orchestrated_input_while_waiting_user_answer = True
+        provider.shows_user_answer_dialog.return_value = False
+        provider.paste_enter_count = 1
+        with _terminal(provider, backend, status=TerminalStatus.IDLE), caplog.at_level("WARNING"):
+            ts.dispatch_input("term-1", MESSAGE, orchestration_type=OrchestrationType.SEND_MESSAGE)
+        assert pane.keys == [MESSAGE, "Enter"]
+        assert "Could not read the pane of term-1" in caplog.text
+        assert WITHHELD not in caplog.text
+
+    def test_failed_status_read_before_the_enter_fails_open(self, caplog):
+        backend = _backend("", native=None, event_inbox=False)
+        provider = MagicMock()
+        provider.blocks_orchestrated_input_while_waiting_user_answer = True
+        provider.paste_enter_count = 1
+        with (
+            _terminal(provider, backend, status=TerminalStatus.IDLE) as monitor,
+            caplog.at_level("WARNING"),
+        ):
+            pane = _PaneThatOpensADialogAfterThePaste(
+                lambda: setattr(monitor.get_status, "side_effect", RuntimeError("monitor gone"))
+            )
+            backend.send_keys.side_effect = pane
+            ts.dispatch_input("term-1", MESSAGE, orchestration_type=OrchestrationType.SEND_MESSAGE)
+        assert pane.keys == [MESSAGE, "Enter"]
+        assert "Could not check term-1 for a dialog before the Enter" in caplog.text

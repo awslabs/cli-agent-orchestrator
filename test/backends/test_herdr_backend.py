@@ -6,7 +6,7 @@ import sys
 import threading
 import time
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, call, patch
 
 import psutil
 import pytest
@@ -850,6 +850,59 @@ class TestHerdrBackendCommands:
         backend.send_keys("cao-test", "window-0", "hello world")
 
         assert mock_run.call_count == 5
+
+    @patch("subprocess.run")
+    def test_send_keys_pre_submit_hook_is_asked_between_send_text_and_enter(
+        self, mock_run, backend
+    ):
+        """After the text and its wait, before the first Enter; False sends it (#1523)."""
+        mock_run.side_effect = self._send_keys_responses()
+        calls_at_hook_time = []
+
+        def hook():
+            calls_at_hook_time.append(mock_run.call_count)
+            return False
+
+        backend.send_keys("cao-test", "window-0", "hello world", pre_submit_hook=hook)
+
+        # The 3 resolution calls and send-text have run; the Enter is the 5th.
+        assert calls_at_hook_time == [4]
+        assert "send-text" in mock_run.call_args_list[3][0][0]
+        assert "Enter" in mock_run.call_args_list[4][0][0]
+
+    @patch("subprocess.run")
+    def test_send_keys_pre_submit_hook_true_withholds_every_enter(self, mock_run, backend):
+        """THE REGRESSION (#1523): the text is typed and no Enter follows it."""
+        mock_run.side_effect = self._send_keys_responses()
+        hook = MagicMock(return_value=True)
+
+        backend.send_keys(
+            "cao-test", "window-0", "hello world", enter_count=2, pre_submit_hook=hook
+        )
+
+        hook.assert_called_once_with()
+        assert mock_run.call_count == 4
+        assert "send-text" in mock_run.call_args_list[3][0][0]
+
+    @patch("subprocess.run")
+    def test_send_keys_pre_submit_hook_waits_out_the_bracketed_paste_first(self, mock_run, backend):
+        """The 2s wait is the window the hook exists for, so it is asked after it."""
+        mock_run.side_effect = self._send_keys_responses()
+        slept_at_hook_time = []
+
+        with (
+            patch.object(backend, "_pane_is_bracketed_paste_incompatible", return_value=False),
+            patch("cli_agent_orchestrator.backends.herdr_backend.time.sleep") as mock_sleep,
+        ):
+            backend.send_keys(
+                "cao-test",
+                "window-0",
+                "hello world",
+                force_bracketed_paste=True,
+                pre_submit_hook=lambda: slept_at_hook_time.append(mock_sleep.call_args_list[:]),
+            )
+
+        assert slept_at_hook_time == [[call(2.0)]]
 
     @patch("subprocess.run")
     def test_send_keys_force_bracketed_wraps_when_pane_runs_a_real_tui(self, mock_run, backend):

@@ -1860,6 +1860,7 @@ class TestSendTerminalInput:
                 force_bracketed_paste=True,
                 submit_delay=0.3,
                 pre_write_hook=ANY,
+                pre_submit_hook=ANY,
             )
 
     def test_refuse_if_waiting_without_provider(self):

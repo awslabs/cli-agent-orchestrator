@@ -113,11 +113,14 @@ unaffected.
   - `unconfirmed_messages`: a terminal whose inbox messages may not have arrived. Several were
     typed together and it has shown no work since, or typing them failed half way, or messages
     that were not typed could not be queued again, or a message whose delivery failed could not
-    be marked as failed. The last two can happen on every backend. Its keys are `kind`, `id`
+    be marked as failed. The last two can happen on every backend. A terminal is also listed when
+    a text was typed there but not submitted, because
+    [a dialog opened after the paste](inbox-delivery.md#a-dialog-that-opens-after-the-paste). Its keys are `kind`, `id`
     (the terminal id) and `waiting_since` (the time of the attempt). The list is kept in memory,
     so it is empty after a restart.
     [Messages Typed Together](inbox-delivery.md#messages-typed-together) says when a terminal
-    leaves the list.
+    leaves the list. For a text that was not submitted, see
+    [A Dialog That Opens After the Paste](inbox-delivery.md#a-dialog-that-opens-after-the-paste).
   - `backlog_item` and `backlog_workplace`: what waits for a person in the
     [backlog](backlog.md#what-needs-you), for every workplace. They are listed only while wakes
     are active and `backlog.wake.needs_you_feed` is `true`; otherwise the backlog isn't read.

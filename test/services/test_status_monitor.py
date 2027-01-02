@@ -3139,6 +3139,30 @@ class TestStartedOnLastInput:
 
         assert tmux.started_on_last_input("t1") is True
 
+    def test_work_seen_before_a_text_was_last_seen_unsubmitted_does_not_count(self, tmux):
+        """The dialog that held back the Enter, and its turn, are not work on the text (#1523)."""
+        self._latched_idle(tmux)
+        tmux.notify_input_sent("t1")
+        self._output(tmux, TerminalStatus.WAITING_USER_ANSWER)
+        self._output(tmux, TerminalStatus.PROCESSING)
+        self._output(tmux, TerminalStatus.COMPLETED)
+        assert tmux.started_on_last_input("t1") is True
+        pasted_at = tmux.last_input_at("t1")
+        tmux.note_input_not_submitted("t1")
+        assert tmux.started_on_last_input("t1") is False
+        assert tmux.last_input_at("t1") >= pasted_at
+
+        self._output(tmux, TerminalStatus.PROCESSING)
+        self._output(tmux, TerminalStatus.COMPLETED)
+        assert tmux.started_on_last_input("t1") is True
+
+    def test_the_next_input_replaces_an_unsubmitted_one(self, tmux):
+        self._latched_idle(tmux)
+        tmux.note_input_not_submitted("t1")
+        tmux.notify_input_sent("t1")
+        assert tmux._not_submitted_at == {}
+        assert tmux.started_on_last_input("t1") is False
+
     def test_waiting_observed_after_input_is_started(self, tmux):
         self._latched_idle(tmux)
         tmux.notify_input_sent("t1")

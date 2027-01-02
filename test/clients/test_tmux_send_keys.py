@@ -256,6 +256,98 @@ class TestSendKeysPreWriteHook:
         assert commands == ["load-buffer", "delete-buffer"]
 
 
+class TestSendKeysPreSubmitHook:
+    """``pre_submit_hook`` is asked once, after the paste and its wait, before the Enter (#1523).
+
+    ``dispatch_input`` looks for a dialog before it pastes, and the Enter goes
+    out ``submit_delay`` later. A dialog that opens in between would be answered
+    by that Enter, so the caller looks again from this hook and a ``True``
+    withholds the Enter. The pasted text stays where it is.
+    """
+
+    @staticmethod
+    def _all_commands(mock_subprocess):
+        """Every tmux call, the copy-mode cancels included, as ``cancel``."""
+        commands = []
+        for c in mock_subprocess.run.call_args_list:
+            argv = c[0][0]
+            if argv[-2:] == ["-X", "cancel"]:
+                commands.append("cancel")
+            else:
+                commands.append(argv[-1] if argv[1] == "send-keys" else argv[1])
+        return commands
+
+    def test_asked_after_the_paste_and_the_wait_and_before_the_enter(
+        self, client, mock_subprocess, mock_uuid
+    ):
+        seen = []
+        with patch("cli_agent_orchestrator.clients.tmux.time.sleep") as mock_sleep:
+
+            def hook():
+                seen.append((self._all_commands(mock_subprocess), mock_sleep.call_args_list[:]))
+                return False
+
+            client.send_keys("sess", "win", "hello", submit_delay=1.5, pre_submit_hook=hook)
+
+        # Exactly one call: the paste and the submit delay were behind it, and
+        # neither the pre-Enter cancel nor the Enter had gone out.
+        assert seen == [(["cancel", "load-buffer", "paste-buffer"], [call(1.5)])]
+        assert self._all_commands(mock_subprocess) == [
+            "cancel",
+            "load-buffer",
+            "paste-buffer",
+            "cancel",
+            "Enter",
+            "delete-buffer",
+        ]
+
+    def test_true_withholds_every_enter_and_its_cancel(self, client, mock_subprocess, mock_uuid):
+        """THE REGRESSION. Without the hook's verdict the Enter answers the dialog."""
+        hook = MagicMock(return_value=True)
+
+        client.send_keys("sess", "win", "hello", enter_count=2, pre_submit_hook=hook)
+
+        hook.assert_called_once_with()
+        # The text was pasted, nothing after it reached the pane, and the
+        # buffer is still deleted.
+        assert self._all_commands(mock_subprocess) == [
+            "cancel",
+            "load-buffer",
+            "paste-buffer",
+            "delete-buffer",
+        ]
+
+    def test_asked_once_for_two_enters(self, client, mock_subprocess, mock_uuid):
+        hook = MagicMock(return_value=False)
+
+        client.send_keys("sess", "win", "hello", enter_count=2, pre_submit_hook=hook)
+
+        hook.assert_called_once_with()
+        assert self._all_commands(mock_subprocess).count("Enter") == 2
+
+    def test_only_true_withholds(self, client, mock_subprocess, mock_uuid):
+        """A stand-in's truthy non-answer must not cost a message its Enter."""
+        client.send_keys("sess", "win", "hello", pre_submit_hook=MagicMock())
+
+        assert self._all_commands(mock_subprocess).count("Enter") == 1
+
+    def test_not_asked_when_no_enter_follows(self, client, mock_subprocess, mock_uuid):
+        hook = MagicMock(return_value=True)
+
+        client.send_keys("sess", "win", "hello", enter_count=0, pre_submit_hook=hook)
+
+        hook.assert_not_called()
+
+    def test_not_asked_when_the_paste_fails(self, client, mock_subprocess, mock_uuid):
+        hook = MagicMock(return_value=True)
+        mock_subprocess.run.side_effect = [None, None, Exception("paste-buffer failed"), None]
+
+        with pytest.raises(Exception, match="paste-buffer failed"):
+            client.send_keys("sess", "win", "hello", pre_submit_hook=hook)
+
+        hook.assert_not_called()
+
+
 class TestSendKeysNoHandCraftedMarkersOnModernTmux:
     """Regression tests for issue #413 (tmux >= 3.7).
 
