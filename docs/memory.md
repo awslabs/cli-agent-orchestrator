@@ -1823,7 +1823,7 @@ Add a `## Memory` section to the agent's system prompt:
 ```markdown
 ## Memory
 
-Save only what lasts, and handover progress as `kind="state"`. Use the `memory_store` CAO tool
+Save only what lasts, and hand over progress as `kind="state"`. Use the `memory_store` CAO tool
 once you learn a correction, convention, preference or other fact that you could not have read
 from the code, or the user makes a lasting decision. Keep one fact per note, in one or two
 sentences. Save the conclusion, not the conversation. Never save a secret.

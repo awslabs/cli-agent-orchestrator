@@ -85,7 +85,7 @@ def test_memory_advice_gives_the_same_order_as_the_skill(path):
     assert limit in skill and limit in advice
     assert "Save only what lasts" in advice and "`cao-memory` skill" in advice
     # Progress notes don't last, but the skill asks for them.
-    assert 'kind="state"' in skill and 'handover progress as `kind="state"`' in advice
+    assert 'kind="state"' in skill and 'hand over progress as `kind="state"`' in advice
     assert "or other fact" in advice  # The list is not a closed one.
     assert "ALWAYS use `memory_store`" not in advice and "store it immediately" not in advice
 
