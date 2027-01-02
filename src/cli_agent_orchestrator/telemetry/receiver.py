@@ -26,8 +26,9 @@ from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from typing import Any, Optional
 
-from cli_agent_orchestrator.telemetry import intake
-from cli_agent_orchestrator.telemetry.claude_filter import filter_logs
+from cli_agent_orchestrator.services.settings_service import SettingsUnreadableError
+from cli_agent_orchestrator.telemetry import coverage, intake
+from cli_agent_orchestrator.telemetry.claude_filter import SCOPE, attribute, filter_logs
 
 MAX_BODY = 4 << 20
 MAX_LINE = 8 << 20
@@ -44,6 +45,7 @@ _CONNECT_HELP = (
     "its records somewhere else: with this file they go to CAO instead."
 )
 _ROUTE = re.compile(r"/ingest/([0-9a-f]{8})/([A-Za-z0-9_-]{43})/v1/logs")
+_PROFILE = re.compile(r"(?!.*[0-9]{6})[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
 _ARCHIVE = re.compile(r"records-([0-9]{6,18})\.jsonl")
 _sync = getattr(os, "fdatasync", os.fsync)
 
@@ -51,11 +53,13 @@ _sync = getattr(os, "fdatasync", os.fsync)
 _said: collections.deque[float] = collections.deque(maxlen=100)
 
 
-def say(text: str) -> None:
-    now = time.monotonic()  # Bounded: a faulty client must not fill the log.
-    if len(_said) < 100 or now - _said[0] > 3_600:
+def say(text: str, *, always: bool = False) -> None:
+    if not always:
+        now = time.monotonic()  # Bounded: a faulty client must not fill the log.
+        if len(_said) == 100 and now - _said[0] <= 3_600:
+            return
         _said.append(now)
-        print(f"{time.strftime('%Y-%m-%dT%H:%M:%S%z')} {text}", file=sys.stderr, flush=True)
+    print(f"{time.strftime('%Y-%m-%dT%H:%M:%S%z')} {text}", file=sys.stderr, flush=True)
 
 
 class Output:
@@ -103,7 +107,7 @@ class Output:
             self.fd, size, self.whole = fresh, os.fstat(fresh).st_size, True
             for _, old in self._archives()[: -(MAX_FILES - 1)]:
                 old.unlink(missing_ok=True)
-                say(f"deleted {old.name}: more than {MAX_FILES} files")
+                say(f"deleted {old.name}: more than {MAX_FILES} files", always=True)
         self.whole = False
         try:
             if os.write(self.fd, line) != len(line):
@@ -130,6 +134,8 @@ class Receiver(socketserver.ThreadingTCPServer):
         self.open: dict[socket.socket, float] = {}  # Each with its last moment.
         self.work = threading.Lock()
         self.failing = False
+        self.seen: dict[str, dict[str, Any]] = {}
+        self.unsaved: set[str] = set()
         super().__init__((intake.HOST, port), Handler)
         self.output = Output(intake.TELEMETRY_DIR)
 
@@ -179,20 +185,52 @@ class Receiver(socketserver.ThreadingTCPServer):
         if not self.work.acquire(timeout=BUSY_SECONDS):
             return 503
         try:
-            now = time.time_ns()
-            facts = {
-                "cao.manual.id": launch_id,
-                "cao.provider": str(launch.get("provider")),
-                "cao.received_unix_nano": now,
-            }
+            facts = self._facts(launch_id, launch)
             try:
-                logs, count = filter_logs(self.message.FromString(body), facts, now)
+                now = facts["cao.received_unix_nano"]
+                logs, marks = filter_logs(self.message.FromString(body), facts, now)
             except Exception as exc:  # Not a log export. The body is never quoted.
                 say(f"a request could not be read ({type(exc).__name__})")
                 return 400
-            return self._append(logs) if count else 200
+            status = self._append(logs) if marks else 200
+            if status == 200 and marks and "started" in launch:
+                seen = self._seen(launch_id, launch)
+                before = coverage.gaps(seen)
+                scopes = logs[0]["scopeLogs"] if len(logs) == 1 else []
+                linkable = len(scopes) == 1 and scopes[0]["scope"].get("name") == SCOPE
+                coverage.add_batch(seen, marks, linkable=linkable)
+                if coverage.gaps(seen) != before:
+                    seen["changed"] = time.time()
+                self._save(launch_id, seen)
+            return status
         finally:
             self.work.release()
+
+    @staticmethod
+    def _facts(launch_id: str, launch: dict[str, Any]) -> dict[str, Any]:
+        name = "cao.terminal.id" if "started" in launch else "cao.manual.id"
+        facts = {name: launch_id, "cao.provider": str(launch.get("provider"))}
+        profile = launch.get("agent_profile")
+        if isinstance(profile, str) and _PROFILE.fullmatch(profile):
+            facts["cao.agent.profile"] = profile
+        return {**facts, "cao.received_unix_nano": time.time_ns()}
+
+    def _seen(self, launch_id: str, launch: dict[str, Any]) -> dict[str, Any]:
+        path = intake.launches_dir() / f"{launch_id}.seen.json"
+        seen = self.seen.get(launch_id) or intake.read_json(path) or {}
+        if seen.get("started") != launch["started"]:
+            seen = coverage.new_seen(launch)
+        self.seen[launch_id] = seen
+        return seen
+
+    def _save(self, launch_id: str, seen: dict[str, Any]) -> None:
+        stored = {name: value for name, value in seen.items() if name != "recent"}
+        try:
+            intake.write_json(intake.launches_dir() / f"{launch_id}.seen.json", stored)
+            self.unsaved.discard(launch_id)
+        except OSError as exc:
+            self.unsaved.add(launch_id)  # ``tick`` tries again.
+            say(f"coverage can't be stored: {errno.errorcode.get(exc.errno or 0, 'error')}")
 
     def _append(self, logs: list[dict[str, Any]]) -> int:
         line = json.dumps({"resourceLogs": logs}, separators=(",", ":"), allow_nan=False) + "\n"
@@ -203,7 +241,8 @@ class Receiver(socketserver.ThreadingTCPServer):
             self.output.append(line.encode())
         except OSError as exc:
             if not self.failing:
-                say(f"records can't be stored: {errno.errorcode.get(exc.errno or 0, str(exc))}")
+                reason = errno.errorcode.get(exc.errno or 0, str(exc))
+                say(f"records can't be stored: {reason}", always=True)
             self.failing = True
             return 503
         if self.failing:
@@ -214,14 +253,49 @@ class Receiver(socketserver.ThreadingTCPServer):
     # -------------------------------------------------------------- housekeeping
 
     def tick(self) -> int:
-        """Close slow connections, forget keys that are over. Returns how many still work."""
+        """Close slow connections, write changed coverage, forget launches that are over.
+
+        Returns how many keys still work."""
         for request, last in list(self.open.items()):
             if time.monotonic() > last:
                 try:
                     request.shutdown(socket.SHUT_RDWR)
                 except OSError:
                     pass
-        return intake.clean_up()
+        known = {name: launch for name, launch in intake.launches() if "started" in launch}
+        for launch_id, launch in known.items():
+            with self.work:
+                seen = self._seen(launch_id, launch)
+                found = coverage.judge(launch, seen, None)
+                report = {name: value for name, value in found.items() if name != "records"}
+                if seen.get("reported") != report and self._report(launch_id, launch, found):
+                    seen["reported"] = report
+                    self.unsaved.add(launch_id)
+                if launch_id in self.unsaved:
+                    self._save(launch_id, seen)
+        with self.work:
+            for launch_id in self.seen.keys() - known.keys():
+                del self.seen[launch_id]
+            self.unsaved &= known.keys()
+        return len(intake.clean_up())
+
+    def _report(self, launch_id: str, launch: dict[str, Any], found: dict[str, Any]) -> bool:
+        values = {"event.name": "cao.telemetry.coverage", "cao.coverage.state": found["state"]}
+        if found.get("reason"):
+            values["cao.coverage.reason"] = found["reason"]
+        if found.get("gaps"):
+            values["cao.coverage.gaps"] = [f"{low}-{high}" for low, high in found["gaps"]]
+        if found.get("gaps_unknown"):
+            values["cao.coverage.gaps_unknown"] = True
+        facts = self._facts(launch_id, launch)
+        record = {
+            "timeUnixNano": str(facts["cao.received_unix_nano"]),
+            "body": {"stringValue": "cao.telemetry.coverage"},
+            "attributes": [attribute(name, value) for name, value in values.items()],
+        }
+        resource = {"attributes": [attribute(name, value) for name, value in facts.items()]}
+        scope = {"scope": {"name": "cao.telemetry"}, "logRecords": [record]}
+        return self._append([{"resource": resource, "scopeLogs": [scope]}]) == 200
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -290,7 +364,6 @@ def _lock() -> Optional[int]:
     for _ in range(10):  # A status check holds a shared lock for a moment.
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            os.ftruncate(fd, 0)
             return fd
         except BlockingIOError:
             time.sleep(0.05)
@@ -320,13 +393,13 @@ def _connect() -> int:
     """Connect one Claude Code that a person starts, and print the command for it."""
     port = intake.receiver_port()
     if port is None:
-        say("no receiver runs for this CAO home. Start one first: cao-telemetry-receiver")
+        say(f"{intake.not_ready()}. Start one first: cao-telemetry-receiver")
         return 1
     if proxies := intake.proxies_in_the_way(os.environ):
         say(
-            f"a proxy is set ({', '.join(proxies)}), and NO_PROXY and no_proxy do not both leave "
-            f"out {intake.HOST}, so the records might not arrive. Add {intake.HOST} to both "
-            "variables, then run this command again and start Claude Code in the same shell."
+            f"a proxy is set ({', '.join(proxies)}). Set no_proxy or NO_PROXY. Each list that "
+            f"is set must include {intake.HOST} or be exactly *. Then run this command again "
+            "and start Claude Code in the same shell."
         )
         return 1
     try:
@@ -343,7 +416,12 @@ def main(arguments: Optional[list[str]] = None) -> int:
     parser = argparse.ArgumentParser(prog="cao-telemetry-receiver", description=main.__doc__)
     parser.add_argument("--connect-claude", action="store_true", help=_CONNECT_HELP)
     connect = parser.parse_args(arguments).connect_claude
-    if not intake.enabled():
+    try:
+        enabled = intake.enabled(strict=True)
+    except SettingsUnreadableError as exc:
+        say(exc.redacted_detail())
+        return 1
+    if not enabled:
         intake.clean_up()
         say("telemetry is off. Turn it on: cao config set telemetry.enabled true")
         return 2
@@ -356,9 +434,18 @@ def main(arguments: Optional[list[str]] = None) -> int:
         if lock is None:
             print("A receiver already runs for this CAO home.")
             return 0
+        unclean = os.fstat(lock).st_size > 0  # Only a clean ``stop`` empties it, no failed start.
+        if unclean:
+            os.pwrite(lock, b"x", 0)  # But no receiver is ready before the last line here.
         port = intake.intake_port()
         server = Receiver(port)
-        os.write(lock, f"{os.getpid()} {port}".encode())  # See intake.receiver_port.
+        if unclean:  # What is on file may be old. What can't be stored stays in ``unsaved``.
+            for launch_id, launch in intake.launches():
+                if "started" in launch:
+                    server._seen(launch_id, launch)["unknown"] = True
+                    server._save(launch_id, server.seen[launch_id])
+        ready = f"{os.getpid()} {port} {intake.PROTOCOL}".ljust(64)  # Longer than any before.
+        os.pwrite(lock, ready.encode(), 0)  # See intake._receiver.
     except ImportError:
         say(intake.NO_EXTRA)
         return 2
@@ -371,7 +458,11 @@ def main(arguments: Optional[list[str]] = None) -> int:
         return 1
 
     def stop(*_: Any) -> None:
-        server.work.acquire(timeout=BUSY_SECONDS)  # Not in the middle of a write.
+        if server.work.acquire(timeout=BUSY_SECONDS):  # Not in the middle of a write.
+            for launch_id in list(server.unsaved):
+                server._save(launch_id, server.seen[launch_id])
+            if not server.unsaved:
+                os.ftruncate(lock, 0)  # A clean end: the next one can trust what is on file.
         os._exit(0)
 
     signal.signal(signal.SIGTERM, stop)

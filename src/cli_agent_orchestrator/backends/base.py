@@ -478,6 +478,10 @@ class TerminalBackend(ABC):
         """
         ...
 
+    def get_pane_shell(self, session_name: str, window_name: str) -> Optional[str]:
+        """The shell of a pane in which nothing else was started yet."""
+        return self.get_pane_current_command(session_name, window_name)
+
     # --- Attach ---
 
     @abstractmethod

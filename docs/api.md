@@ -593,6 +593,12 @@ See [Skills](skills.md) for discovery, installation, and catalog behavior.
   `CAO could not save this launch in its database, so it did not start the agent:`
   and the database error, after the usual `Failed to create session:` or
   `Failed to create terminal:`.
+- `GET /terminals/{terminal_id}` and the three `PATCH` routes carry `telemetry`, what
+  arrived of the CLI's own telemetry: `{state, reason, records, gaps, gaps_unknown}`.
+  `state` is always there, the other keys only when they apply. `gaps` is a list of
+  `[first, last]` pairs of missing record numbers. The field is absent when telemetry
+  is off now or was off when the terminal started. For the states, see
+  [See what arrived](telemetry.md#see-what-arrived).
 - Terminal responses carry `delegate_tools`, the terminal's recorded delegation
   ceiling. `POST /sessions/{session_name}/terminals` requires `caller_id` (403
   without it) and checks the requested `allowed_tools` (client string or profile

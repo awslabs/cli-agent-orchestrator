@@ -3,15 +3,19 @@
 ## What exists
 
 `cao-telemetry-receiver`, in `src/cli_agent_orchestrator/telemetry/`: `receiver.py` (the process),
-`intake.py` (its files), `claude_filter.py` (what is kept). See [telemetry](../telemetry.md).
+`intake.py` (its files), `claude_filter.py` (what is kept), `coverage.py` (what is missing) and
+`launch.py` (cao-server's side: it starts the receiver and connects each Claude Code agent). See
+[telemetry](../telemetry.md).
 
 ## How a user reaches it
 
-The setting `telemetry.enabled`, then the command, with `--connect-claude` in a second terminal.
+The setting `telemetry.enabled`. `cao session status` and the `telemetry` field of a terminal show what
+arrived. For a Claude Code started by hand: `cao-telemetry-receiver --connect-claude`.
 
 ## How to drive it
 
-In a checkout, with a scratch CAO home and a stand-in for Claude Code:
+The receiver alone, in a checkout, with a scratch CAO home and a stand-in for Claude Code. For an
+agent of CAO, put a `claude` that runs the same stand-in first on the `PATH` of a scratch cao-server.
 
 ```bash
 export CAO_HOME_DIR="$(mktemp -d)"
@@ -36,7 +40,17 @@ fake claude ready
 
 ## What usually lies
 
-- **The port answers, but it is not CAO.** Another program took the saved port. `receiver_port()`
-  in `intake.py` trusts only the lock file of the process that holds the lock.
-- **No record arrives and Claude Code says nothing.** A managed policy or a proxy in Claude Code's
-  settings can keep them away; it shows no error for that (unverified with the real CLI).
+- **The saved port answers, but another program holds it.**
+  CAO checks the lock holder (`_receiver` in `telemetry/intake.py`). Free the port, or follow
+  the steps for changing it in [the receiver guide](../telemetry.md#the-receiver).
+- **The launch says `kept_elsewhere`.** CAO preserves a telemetry or proxy route from user, project
+  or managed settings (`existing_route` in `telemetry/launch.py`). Review those
+  settings and check the shell's loopback exception using [the telemetry guide](../telemetry.md#when-cao-leaves-an-agent-alone).
+- **Coverage can show uncertainty after `/clear`.** CAO joins the two IDs when one export and scope
+  contain the consecutive boundary records in rising time order (`add_batch` in
+  `telemetry/coverage.py`). Check the sequence numbers in the stored records before counting
+  missing records.
+- **No record arrives and Claude Code says nothing.** CAO shows `silent` after two minutes or
+  once the launch ends if that happens sooner
+  (`judge` in `telemetry/coverage.py`). An unseen managed policy could prevent export (unverified with
+  the real CLI). Check Claude Code's effective settings and `telemetry/receiver.log`.

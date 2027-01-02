@@ -127,6 +127,7 @@ Folders of other programs outside CAO's home, such as `~/.kiro/agents`, are not 
 | `server.lock` | no | none | no | `utils.server_lock.SERVER_LOCK_FILE` | Lock |
 | `settings.json` | no | none | no | `services.settings_service.SETTINGS_FILE` | The operator's settings for the installation |
 | `skills` | yes | own | yes | `constants.SKILLS_DIR` | Skills; the folder name is the skill's name. CAO also puts its own skills here, which belong to nobody |
+| `telemetry` | yes | not decided | no | `telemetry.intake.TELEMETRY_DIR` | Shared receiver files and records. Records for CAO launches name a terminal and can outlive its row. Manual records have no terminal owner |
 | `tmp` | yes | from `terminals` | no | - | Prompts and tool settings of running agents, by terminal id |
 | `workflow-script-scratch` | yes | from `workflow_run` | yes | `constants.WORKFLOW_SCRIPT_SCRATCH_DIR` | Scripts of running workflows; the file name holds the run id |
 | `workflows` | yes | own | yes | `constants.WORKFLOW_SPEC_DIR` | Workflow files; a person chooses the name |
