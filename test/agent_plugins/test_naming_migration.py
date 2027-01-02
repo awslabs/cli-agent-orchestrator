@@ -109,6 +109,9 @@ _UNSCOPED_DOCS = [
     "kiro-cli.md",
     "claude-code.md",
     "copilot-cli.md",
+    # Gained an agent-plugin MCP-delivery section on #465 — CAO's own noun
+    # throughout, no vendor "Plugin", so the strict rule applies.
+    "devin-cli.md",
     # PR #1000 (#827): "What an approval does not cover" names agent-plugin MCP
     # delivery as a launch input outside plan_id. CAO's own noun, qualified.
     "workflows.md",

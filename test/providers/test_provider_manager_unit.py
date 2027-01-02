@@ -416,6 +416,31 @@ def test_cleanup_provider_recovers_grok_home_after_restart():
     cleanup_only_provider.cleanup.assert_called_once()
 
 
+def test_cleanup_provider_recovers_devin_mcp_entries_after_restart():
+    """Devin's project-local MCP entries are cleaned up by a restored instance."""
+    manager = ProviderManager()
+    cleanup_only_provider = MagicMock()
+    with (
+        patch(
+            "cli_agent_orchestrator.providers.manager.get_terminal_metadata",
+            return_value={
+                "provider": ProviderType.DEVIN_CLI.value,
+                "tmux_session": "s1",
+                "tmux_window": "w1",
+                "agent_profile": "developer",
+            },
+        ),
+        patch(
+            "cli_agent_orchestrator.providers.manager.DevinCliProvider",
+            return_value=cleanup_only_provider,
+        ) as provider_cls,
+    ):
+        manager.cleanup_provider("restored-devin")
+
+    provider_cls.assert_called_once_with("restored-devin", "s1", "w1", "developer")
+    cleanup_only_provider.cleanup.assert_called_once()
+
+
 def test_cleanup_provider_recovers_minimax_code_data_after_restart():
     manager = ProviderManager()
     cleanup_only_provider = MagicMock()

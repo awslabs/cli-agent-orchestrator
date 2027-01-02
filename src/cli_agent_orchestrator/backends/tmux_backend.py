@@ -6,7 +6,7 @@ no alternative is configured.
 """
 
 import logging
-from typing import Callable, Dict, List, Mapping, Optional, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
 from cli_agent_orchestrator.backends.base import (
     TerminalBackend,
@@ -183,17 +183,19 @@ class TmuxBackend(TerminalBackend):
         enter_count: int = 1,
         force_bracketed_paste: bool = False,
         submit_delay: float = 0.3,
+        use_paste_buffer: bool = True,
         pre_write_hook: Optional[Callable[[], None]] = None,
     ) -> None:
-        self._client.send_keys(
-            session_name,
-            window_name,
-            keys,
-            enter_count=enter_count,
-            force_bracketed_paste=force_bracketed_paste,
-            submit_delay=submit_delay,
-            pre_write_hook=pre_write_hook,
-        )
+        kwargs: Dict[str, Any] = {
+            "enter_count": enter_count,
+            "force_bracketed_paste": force_bracketed_paste,
+            "submit_delay": submit_delay,
+            "pre_write_hook": pre_write_hook,
+        }
+        # Only forward when opting out of paste-buffer; the client default is True.
+        if not use_paste_buffer:
+            kwargs["use_paste_buffer"] = False
+        self._client.send_keys(session_name, window_name, keys, **kwargs)
 
     def send_special_key(self, session_name: str, window_name: str, key: str) -> None:
         self._client.send_special_key(session_name, window_name, key)

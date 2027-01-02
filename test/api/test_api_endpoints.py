@@ -209,7 +209,8 @@ class TestAgentProviders:
 
         assert response.status_code == 200
         data = response.json()
-        assert len(data) == 14
+        assert len(data) == 15
+
         names = [p["name"] for p in data]
         assert "kiro_cli" in names
         assert "claude_code" in names
@@ -224,7 +225,9 @@ class TestAgentProviders:
         assert "omp" in names
         assert "grok_cli" in names
         assert "mcode" in names
+        assert "devin_cli" in names
         assert "vibe" in names
+
         for p in data:
             assert p["installed"] is True
 
@@ -276,6 +279,7 @@ class TestAgentProviders:
         assert providers_dict["omp"]["binary"] == "omp"
         assert providers_dict["grok_cli"]["binary"] == "grok"
         assert providers_dict["mcode"]["binary"] == "mcode"
+        assert providers_dict["devin_cli"]["binary"] == "devin"
         assert providers_dict["qwen_cli"]["binary"] == "qwen"
 
     def test_list_providers_preserves_common_wire_contract(self, client):

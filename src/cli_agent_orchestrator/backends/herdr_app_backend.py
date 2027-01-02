@@ -687,6 +687,7 @@ class HerdrAppBackend(TerminalBackend):
         enter_count: int = 1,
         force_bracketed_paste: bool = False,
         submit_delay: float = 0.3,
+        use_paste_buffer: bool = True,
         pre_write_hook: Optional[Callable[[], None]] = None,
     ) -> None:
         try:
@@ -710,6 +711,10 @@ class HerdrAppBackend(TerminalBackend):
                 self._input_call(address, "terminal.keys", keys=names)
             return
         # force: CAO's own delivery gates decide when to type, as on tmux.
+        # ``use_paste_buffer`` is accepted for interface uniformity and
+        # intentionally unread: paste-buffer is a tmux transport artifact, and
+        # herdr-core's terminal.send is the only bulk input path here — the
+        # key-by-key alternative caps at 64 printable characters.
         # ``submit_delay`` can't be honored: terminal.send has no gap parameter
         # (hc 0.1.21 schema), and herdr-core presses Enter PASTE_GAP (200 ms)
         # after the paste unless a template file sets paste_gap_ms (input.rs).

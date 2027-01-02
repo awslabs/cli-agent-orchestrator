@@ -1,5 +1,5 @@
 act.enabled = false
-agents.dirs = {"kiro_cli": "<sandbox>/host/.kiro/agents", "claude_code": "<sandbox>/cao/agent-store", "codex": "<sandbox>/cao/agent-store", "cao_installed": "<sandbox>/cao/agent-context"}
+agents.dirs = {"kiro_cli": "<sandbox>/host/.kiro/agents", "claude_code": "<sandbox>/cao/agent-store", "codex": "<sandbox>/cao/agent-store", "devin_cli": "<sandbox>/cao/agent-store", "cao_installed": "<sandbox>/cao/agent-context"}
 agents.disabled_dirs = []
 agents.extra_dirs = []
 agents.roles = {}

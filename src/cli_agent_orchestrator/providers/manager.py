@@ -14,6 +14,7 @@ from cli_agent_orchestrator.providers.claude_code import ClaudeCodeProvider
 from cli_agent_orchestrator.providers.codex import CodexProvider
 from cli_agent_orchestrator.providers.copilot_cli import CopilotCliProvider
 from cli_agent_orchestrator.providers.cursor_cli import CursorCliProvider
+from cli_agent_orchestrator.providers.devin_cli import DevinCliProvider
 from cli_agent_orchestrator.providers.grok_cli import GrokCliProvider
 from cli_agent_orchestrator.providers.hermes import HermesProvider
 from cli_agent_orchestrator.providers.kimi_cli import (
@@ -56,6 +57,7 @@ class ProviderManager:
             ProviderType.ANTIGRAVITY_CLI.value: AntigravityCliProvider,
             ProviderType.GROK_CLI.value: GrokCliProvider,
             ProviderType.MINIMAX_CODE.value: MiniMaxCodeProvider,
+            ProviderType.DEVIN_CLI.value: DevinCliProvider,
             ProviderType.VIBE.value: VibeCliProvider,
             ProviderType.MOCK_CLI.value: MockCliProvider,
         }
@@ -257,6 +259,16 @@ class ProviderManager:
                     skill_prompt=skill_prompt,
                     model=model,
                 )
+            elif provider_type == ProviderType.DEVIN_CLI.value:
+                provider = DevinCliProvider(
+                    terminal_id,
+                    tmux_session,
+                    tmux_window,
+                    agent_profile,
+                    allowed_tools,
+                    skill_prompt=skill_prompt,
+                    model=model,
+                )
             elif provider_type == ProviderType.VIBE.value:
                 provider = VibeCliProvider(
                     terminal_id,
@@ -333,7 +345,7 @@ class ProviderManager:
                 "CAO can resolve and store the active Kimi CLI dialect."
             )
 
-        # Create provider on-demand
+        # Create provider on-demand, restoring the persisted tool restrictions.
         provider = self.create_provider(
             metadata["provider"],
             terminal_id,
@@ -342,6 +354,7 @@ class ProviderManager:
             metadata["agent_profile"],
             engine=persisted_engine,
             provider_variant=metadata.get("provider_variant"),
+            allowed_tools=metadata.get("allowed_tools"),
         )
         if isinstance(provider, OpenCodeCliProvider) and not metadata.get("provider_variant"):
             try:
@@ -482,6 +495,19 @@ class ProviderManager:
                     )
                     return False
                 logger.info("Cleaned up restored Kimi provider for terminal: %s", terminal_id)
+            elif metadata and metadata.get("provider") == ProviderType.DEVIN_CLI.value:
+                # Devin's MCP servers live in a project-local shared config the
+                # terminal owns entries in. The ownership record is persisted in
+                # a per-terminal sidecar at delivery time, so the reconstructed
+                # instance reloads it and runs the same cleanup as in-session.
+                restored_devin_provider = DevinCliProvider(
+                    terminal_id,
+                    metadata["tmux_session"],
+                    metadata["tmux_window"],
+                    metadata.get("agent_profile"),
+                )
+                restored_devin_provider.cleanup()
+                logger.info("Cleaned up restored Devin provider for terminal: %s", terminal_id)
             return True
         except Exception as e:
             logger.error(f"Failed to cleanup provider for terminal {terminal_id}: {e}")

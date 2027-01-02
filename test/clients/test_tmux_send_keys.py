@@ -1,5 +1,6 @@
 """Tests for TmuxClient.send_keys paste-buffer implementation."""
 
+import subprocess
 from unittest.mock import MagicMock, call, patch
 
 import pytest
@@ -17,6 +18,10 @@ def client():
 def mock_subprocess():
     with patch("cli_agent_orchestrator.clients.tmux.subprocess") as mock:
         mock.run.return_value = None
+        # The module under test catches subprocess.CalledProcessError — the
+        # mock must expose the real exception class or the except clause
+        # itself raises TypeError.
+        mock.CalledProcessError = subprocess.CalledProcessError
         yield mock
 
 
@@ -185,6 +190,171 @@ class TestSendKeys:
         assert mock_subprocess.run.call_count == 6
         load_call = payload_calls(mock_subprocess)[0]
         assert len(load_call[1]["input"]) == 50000
+
+    def test_send_keys_without_paste_buffer(self, client, mock_subprocess):
+        """When use_paste_buffer=False, uses send-keys -l instead of paste-buffer."""
+        client.send_keys("sess", "win", "hello", use_paste_buffer=False)
+
+        calls = payload_calls(mock_subprocess)
+        # send-keys -l (literal send); '--' prevents payloads starting with '-' being parsed as options.
+        assert calls[0] == call(
+            ["tmux", "send-keys", "-l", "-t", "sess:win", "--", "hello"],
+            check=True,
+        )
+        # send-keys Enter
+        assert calls[1] == call(
+            ["tmux", "send-keys", "-t", "sess:win", "C-m"],
+            check=True,
+        )
+
+    def test_send_keys_without_paste_buffer_chunks_large_message(self, client, mock_subprocess):
+        """Literal sends chunk above the tmux command-message ceiling.
+
+        tmux rejects a single oversized command message ("command too long",
+        ~16 KB on tmux 3.4), so a 50,000-byte payload must arrive as several
+        send-keys -l calls whose concatenation reproduces the message.
+        """
+        msg = "X" * 50000
+        client.send_keys("sess", "win", msg, use_paste_buffer=False)
+
+        calls = payload_calls(mock_subprocess)
+        literal_calls = [c for c in calls if c[0][0][2] == "-l"]
+        assert len(literal_calls) > 1
+        for c in literal_calls:
+            assert len(c[0][0][-1].encode("utf-8")) <= 8000
+        assert "".join(c[0][0][-1] for c in literal_calls) == msg
+        # Enter is still emitted once, after all chunks.
+        assert calls[-1] == call(
+            ["tmux", "send-keys", "-t", "sess:win", "C-m"],
+            check=True,
+        )
+
+    def test_send_keys_without_paste_buffer_chunks_on_character_boundary(
+        self, client, mock_subprocess
+    ):
+        """Chunk boundaries never split a multi-byte UTF-8 character."""
+        # 'é' is 2 bytes; a naive byte cut at the limit could bisect it.
+        msg = "X" * 7999 + "é" + "Y" * 8000
+        client.send_keys("sess", "win", msg, use_paste_buffer=False)
+
+        literal_calls = [c for c in payload_calls(mock_subprocess) if c[0][0][2] == "-l"]
+        assert len(literal_calls) > 1
+        assert "".join(c[0][0][-1] for c in literal_calls) == msg
+
+    def test_literal_path_escapes_a_trailing_semicolon(self, client, mock_subprocess):
+        """tmux drops an unescaped ``;`` at the end of a command token.
+
+        The escape is one backslash before the trailing semicolon — tmux
+        consumes exactly one backslash there, so a payload already ending in
+        ``\\;`` must gain one too.
+        """
+        client.send_keys("sess", "win", "hello;", use_paste_buffer=False)
+        literal_calls = [c for c in payload_calls(mock_subprocess) if c[0][0][2] == "-l"]
+        assert literal_calls[-1][0][0][-1] == "hello\\;"
+
+        mock_subprocess.reset_mock()
+        client.send_keys("sess", "win", "a\\;", use_paste_buffer=False)
+        literal_calls = [c for c in payload_calls(mock_subprocess) if c[0][0][2] == "-l"]
+        assert literal_calls[-1][0][0][-1] == "a\\\\;"
+
+    def test_literal_path_mid_token_semicolons_pass_through(self, client, mock_subprocess):
+        """Only the token-final semicolon is special to tmux."""
+        client.send_keys("sess", "win", "he;llo;z", use_paste_buffer=False)
+        literal_calls = [c for c in payload_calls(mock_subprocess) if c[0][0][2] == "-l"]
+        assert "".join(c[0][0][-1] for c in literal_calls) == "he;llo;z"
+
+    def test_literal_path_failure_redacts_the_payload(self, client, mock_subprocess):
+        """A failing literal send-keys re-raises without the payload in argv.
+
+        dispatch_input logs exceptions at ERROR — an argv carrying the message
+        chunk would leak user input into the log (CWE-532).
+        """
+        literal_count = [0]
+
+        def fail_on_second_chunk(cmd, **kwargs):
+            if "-l" in cmd:
+                literal_count[0] += 1
+                if literal_count[0] == 2:
+                    raise subprocess.CalledProcessError(1, cmd)
+            return MagicMock()
+
+        mock_subprocess.run.side_effect = fail_on_second_chunk
+
+        secret = "s3cr3t-payload " * 600  # multi-chunk so a later chunk fails
+        with pytest.raises(subprocess.CalledProcessError) as excinfo:
+            client.send_keys("sess", "win", secret, use_paste_buffer=False, enter_count=0)
+
+        err = excinfo.value
+        assert err.returncode == 1
+        assert secret[:100] not in str(err.cmd)
+        assert secret[:100] not in str(err)
+        assert any("<" in str(arg) and "chars>" in str(arg) for arg in err.cmd)
+        # Later chunks and any Enter submission never happen after the failure.
+        assert literal_count[0] == 2
+        sent = [c for c in mock_subprocess.run.call_args_list if c[0][0][-1] == "C-m"]
+        assert not sent
+
+    def test_literal_path_fires_pre_write_hook_before_the_first_write(
+        self, client, mock_subprocess
+    ):
+        """The hook contract (#709) covers the literal path too: the leading
+        cancel delivers nothing, so the hook must fire before send-keys -l."""
+        seen = []
+
+        def hook():
+            seen.append(len(payload_calls(mock_subprocess)))
+
+        client.send_keys("sess", "win", "hello", use_paste_buffer=False, pre_write_hook=hook)
+
+        # At hook time no literal payload had been written yet.
+        assert seen == [0]
+        assert payload_calls(mock_subprocess)
+
+    def test_literal_path_waits_submit_delay_before_enter(self, client, mock_subprocess):
+        """The typing must settle for submit_delay before the submitting C-m."""
+        events = []
+
+        def record_sleep(seconds):
+            # At sleep time the literal chunks must already have been written,
+            # and the submitting C-m must not have been sent yet.
+            writes = [c[0][0] for c in payload_calls(mock_subprocess)]
+            events.append(
+                (
+                    seconds,
+                    any("-l" in cmd for cmd in writes),
+                    any("C-m" in cmd for cmd in writes),
+                )
+            )
+
+        with patch("cli_agent_orchestrator.clients.tmux.time.sleep", side_effect=record_sleep):
+            client.send_keys("sess", "win", "hello", use_paste_buffer=False, submit_delay=0.7)
+
+        # The submit_delay sleep observed: chunks written, Enter not yet sent.
+        assert (0.7, True, False) in events
+
+    def test_send_keys_without_paste_buffer_resolves_pane_target(self, mock_subprocess):
+        """In pane mode the literal path must target the resolved pane id.
+
+        ``terminal.spawn_mode=pane`` gives every terminal the same window name
+        (the host window), with the terminal's own name living on the pane's
+        ``@cao_terminal`` mark — addressing ``session:window_name`` then fails
+        with ``can't find window``, or worse lands in a sibling pane.
+        """
+        with patch("cli_agent_orchestrator.clients.tmux.libtmux"):
+            client = TmuxClient(pane_mode=True)
+        with patch.object(client, "_send_target", return_value="%4") as send_target:
+            client.send_keys("sess", "coder-3", "hello", use_paste_buffer=False)
+
+        send_target.assert_called_once_with("sess", "coder-3")
+        calls = payload_calls(mock_subprocess)
+        assert calls[0] == call(
+            ["tmux", "send-keys", "-l", "-t", "%4", "--", "hello"],
+            check=True,
+        )
+        assert calls[1] == call(
+            ["tmux", "send-keys", "-t", "%4", "C-m"],
+            check=True,
+        )
 
 
 class TestSendKeysPreWriteHook:

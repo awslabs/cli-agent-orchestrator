@@ -436,6 +436,13 @@ _CLAUDE_CODE_MAPPING_BEFORE = {
 # Every other provider's mapping on the base, frozen so a change to any of them
 # fails test_other_providers_are_unchanged rather than moving its expectation.
 _OTHER_PROVIDER_MAPPINGS_BEFORE = {
+    "devin_cli": {
+        "execute_bash": ["exec"],
+        "fs_read": ["read"],
+        "fs_write": ["edit"],
+        "fs_list": ["glob", "grep"],
+        "fs_*": ["read", "edit", "grep", "glob"],
+    },
     "antigravity_cli": {
         "execute_bash": ["run_shell_command"],
         "fs_read": ["read_file", "list_directory", "search_file_content", "glob"],

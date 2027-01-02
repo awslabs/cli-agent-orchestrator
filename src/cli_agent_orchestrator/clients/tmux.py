@@ -674,6 +674,50 @@ def _command_inside_pty_proxy(pane_pid: int) -> Optional[str]:
         return None
 
 
+# tmux caps a single client command message (argv payload included): measured
+# on tmux 3.4, an 8000-byte ``send-keys -l`` payload passes while 16500 fails
+# with "command too long". Literal sends are chunked well under that ceiling.
+_SEND_KEYS_LITERAL_CHUNK_BYTES = 8000
+
+
+def _escape_tmux_token_tail(chunk: str) -> str:
+    """Backslash-escape a trailing semicolon so tmux delivers it literally.
+
+    tmux command parsing treats a ``;`` at the END of a command token as a
+    command separator — it is dropped instead of reaching the pane — unless
+    the character before it is a backslash, in which case exactly one
+    backslash is consumed and the semicolon passes through. Mid-token
+    semicolons and trailing backslashes are never special. Inserting one
+    backslash before a trailing ``;`` is therefore always correct: an
+    unescaped terminator becomes escaped, and an already-escaped one gains
+    the backslash tmux is about to consume.
+    """
+    if chunk.endswith(";"):
+        return chunk[:-1] + "\\;"
+    return chunk
+
+
+def _literal_key_chunks(text: str, limit: int = _SEND_KEYS_LITERAL_CHUNK_BYTES):
+    """Yield ``text`` in slices whose UTF-8 encoding stays under ``limit`` bytes.
+
+    ``send-keys -l`` cannot split a multi-byte character across two invocations,
+    so chunks are cut on character boundaries rather than at a raw byte offset.
+    One byte of headroom covers the worst-case tail escaping applied at send
+    time (a single backslash before a trailing semicolon).
+    """
+    half = max(1, limit - 1)
+    start = 0
+    size = 0
+    for i, ch in enumerate(text):
+        width = len(ch.encode("utf-8"))
+        if size + width > half:
+            yield text[start:i]
+            start, size = i, 0
+        size += width
+    if start < len(text):
+        yield text[start:]
+
+
 class TmuxClient:
     """Simplified tmux client for basic operations."""
 
@@ -1996,6 +2040,7 @@ class TmuxClient:
         enter_count: int = 1,
         force_bracketed_paste: bool = False,
         submit_delay: float = 0.3,
+        use_paste_buffer: bool = True,
         pre_write_hook: Optional[Callable[[], None]] = None,
     ) -> None:
         """Send keys to window using tmux paste-buffer for instant delivery.
@@ -2050,6 +2095,10 @@ class TmuxClient:
                 into a receiving TUI). Do NOT set for shell commands sent
                 to bash during initialization (bash 4.x would receive the
                 literal escape sequences on tmux < 3.7).
+            submit_delay: Seconds to wait after pasting before sending Enter.
+                Some TUIs need time to process bracketed-paste end sequences.
+            use_paste_buffer: If False, use send-keys instead of paste-buffer.
+                Some CLIs (e.g., Devin CLI) don't support paste-buffer for user input.
             pre_write_hook: If given, called exactly once, after load-buffer
                 has returned and immediately before paste-buffer. load-buffer
                 only stores bytes in a tmux buffer and the leading cancel
@@ -2058,6 +2107,93 @@ class TmuxClient:
                 when an earlier step raises. It must not raise: an exception
                 propagates like any other failure here and nothing is pasted.
         """
+        # If paste-buffer is disabled, use send-keys instead (for user input)
+        if not use_paste_buffer:
+            logger.info(
+                f"send_keys (via send-keys): {session_name}:{window_name} - keys length: {len(keys)}"
+            )
+            logger.debug(f"send_keys (via send-keys): {session_name}:{window_name} - keys: {keys}")
+            # Validate session and window names to prevent command injection
+            validated_session = validate_tmux_name(session_name, "session_name")
+            validated_window = validate_tmux_name(window_name, "window_name")
+            # Same resolution as the paste path: in pane mode the window_name
+            # is the terminal's @cao_terminal mark, not a tmux window, so the
+            # literal-key commands must target the resolved pane id.
+            target = self._send_target(validated_session, validated_window)
+            # A pane sitting in copy mode consumes send-keys through the mode's
+            # key table instead of delivering them — cancel any active mode
+            # first, same as the paste-buffer path below (#654).
+            subprocess.run(
+                ["tmux", "send-keys", "-t", target, "-X", "cancel"],
+                check=False,
+                capture_output=True,
+            )
+            # Send the text literally, then emit C-m separately for each Enter.
+            # tmux rejects a single oversized command message, so the payload is
+            # chunked on character boundaries; each send-keys -l appends without
+            # submitting. Use '--' so a payload beginning with '-' is not parsed
+            # as an option.
+            chunks = list(_literal_key_chunks(keys))
+            # The hook contract (#709) applies to the literal path exactly as
+            # it does to the paste path — but only when something is actually
+            # written: an empty payload with enter_count=0 writes nothing, so
+            # there is no "before the write" point to sample. The hook fires
+            # immediately before the first write of either kind — the first
+            # literal chunk, or the first submitting Enter when the payload
+            # is empty.
+            writes_anything = bool(chunks) or enter_count > 0
+            pending_hook = pre_write_hook if writes_anything else None
+            for chunk in chunks:
+                if pending_hook is not None:
+                    # The first chunk is the first write — the hook fires
+                    # immediately before it, never a submit_delay early.
+                    pending_hook()
+                    pending_hook = None
+                chunk = _escape_tmux_token_tail(chunk)
+                try:
+                    subprocess.run(
+                        ["tmux", "send-keys", "-l", "-t", target, "--", chunk],
+                        check=True,
+                    )
+                except subprocess.CalledProcessError as exc:
+                    # The exception carries the full argv — including the
+                    # message chunk — and dispatch_input logs it at ERROR
+                    # (CWE-532). Re-raise with the payload redacted; type and
+                    # exit status survive.
+                    redacted = [
+                        *exc.cmd[:-1],
+                        f"<{len(chunk)} chars>",
+                    ]
+                    raise subprocess.CalledProcessError(
+                        exc.returncode, redacted, exc.output, exc.stderr
+                    ) from None
+            # Same contract as the paste path: the TUI gets submit_delay to
+            # process the typed text before the submitting Enter, so a fast
+            # C-m cannot be swallowed ahead of it.
+            if enter_count > 0:
+                time.sleep(submit_delay)
+            for i in range(enter_count):
+                if pending_hook is not None:
+                    # Empty payload: the first C-m is the first write.
+                    pending_hook()
+                    pending_hook = None
+                if i > 0:
+                    time.sleep(0.1)
+                # Re-cancel right before each submitting Enter: a wheel scroll
+                # during submit_delay or between Enters puts the pane back in
+                # copy mode, whose key table would consume the C-m — the same
+                # stall the paste path guards against (#654).
+                subprocess.run(
+                    ["tmux", "send-keys", "-t", target, "-X", "cancel"],
+                    check=False,
+                    capture_output=True,
+                )
+                subprocess.run(
+                    ["tmux", "send-keys", "-t", target, "C-m"],
+                    check=True,
+                )
+            return
+
         # Defence-in-depth: re-validate at the sink even though callers
         # validate at the API/MCP boundary. Both halves flow into a
         # tmux subprocess argument (-t target), and tmux itself parses
@@ -2477,8 +2613,7 @@ class TmuxClient:
                 still_here = self.session_exists_strict(session_name)
             except TmuxLookupError as e:
                 logger.error(
-                    f"Could not confirm tmux session {session_name} is gone after "
-                    f"kill_session: {e}"
+                    f"Could not confirm tmux session {session_name} is gone after kill_session: {e}"
                 )
                 return False
             if not still_here:

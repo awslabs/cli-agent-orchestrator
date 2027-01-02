@@ -48,6 +48,10 @@ PROVIDER_ENFORCEMENT: Dict[str, str] = {
     "omp": PROMPT,
     "mcode": PROMPT,
     "vibe": PROMPT,  # --auto-approve; the policy reaches Vibe as agent instructions
+    # --allowed-tools is an auto-approval list, not a deny mechanism; a
+    # restricted policy reaches Devin only as security-constraint prompt text
+    # via --prompt-file.
+    "devin_cli": PROMPT,
     "hermes": NONE,  # launches --yolo --accept-hooks; restrict inside the Hermes profile
     "cursor_cli": NONE,  # launches --force; allowedTools is not applied
     "mock_cli": NONE,

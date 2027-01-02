@@ -8641,14 +8641,23 @@ def dispatch_input(
         backend = get_backend()
         submit_delay = provider.paste_submit_delay if provider else 0.3
         sending = True
+        use_paste_buffer = bool(getattr(provider, "use_paste_buffer", True)) if provider else True
+        send_keys_kwargs: Dict[str, Any] = {
+            "enter_count": enter_count,
+            "force_bracketed_paste": use_paste_buffer,
+            "submit_delay": submit_delay,
+            "pre_write_hook": _resample_dispatch_boundary,
+        }
+        # Only pass use_paste_buffer when it is False; the backend default is
+        # True, and omitting it keeps existing call sites/tests unchanged while
+        # still letting Devin CLI opt out of paste-buffer delivery.
+        if not use_paste_buffer:
+            send_keys_kwargs["use_paste_buffer"] = False
         backend.send_keys(
             metadata["tmux_session"],
             metadata["tmux_window"],
             message,
-            enter_count=enter_count,
-            force_bracketed_paste=True,
-            submit_delay=submit_delay,
-            pre_write_hook=_resample_dispatch_boundary,
+            **send_keys_kwargs,
         )
 
         update_last_active(terminal_id)

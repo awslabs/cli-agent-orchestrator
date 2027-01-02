@@ -53,6 +53,7 @@ PROVIDERS_REQUIRING_WORKSPACE_ACCESS = {
     "copilot_cli",
     "cursor_cli",
     "grok_cli",
+    "devin_cli",
     "hermes",
     "kimi_cli",
     "qwen_cli",
