@@ -401,3 +401,53 @@ def test_non_cao_nested_worktree_keeps_parent(tmp_path, monkeypatch):
     assert sub.exists()
     assert (sub / "work.txt").exists()
     assert "Removed worktree" not in result.output
+
+
+def test_clean_from_linked_worktree_leaves_workers_under_main(tmp_path, monkeypatch):
+    repo = _make_repo(tmp_path)
+    linked = tmp_path / "feature"
+    _git(repo, "worktree", "add", "-q", "-b", "feature", str(linked))
+    path = create_worktree(str(linked), "term1")
+    monkeypatch.chdir(linked)
+
+    result = CliRunner().invoke(cli, ["worktrees", "clean", "--yes"])
+
+    assert result.exit_code == 0, result.output
+    assert "No CAO-managed worktrees found." in result.output
+    assert Path(path).exists()
+
+    monkeypatch.chdir(repo)
+    result = CliRunner().invoke(cli, ["worktrees", "clean", "--yes"])
+
+    assert result.exit_code == 0, result.output
+    assert not Path(path).exists()
+    assert linked.exists()
+
+
+def test_legacy_worker_inside_linked_worktree_cleaned_from_there(tmp_path, monkeypatch):
+    repo = _make_repo(tmp_path)
+    linked = tmp_path / "feature"
+    _git(repo, "worktree", "add", "-q", "-b", "feature", str(linked))
+    path = create_nested_worktree(repo, str(linked), "term1")
+    monkeypatch.chdir(linked)
+
+    result = CliRunner().invoke(cli, ["worktrees", "clean", "--yes"])
+
+    assert result.exit_code == 0, result.output
+    assert not Path(path).exists()
+    assert linked.exists()
+
+
+def test_inside_cao_worktree_does_not_sweep_the_ones_beside_it(tmp_path, monkeypatch):
+    repo = _make_repo(tmp_path)
+    own = create_worktree(str(repo), "term1")
+    beside = create_worktree(str(repo), "term2")
+    nested = create_nested_worktree(repo, own, "term3")
+    monkeypatch.chdir(own)
+
+    result = CliRunner().invoke(cli, ["worktrees", "clean", "--yes"])
+
+    assert result.exit_code == 0, result.output
+    assert not Path(nested).exists()
+    assert Path(own).exists()
+    assert Path(beside).exists()

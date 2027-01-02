@@ -99,17 +99,36 @@ def _shared_git_dir(checkout: str) -> str:
     return os.path.realpath(os.path.join(checkout, result.stdout.strip()))
 
 
-def _main_checkout(repo_root: str) -> str:
-    """``repo_root``, or the checkout above it when it is in a CAO worktree.
+def _main_checkout(repo_root: str) -> str | None:
+    """The repository's main checkout, when ``repo_root`` is a worktree of it.
 
     The path alone is not enough: a separate clone or a submodule can also sit
     below ``.cao/worktrees/``, and its worktrees belong in its own checkout.
+
+    For linked worktrees, require a safe checkout above the shared .git.
+    Git also treats the parent of a separate directory named .git as main.
     """
+    shared = _shared_git_dir(repo_root)
     parsed = parse_worktree_path(repo_root)
-    while parsed is not None and _shared_git_dir(parsed[0]) == _shared_git_dir(repo_root):
+    while parsed is not None and _shared_git_dir(parsed[0]) == shared:
         repo_root = parsed[0]
         parsed = parse_worktree_path(repo_root)
-    return repo_root
+
+    own = _run_git(["rev-parse", "--git-dir"], cwd=repo_root)
+    if own.returncode != 0:
+        return None
+    if os.path.realpath(os.path.join(repo_root, own.stdout.strip())) == shared:
+        return repo_root
+    if os.path.basename(shared) != ".git":
+        return None
+
+    main = os.path.dirname(shared)
+    toplevel = _run_git(["rev-parse", "--show-toplevel"], cwd=main)
+    if toplevel.returncode == 0 and os.path.realpath(toplevel.stdout.strip()) == main:
+        worker_dir = os.path.realpath(os.path.join(main, WORKTREE_SUBDIR))
+        if os.path.commonpath([worker_dir, repo_root]) != repo_root:
+            return main
+    return None
 
 
 def branch_for(terminal_id: str) -> str:
@@ -126,6 +145,11 @@ def create_worktree(repo_root: str, terminal_id: str) -> str:
     whole directory tree, so ending the first worker would delete the checkout
     and the uncommitted work of the second one while it is still running.
 
+    The same goes for a worktree that the user made: it goes below the main
+    checkout. Inside the user's worktree, the ``.gitignore`` that CAO writes would
+    hide it from git, and ``git worktree remove`` would delete it even without
+    ``--force``.
+
     ``terminal_id`` is server-generated (never user-supplied), so the
     derived path/branch need no additional sanitization beyond what CAO's
     own terminal-id generator already guarantees (a fixed-alphabet,
@@ -137,7 +161,13 @@ def create_worktree(repo_root: str, terminal_id: str) -> str:
             unreachable in practice since terminal_id is always fresh, but
             surfaced as a clear error rather than a confusing git failure).
     """
-    path = worktree_path_for(_main_checkout(repo_root), terminal_id)
+    checkout = _main_checkout(repo_root)
+    if checkout is None:
+        raise WorktreeError(
+            "Cannot place an isolated worker outside the requesting linked worktree. "
+            "Run from the repository's main checkout or turn off use_worktree."
+        )
+    path = worktree_path_for(checkout, terminal_id)
     branch = branch_for(terminal_id)
     result = _run_git(["worktree", "add", "-b", branch, path], cwd=repo_root)
     if result.returncode != 0:
@@ -200,7 +230,9 @@ def remove_worktree(repo_root: str, terminal_id: str, caller_id: str | None = No
     if not os.path.isdir(path):
         # ``repo_root`` may be the worktree this one was requested from (see
         # ``create_worktree``). Older versions did nest it there, so look there first.
-        path = worktree_path_for(_main_checkout(repo_root), terminal_id)
+        checkout = _main_checkout(repo_root)
+        if checkout is not None:
+            path = worktree_path_for(checkout, terminal_id)
     branch = branch_for(terminal_id)
     result = _run_git(["worktree", "remove", "--force", path], cwd=repo_root)
     if result.returncode != 0:

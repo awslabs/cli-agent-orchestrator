@@ -37,6 +37,13 @@ Code citations in this entry were checked against commit
   [while a person types](../inbox-delivery.md#while-a-person-types) in the receiver's
   window. See [inbox-delivery.md](../inbox-delivery.md).
 
+- **Worker worktrees** (`services/worktree_service.py`). With `use_worktree`, a
+  worker starts from the requesting checkout's committed HEAD. When Git exposes
+  a main checkout, CAO puts the worker under its `.cao/worktrees/` directory,
+  so removing a linked checkout does not remove the worker's files.
+  Linked launches fail without a safe main checkout. For a separate Git
+  directory at `store/.git`, Git reports `store` as main, so clean there.
+
 ## How a user reaches it
 
 - From inside an agent: the MCP tools `handoff`, `assign`,
@@ -126,6 +133,15 @@ cao shutdown --session "$S2"
 **Live MCP drive unverified here:** `mock_cli` prints prompts and does not invoke MCP
 tools, so `handoff` and `assign` tool calls from a live LLM terminal
 were not run in this check.
+
+From the source checkout, exercise linked-worktree placement and cleanup using
+temporary Git repositories. The tests check that a plain `git worktree remove`
+leaves the worker's file in place and that `cao worktrees clean` finds the
+worker from the main checkout without changing cleanup scope.
+
+```bash
+uv run pytest -q test/services/test_worktree_service.py test/cli/commands/test_worktrees.py
+```
 
 ## What usually lies
 
