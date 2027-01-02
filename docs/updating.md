@@ -158,7 +158,7 @@ unlink. Do not modify that directory concurrently with `--apply`.
 Without an explicit `--keep`, all snapshots remain; CAO never prunes them
 automatically.
 
-If startup refuses a newer, unknown or interrupted migration, stop **every**
+If startup refuses a newer, unknown or interrupted non-rerunnable migration, stop **every**
 CAO process first. Move `CAO_HOME_DIR/db/cli-agent-orchestrator.db` and any
 matching `-journal`, `-wal` and `-shm` files aside, then copy the indicated backup into
 the original database path and reinstall the older CAO release that wrote it.
@@ -166,6 +166,19 @@ Inspect the recorded `cao_version` and the error's backup path before choosing
 the release. Do not open a migrated database with an older CAO binary; it is
 unsupported. A CLI process cannot apply a post-baseline upgrade while the
 server is running: restart `cao-server` to let it complete the upgrade.
+
+If a numbered migration stops because SQLite ran out of space, free space and
+retry the upgrade. SQLite can use temporary files on a different filesystem
+from the database and its backup. For memory exhaustion, free memory before
+retrying. If SQLite cannot open or write the database, correct its access or
+permissions first. Retry messages include the SQLite error name when available.
+If the upgrade to version 1 (the 2.5 baseline) fails, fix the reported problem and
+retry first. If retrying fails, stop all CAO processes and report the error.
+Keep the current database and its journal files. If you need to return to the
+previous release, follow the restore steps above with the pre-upgrade backup in
+`CAO_HOME_DIR/db/backups/`. Match the UTC timestamp in the error to the filename
+or check the recorded backup path with `cao db status`.
+The backup lacks everything written after it.
 
 If a legacy schema step fails on a routine restart after the baseline was
 already applied, the failed step may be partly applied, and earlier legacy steps
@@ -177,8 +190,7 @@ baseline, do not downgrade. Report the failure. The recorded `cao_version` in
 `cao_schema_migrations` names the release that applied the numbered baseline
 migration, not necessarily the most recent release that started the database.
 **Do not restore an older backup for this case**: it predates successful writes
-to the current database. Restore advice on an interrupted initial upgrade instead
-refers to the pristine pre-upgrade snapshot.
+to the current database.
 If baseline verification finds a missing required column or index on a routine
 restart, do not replace the database with an older backup either: report the
 schema gap and preserve the current database for diagnosis.

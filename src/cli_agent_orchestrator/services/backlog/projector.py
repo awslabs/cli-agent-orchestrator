@@ -8,6 +8,7 @@ from dataclasses import replace
 from typing import Any, Literal, cast
 from uuid import uuid4
 
+from cli_agent_orchestrator.clients.schema_migrations import has_column
 from cli_agent_orchestrator.services.done_checks import CI_GREEN
 from cli_agent_orchestrator.services.done_checks import git as git_facts
 
@@ -77,12 +78,15 @@ def prepare_facts(
     return observations, git_unknown
 
 
-def _save_item(connection: sqlite3.Connection, workplace: str, item: Item) -> None:
+def _save_item(
+    connection: sqlite3.Connection, workplace: str, item: Item, tenant_id: str | None
+) -> None:
     connection.execute(
         """INSERT INTO backlog_items
            (workplace,item_id,item_key,title,group_name,priority,weight,check_spec,check_hash,
-            source_key,created_by,created_at,version,approved_at,approved_by,approval_trust,park_reason)
-           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            source_key,created_by,created_at,version,approved_at,approved_by,approval_trust,
+            park_reason,tenant_id)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
            ON CONFLICT (workplace,item_id) DO UPDATE SET
              priority=excluded.priority, weight=excluded.weight, check_spec=excluded.check_spec,
              check_hash=excluded.check_hash, version=excluded.version, approved_at=excluded.approved_at,
@@ -106,6 +110,7 @@ def _save_item(connection: sqlite3.Connection, workplace: str, item: Item) -> No
             item.approved_by,
             item.approval_trust,
             item.park_reason,
+            tenant_id,
         ),
     )
 
@@ -120,9 +125,16 @@ def _save_intent(
 ) -> None:
     snapshot = plan.snapshot
     workplace = snapshot.workplace.slug
-    for key, item in snapshot.items.items():
-        if item != original.items.get(key):
-            _save_item(connection, workplace, item)
+    changed_items = [
+        item for key, item in snapshot.items.items() if item != original.items.get(key)
+    ]
+    tenant_id = None
+    if changed_items and has_column(connection, "backlog_workplaces", "owner_principal_id"):
+        (tenant_id,) = connection.execute(
+            "SELECT tenant_id FROM backlog_workplaces WHERE slug=?", (workplace,)
+        ).fetchone()
+    for item in changed_items:
+        _save_item(connection, workplace, item, tenant_id)
     for item_id, targets in snapshot.dependencies.items():
         old = original.dependencies.get(item_id, set())
         connection.executemany(
@@ -130,7 +142,7 @@ def _save_intent(
             ((workplace, item_id, target_id) for target_id in old - targets),
         )
         connection.executemany(
-            "INSERT INTO backlog_dependencies VALUES (?,?,?)",
+            "INSERT INTO backlog_dependencies (workplace,item_id,prerequisite_id) VALUES (?,?,?)",
             ((workplace, item_id, target_id) for target_id in targets - old),
         )
     for hold_id, hold in snapshot.holds.items():
@@ -158,7 +170,8 @@ def _save_intent(
         previous = original.sources.get(key)
         if source != previous:
             connection.execute(
-                """INSERT INTO backlog_sources VALUES (?,?,?,?,?)
+                """INSERT INTO backlog_sources (workplace,source_key,generation,health,observed_at)
+                   VALUES (?,?,?,?,?)
                    ON CONFLICT (workplace,source_key) DO UPDATE SET generation=excluded.generation,
                      health=excluded.health, observed_at=excluded.observed_at""",
                 (workplace, key, source.generation, source.health, source.observed_at),
@@ -166,7 +179,8 @@ def _save_intent(
         github = source.github
         if github is not None and (previous is None or github != previous.github):
             connection.execute(
-                """INSERT INTO backlog_github_facts VALUES (?,?,?,?,?)
+                """INSERT INTO backlog_github_facts
+                   (workplace,source_key,facts_generation,confirmed_generation,facts) VALUES (?,?,?,?,?)
                    ON CONFLICT (workplace,source_key) DO UPDATE SET
                      facts_generation=excluded.facts_generation,
                      confirmed_generation=excluded.confirmed_generation, facts=excluded.facts""",
@@ -243,7 +257,8 @@ def _save_outcome(
     elif isinstance(intent, Approve):
         if intent.group is not None:
             connection.execute(
-                """INSERT INTO backlog_group_approvals VALUES (?,?,?,?,?,?)
+                """INSERT INTO backlog_group_approvals
+                   (workplace,group_name,request_id,approved_at,actor,trust) VALUES (?,?,?,?,?,?)
                    ON CONFLICT (workplace,group_name) DO UPDATE SET request_id=excluded.request_id,
                      approved_at=excluded.approved_at, actor=excluded.actor, trust=excluded.trust""",
                 (

@@ -2,11 +2,21 @@
 
 One line per database table, and one per file or folder in CAO's home. The list says what each
 store looks like today and what would matter if one installation served several people or
-organisations. It is a description, not a plan: nothing in CAO reads it, and it promises nothing.
+organisations. CAO's tests read this inventory to check storage and migration coverage.
 
 `test/test_data_store_list.py` compares it with the code. **If you add a table, add its line here:**
 copy the line of a similar table and change it. "Not decided" is a good answer if the reason says
 what is open. If you remove or rename a table, do the same with its line.
+
+For #775, a new table with Organisation `yes` also needs an ownership migration decision.
+`test/clients/test_owner_columns.py` checks the migration's table lists and the reasons in
+`EXCEPTIONS`.
+
+A table with Key changes `yes` needs an owner-scoped rebuild in `_OWNER_KEY_DEFINITIONS`
+or an explanation of how its key becomes internal. The workflow run tables keep their
+stored keys in `_OWNER_ROOT_TABLES` and `_OWNER_CHILD_TABLES`. Backlog children keep their
+workplace key and are covered by `BACKLOG_CHILD_TENANT_TABLES` and the existing-column
+backfill for `backlog_items`.
 
 | Column | Meaning | Allowed |
 |---|---|---|
@@ -16,6 +26,8 @@ what is open. If you remove or rename a table, do the same with its line.
 | Reason | Why, in a few words | text |
 
 ## Tables
+
+Backlog references that use the workplace name store its `slug`. Version 2 also adds a separate `name` column to the workplace.
 
 | Table | Organisation | Owner | Key changes | Reason |
 |---|---|---|---|---|
@@ -28,7 +40,7 @@ what is open. If you remove or rename a table, do the same with its line.
 | `backlog_group_approvals` | yes | from `backlog_workplaces` | yes | Approved groups of items. The key holds the workplace name |
 | `backlog_history` | yes | from `backlog_workplaces` | no | Events of a workplace, with a running number and a random id |
 | `backlog_holds` | yes | from `backlog_workplaces` | yes | Items on hold: for a person, another item or something on GitHub. The key holds the workplace name |
-| `backlog_items` | yes | from `backlog_workplaces` | yes | The items. Has `tenant_id` and `owner_id`, which nothing fills. The key holds the workplace name |
+| `backlog_items` | yes | from `backlog_workplaces` | yes | The key holds the workplace slug. Version 2 fills `tenant_id` from the workplace and leaves the unused `owner_id` untouched |
 | `backlog_projection` | yes | from `backlog_workplaces` | yes | Computed state of an item. The key holds the workplace name |
 | `backlog_request_outcomes` | yes | from `backlog_workplaces` | yes | Answers to requests. The key holds the workplace name |
 | `backlog_requests` | yes | from `backlog_workplaces` | yes | Requests to change a backlog. A unique rule holds the workplace name |
@@ -38,8 +50,8 @@ what is open. If you remove or rename a table, do the same with its line.
 | `backlog_wake_items` | yes | from `backlog_workplaces` | yes | Items named in a wake-up. The key holds the workplace name |
 | `backlog_wake_workplace` | yes | from `backlog_workplaces` | yes | Wake-up state of a workplace. The key is the workplace name |
 | `backlog_wakes` | yes | from `backlog_workplaces` | yes | Record of wake-ups for an agent, also of dry runs that sent nothing. The key holds the workplace name |
-| `backlog_workplaces` | yes | own | yes | A person chooses the short name that is the key. Has `tenant_id` and `owner_id`, which nothing fills |
-| `cao_events` | yes | own | no | Event journal. Has `tenant_id` and `owner_id`, always empty. `store.gap` and `store.pruned` rows are about the installation and belong to nobody |
+| `backlog_workplaces` | yes | own | yes | A person chooses the workplace slug. Version 2 fills `tenant_id` and `owner_principal_id` and keeps the slug as the key |
+| `cao_events` | yes | own | no | Event journal. Version 2 fills `tenant_id` and `owner_principal_id` for ordinary events. `store.gap` and `store.pruned` rows belong to the installation and stay unowned |
 | `cao_schema_migration_backups` | no | none | no | Where the schema runner put the backup it took before each upgrade |
 | `cao_schema_migrations` | no | none | no | Which schema versions were applied to the database, and when |
 | `decision_records` | yes | own | no | Model and routing decisions; they outlive the terminal |
@@ -52,15 +64,15 @@ what is open. If you remove or rename a table, do the same with its line.
 | `installation` | no | none | no | Holds the installation mode and the ids of the local tenant and principal. Not created yet |
 | `kept_terminals` | yes | from `terminals` | no | Finished agents kept for a while; deleted together with the terminal |
 | `launch_records` | yes | own | no | One row per launch; it outlives the terminal, so it can't borrow the owner from there |
-| `launch_status_events` | yes | not decided | no | Status history. Open: where does the owner come from? A row holds only a terminal id, it outlives the terminal, and a launch record can be missing |
+| `launch_status_events` | yes | own | no | Status history outlives the terminal it names, and a launch record can be missing |
 | `membership` | yes | none | no | A principal's role and access state in one tenant. The row governs access and has no resource owner. Not created yet |
-| `memory_briefing_records` | yes | not decided | no | What memory a worker got. Open: where does the owner come from? The row holds only a terminal id and outlives the terminal |
+| `memory_briefing_records` | yes | own | no | What memory a worker got. The row outlives the terminal it names |
 | `memory_mentions` | yes | from `memory_metadata` | yes | Names found in a note's text. Belongs to the native note with the same scope, scope id and key, which are in the key; notes in a vault have none |
 | `memory_metadata` | yes | own | yes | Index of memory notes; a caller chooses the key |
 | `memory_relationships` | yes | own | yes | Links between notes; the unique rule holds the keys of both |
 | `memory_usage_events` | yes | own | no | Which notes agents opened. Rows that count lost receipts have no terminal and belong to nobody |
 | `memory_usage_notes` | yes | from `memory_usage_events` | no | The notes named by one of those events |
-| `memory_write_events` | yes | not decided | no | What a worker stored. Open: where does the owner come from? The row holds only a terminal id and outlives the terminal |
+| `memory_write_events` | yes | own | no | What a worker stored. The row outlives the terminal it names |
 | `needs_you_record` | yes | own | yes | What waits for a person. Only one open row per kind and subject, and a subject can be a plan id |
 | `principal` | no | none | no | A person can own data in several tenants under one installation-wide id. Not created yet |
 | `project_aliases` | yes | own | yes | Other names of a project; two owners can work on the same project |
@@ -69,7 +81,7 @@ what is open. If you remove or rename a table, do the same with its line.
 | `task_assignment_acceptances` | yes | from `tasks` | no | Who accepted a report |
 | `task_baselines` | yes | from `tasks` | no | State of the checked files when a task was assigned |
 | `task_events` | yes | from `tasks` | no | History of a task |
-| `tasks` | yes | own | no | Has `tenant_id` and `owner_id`, which nothing fills. `owner` is the calling agent's label, not a person |
+| `tasks` | yes | own | no | Version 2 fills `tenant_id` and `owner_principal_id`. `owner` is the calling agent's label |
 | `tenant` | no | none | no | The organisation record itself, identified by its own id. Not created yet |
 | `terminals` | yes | own | no | Running agents |
 | `vault_exclusion` | not decided | not decided | not decided | Notes that a person removed. The key holds vault, scope and note key. Open: does a vault belong to a person or to the installation? |

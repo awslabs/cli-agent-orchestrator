@@ -7,6 +7,10 @@ reinstallation guidance. Local guidance carries recorded `--with` requirements;
 if their source cannot be reconstructed, it names the receipt instead of
 silently dropping extras. See [updating](../updating.md).
 
+On startup, numbered database upgrades name SQLite errors when available.
+They give specific steps for disk space, memory exhaustion, and database access
+failures. See [database recovery](../updating.md#database-upgrades-backups-and-recovery).
+
 ## How a user reaches it
 
 Run `cao update` from a uv tool install. A local directory, wheel or editable

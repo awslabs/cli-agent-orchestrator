@@ -90,6 +90,11 @@ first.
   checks and clear waits on a pull request or issue. Fix-CI items wait while
   CI is running or while failures are shared across the repository. Inspect
   freshness and wanted PRs and issues at `GET /backlog/workplaces/{workplace}/github`.
+- When backlog starts, its tables must agree on the ownership layout. A mixed
+  layout has some tables with version 2 ownership columns and others with the
+  legacy shape. The check raises `incompatible backlog schema`, and the server
+  stops with `backlog schema migration failed`. Keep the database and report
+  the schema error. The ownership upgrade is activated in schema version 2.
 
 ## How a user reaches it
 

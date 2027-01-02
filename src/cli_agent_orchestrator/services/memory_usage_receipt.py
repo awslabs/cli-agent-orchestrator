@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Callable, Iterator, Optional, Sequence, Union
 
 from cli_agent_orchestrator import constants
+from cli_agent_orchestrator.clients.schema_migrations import has_column
 from cli_agent_orchestrator.utils.sqlite_connection import closing_transaction
 
 logger = logging.getLogger(__name__)
@@ -137,11 +138,14 @@ def _insert_event(
     detail: Optional[str] = None,
     query_mark: Optional[str] = None,
 ) -> Optional[int]:
+    gap = kind == "gap" and outcome == "write_failed"
+    unowned = gap and has_column(connection, "memory_usage_events", "owner_principal_id")
+    columns, values = (", tenant_id, owner_principal_id", ", NULL, NULL") if unowned else ("", "")
     return connection.execute(
         "INSERT INTO memory_usage_events "
         "(kind, terminal_id, origin, mode, detail, query_mark, "
-        "result_count, result_bytes, outcome, created_at) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        f"result_count, result_bytes, outcome, created_at{columns}) "
+        f"VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?{values})",
         (
             kind,
             terminal_id,

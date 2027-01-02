@@ -6,6 +6,7 @@ import os
 import uuid
 from contextvars import ContextVar
 from datetime import datetime, timedelta, timezone
+from threading import Lock
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -42,6 +43,7 @@ from sqlalchemy import (
     or_,
     text,
 )
+from sqlalchemy.exc import StatementError
 from sqlalchemy.orm import Session, aliased, declarative_base, sessionmaker
 from sqlalchemy.sql.expression import cast as sql_cast
 from sqlalchemy.types import TypeDecorator
@@ -129,6 +131,24 @@ class SessionIncarnationModel(Base):
 
     session_name = Column(String, primary_key=True)
     incarnation_id = Column(String, nullable=False)
+
+
+def _add_session_incarnation(db: Session, name: str, incarnation_id: str) -> None:
+    from cli_agent_orchestrator.clients.schema_migrations import has_column
+
+    connection = db.connection()
+    raw = connection.connection.driver_connection
+    if raw is None:
+        raise RuntimeError("A session incarnation requires an open database connection")
+    if not raw.in_transaction:
+        connection.exec_driver_sql("BEGIN IMMEDIATE")
+    if has_column(raw, "session_incarnations", "physical_name"):
+        connection.exec_driver_sql(
+            "INSERT INTO session_incarnations (session_name,incarnation_id,physical_name) VALUES (?,?,?)",
+            (name, incarnation_id, name),
+        )
+    else:
+        db.add(SessionIncarnationModel(session_name=name, incarnation_id=incarnation_id))
 
 
 class EphemeralAgentModel(Base):
@@ -1067,6 +1087,28 @@ def finalize_launch_record_if_terminal_gone(record_id: int, *, end_reason: str) 
         return False
 
 
+_write_warning_lock = Lock()
+_write_warning_kinds: dict[str, set[str]] = {}
+
+
+def _warn_write_failure(operation: str, error: Exception | None = None) -> None:
+    """Log each failure kind once until a successful call resets it."""
+    with _write_warning_lock:
+        if error is None:
+            _write_warning_kinds.pop(operation, None)
+            return
+        kind = type(error).__name__
+        cause = error.orig if isinstance(error, StatementError) else error
+        name = getattr(cause, "sqlite_errorname", None)
+        if name:
+            kind = f"{kind} {name}"
+        kinds = _write_warning_kinds.setdefault(operation, set())
+        if kind in kinds:
+            return
+        kinds.add(kind)
+    logger.warning("%s write failed (%s)", operation, kind)
+
+
 def record_launch_status_event(
     terminal_id: str, status: str, observed_at: Optional[datetime] = None
 ) -> None:
@@ -1087,8 +1129,11 @@ def record_launch_status_event(
                 )
             )
             db.commit()
-    except Exception as e:
-        logger.debug(f"Launch status event record failed for {terminal_id}: {e}")
+    except Exception as error:
+        logger.debug("Launch status event record failed for %s: %s", terminal_id, error)
+        _warn_write_failure("Launch status event", error)
+    else:
+        _warn_write_failure("Launch status event")
 
 
 def _launch_window_lower(db: Any, terminal_id: str) -> Optional[datetime]:
@@ -1916,7 +1961,7 @@ def _apply_legacy_schema() -> None:
         try:
             step()
         except Exception as error:
-            raise LegacyMigratorError(f"{step.__name__}: {error}") from error
+            raise LegacyMigratorError(f"{step.__name__}: {error}", step=step.__name__) from error
 
     run_step(_migrate_project_aliases_schema)
     run_step(_create_orm_tables)
@@ -3884,11 +3929,7 @@ def create_terminal(
                 raise ValueError("A new session incarnation requires an incarnation id")
             incarnation = db.get(SessionIncarnationModel, tmux_session)
             if incarnation is None:
-                db.add(
-                    SessionIncarnationModel(
-                        session_name=tmux_session, incarnation_id=session_incarnation_id
-                    )
-                )
+                _add_session_incarnation(db, tmux_session, session_incarnation_id)
             else:
                 incarnation.incarnation_id = session_incarnation_id
         terminal = TerminalModel(
@@ -4438,11 +4479,7 @@ def update_terminals_session_incarnation(
                 db.rollback()
                 return False
             if current is None:
-                db.add(
-                    SessionIncarnationModel(
-                        session_name=session_name, incarnation_id=incarnation_id
-                    )
-                )
+                _add_session_incarnation(db, session_name, incarnation_id)
         for terminal in terminals:
             terminal.session_incarnation_id = str(incarnation_id)
         db.commit()
@@ -5503,8 +5540,13 @@ def record_project_alias(project_id: str, alias: str, kind: str) -> None:
                 existing.project_id = project_id
                 existing.kind = kind
                 db.commit()
-    except Exception as e:
-        logger.debug(f"record_project_alias failed (non-fatal): {e}")
+            else:
+                return
+    except Exception as error:
+        logger.debug("record_project_alias failed (non-fatal): %s", error)
+        _warn_write_failure("Project alias", error)
+    else:
+        _warn_write_failure("Project alias")
 
 
 class ProjectAliasLookupUnavailableError(RuntimeError):

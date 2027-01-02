@@ -45,7 +45,21 @@ ANSWERS = {"yes", "no", "not decided"}
 OWNERS = {"own", "none", "not decided"}
 #: SQL in ``src/`` that SQLite refuses here although it is fine: ``{"file: SQL": ("table", "why")}``.
 #: Copy "file: SQL" from the failure message, and write "" if the SQL makes no lasting table.
-REFUSED: dict[str, tuple[str, str]] = {}
+REFUSED: dict[str, tuple[str, str]] = {
+    "src/cli_agent_orchestrator/clients/schema_migrations.py: CREATE TABLE computed_name_1 computed_name_3": (
+        "",
+        "The caller supplies the definition for a staging table used only inside a rebuild.",
+    ),
+    "src/cli_agent_orchestrator/clients/schema_migrations.py: ALTER TABLE computed_name_1 RENAME TO computed_name_3": (
+        "",
+        "The staging table takes the original table's name in the same transaction.",
+    ),
+    "src/cli_agent_orchestrator/clients/schema_migrations.py: "
+    "CREATE TEMP TABLE temp._cao_owner_snapshot AS SELECT computed_name_3 FROM comput": (
+        "",
+        "The ownership migrations check old values against a shared temporary snapshot.",
+    ),
+}
 # The start of a statement that makes, drops (group 1) or alters a table, after any comments.
 _TABLE_STATEMENT = re.compile(
     r"\s*(?:(?:--[^\n]*\n|/\*[^*]*\*+(?:[^/*][^*]*\*+)*/)\s*)*"

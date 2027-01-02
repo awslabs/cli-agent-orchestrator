@@ -9,8 +9,10 @@ import re
 import signal
 import sqlite3
 import sys
+import traceback
 from contextlib import contextmanager
 from dataclasses import replace
+from datetime import datetime
 from functools import wraps
 from test.clients.test_schema_upgrade_from_releases import (
     SCHEMAS,
@@ -930,6 +932,39 @@ def records(path):
         ).fetchall()
 
 
+@pytest.mark.parametrize("table", ["cao_events", "session_incarnations"])
+def test_writer_blocks_a_competing_upgrade_during_shape_lookup(schema_db, monkeypatch, table):
+    monkeypatch.setattr(event_store, "DATABASE_FILE", schema_db)
+    database_module.init_db()
+    lookup = migrations.has_column
+    checked = []
+
+    def check_locked(connection, name, column):
+        with closing_transaction(sqlite3.connect(schema_db, timeout=0)) as contender:
+            with pytest.raises(sqlite3.OperationalError, match="database is locked"):
+                contender.execute("BEGIN IMMEDIATE")
+        checked.append(name)
+        return lookup(connection, name, column)
+
+    if table == "cao_events":
+        monkeypatch.setattr(event_store, "has_column", check_locked)
+        monkeypatch.setattr(event_store, "get_event_settings", lambda: {"enabled": True})
+        assert event_store.append(
+            "store.pruned", payload={"deleted": 1, "first_seq": 1, "last_seq": 1}
+        )
+    else:
+        monkeypatch.setattr(migrations, "has_column", check_locked)
+        database_module.create_terminal(
+            "abcdef01",
+            "session",
+            "0",
+            "kiro_cli",
+            new_session_incarnation=True,
+            session_incarnation_id="initial",
+        )
+    assert checked == [table]
+
+
 def _leave_hot_journal(path):
     connection = sqlite3.connect(path, isolation_level=None)
     connection.execute("PRAGMA cache_size=2")
@@ -1069,9 +1104,9 @@ def test_failed_fresh_migration_names_recovery_without_none(schema_db, monkeypat
     monkeypatch.setattr(migrations, "MIGRATIONS", (broken,))
     with pytest.raises(migrations.MigrationFailedError) as failure:
         database_module.init_db()
-    assert "a known-good backup" in str(failure.value)
+    assert "retry first" in str(failure.value)
     assert "docs/updating.md" in str(failure.value)
-    assert "backup: None" not in str(failure.value)
+    assert "backup" not in str(failure.value)
 
 
 def test_started_nonrerunnable_step_is_refused(schema_db, monkeypatch):
@@ -1125,21 +1160,41 @@ def test_renamed_baseline_is_refused(schema_db):
         database_module.init_db()
 
 
-def test_started_baseline_reuses_backup(schema_db, monkeypatch):
-    database_module.init_db()
+@pytest.mark.parametrize("dated", [True, False], ids=["dated", "undated"])
+def test_started_baseline_reuses_backup(schema_db, monkeypatch, dated):
     with closing_transaction(sqlite3.connect(schema_db)) as connection:
-        connection.execute("DELETE FROM cao_schema_migrations")
+        connection.executescript((SCHEMAS / "v2.7.0.sql").read_text())
     original = migrations.MIGRATIONS[0]
 
-    def fail_once(connection):
+    def fail(connection):
         raise RuntimeError("retry baseline")
 
-    monkeypatch.setattr(migrations, "MIGRATIONS", (replace(original, apply=fail_once),))
+    monkeypatch.setattr(migrations, "MIGRATIONS", (replace(original, apply=fail),))
     with pytest.raises(migrations.MigrationFailedError):
         database_module.init_db()
+    (backup,) = (schema_db.parent / "backups").glob("*.db")
+    with closing_transaction(sqlite3.connect(schema_db)) as connection:
+        if not dated:
+            backup = backup.rename(backup.with_name("pre-upgrade.db"))
+            connection.execute("UPDATE cao_schema_migrations SET backup_path=?", (str(backup),))
+        rows = [(event_store._insert(connection, "store.gap", {"dropped": n}),) for n in (1, 2)]
+    with closing_transaction(sqlite3.connect(backup)) as connection:
+        assert connection.execute("SELECT seq FROM cao_events").fetchall() == []
+
+    warning = "retry first; the backup lacks everything written after it"
+    if dated:
+        stamp = datetime.strptime(backup.stem.rsplit(".", 1)[-1], "%Y%m%dT%H%M%S%fZ")
+        warning = f"retry first; the backup is from {stamp:%Y-%m-%d %H:%M:%S} UTC"
+    with pytest.raises(migrations.MigrationFailedError, match=warning) as failure:
+        database_module.init_db()
+    assert "lacks everything written after it" in str(failure.value)
+    assert "restore" not in str(failure.value)
+
     monkeypatch.setattr(migrations, "MIGRATIONS", (original,))
     database_module.init_db()
     assert len(list((schema_db.parent / "backups").glob("*.db"))) == 1
+    with closing_transaction(sqlite3.connect(schema_db)) as connection:
+        assert connection.execute("SELECT seq FROM cao_events ORDER BY seq").fetchall() == rows
 
 
 @pytest.mark.parametrize("code", [sqlite3.SQLITE_READONLY_ROLLBACK, sqlite3.SQLITE_BUSY])
@@ -1620,3 +1675,227 @@ def test_a_pre_baseline_table_beside_a_foreign_one_is_still_refused(schema_db):
         connection.execute("CREATE TABLE unrelated (id INTEGER)")
     with pytest.raises(migrations.UnrecognisedSchemaError):
         database_module.init_db()
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        sqlite3.SQLITE_BUSY,
+        sqlite3.SQLITE_LOCKED,
+        sqlite3.SQLITE_FULL,
+        sqlite3.SQLITE_IOERR_WRITE,
+        sqlite3.SQLITE_NOMEM,
+        sqlite3.SQLITE_INTERRUPT,
+        sqlite3.SQLITE_READONLY,
+        sqlite3.SQLITE_CANTOPEN,
+        sqlite3.SQLITE_PERM,
+        sqlite3.SQLITE_PROTOCOL,
+        sqlite3.SQLITE_SCHEMA,
+        sqlite3.SQLITE_ABORT,
+        sqlite3.SQLITE_CONSTRAINT_CHECK,
+        sqlite3.SQLITE_CORRUPT,
+        sqlite3.SQLITE_MISMATCH,
+        0,
+    ],
+)
+def test_numbered_upgrade_uses_safe_sqlite_code_from_rebuild(schema_db, monkeypatch, code):
+    database_module.init_db()
+
+    def setup_and_rebuild(connection):
+        connection.execute("CREATE TABLE retry_probe (id TEXT PRIMARY KEY)")
+        migrations.rebuild_table(connection, "retry_probe", "(id TEXT PRIMARY KEY)", {})
+
+    def fail(*args):
+        error = sqlite3.OperationalError("private row contents")
+        error.sqlite_errorcode = code
+        error.sqlite_errorname = "SQLITE_TEST_ERROR"
+        raise error
+
+    step = migrations.Migration(2, "retry_probe", setup_and_rebuild, True, False)
+    monkeypatch.setattr(migrations, "MIGRATIONS", (*migrations.MIGRATIONS, step))
+    monkeypatch.setattr(migrations, "HEAD", 2)
+    rebuild_shape = migrations._rebuild_shape
+    monkeypatch.setattr(migrations, "_rebuild_shape", fail)
+    retry = code not in (
+        sqlite3.SQLITE_ABORT,
+        sqlite3.SQLITE_CONSTRAINT_CHECK,
+        sqlite3.SQLITE_CORRUPT,
+        sqlite3.SQLITE_MISMATCH,
+        0,
+    )
+    expected = migrations.SchemaRetryableError if retry else migrations.MigrationFailedError
+    with pytest.raises(expected) as refusal:
+        database_module.init_db(caller="server")
+    message = str(refusal.value)
+    assert "private row contents" not in message
+    if code == sqlite3.SQLITE_FULL:
+        assert "free space and retry" in message
+    elif code in (sqlite3.SQLITE_READONLY, sqlite3.SQLITE_CANTOPEN, sqlite3.SQLITE_PERM):
+        assert "before retrying" in message
+        assert "retry when SQLite is available" not in message
+    elif code == sqlite3.SQLITE_NOMEM:
+        assert "free memory and retry" in message
+    elif retry:
+        assert "retry when SQLite is available" in message
+    else:
+        assert "restore" in message and "backups" in message
+    assert records(schema_db)[-1][:2] == (1, "applied")
+    with closing_transaction(sqlite3.connect(schema_db)) as connection:
+        assert (
+            connection.execute("SELECT 1 FROM sqlite_master WHERE name='retry_probe'").fetchone()
+            is None
+        )
+    if code in (sqlite3.SQLITE_PROTOCOL, sqlite3.SQLITE_SCHEMA):
+        monkeypatch.setattr(migrations, "_rebuild_shape", rebuild_shape)
+        database_module.init_db(caller="server")
+        assert records(schema_db)[-1][:2] == (2, "applied")
+        assert len(list((schema_db.parent / "backups").glob("*.db"))) == 1
+
+
+def _install_numbered_step(monkeypatch, apply):
+    step = migrations.Migration(2, "review_probe", apply, True, False)
+    monkeypatch.setattr(migrations, "MIGRATIONS", (*migrations.MIGRATIONS, step))
+    monkeypatch.setattr(migrations, "HEAD", 2)
+
+
+@pytest.mark.parametrize(
+    ("readonly", "error_name", "advice"),
+    [
+        (True, "SQLITE_READONLY", "make the database writable before retrying"),
+        (False, "SQLITE_CANTOPEN", "check access to the database and SQLite's temporary directory"),
+    ],
+)
+def test_numbered_upgrade_names_access_errors(
+    schema_db, monkeypatch, tmp_path, readonly, error_name, advice
+):
+    database_module.init_db()
+    probe = tmp_path / "access-probe.db"
+    with closing_transaction(sqlite3.connect(probe)):
+        pass
+
+    def fail(connection):
+        if readonly:
+            with closing_transaction(
+                sqlite3.connect(f"{probe.as_uri()}?mode=ro", uri=True)
+            ) as read_only:
+                read_only.execute("CREATE TABLE migration_probe (id INTEGER)")
+        else:
+            sqlite3.connect(tmp_path / "missing-parent" / "unopenable.db").close()
+
+    _install_numbered_step(monkeypatch, fail)
+    with pytest.raises(migrations.SchemaRetryableError) as refusal:
+        database_module.init_db(caller="server")
+    message = str(refusal.value)
+    assert error_name in message
+    assert advice in message
+    assert "restore" not in message
+    assert "retry when SQLite is available" not in message
+
+
+def test_numbered_upgrade_retries_real_memory_error(schema_db, monkeypatch):
+    database_module.init_db()
+
+    def fail(connection):
+        connection.execute("CREATE TABLE memory_probe (id TEXT)")
+        raise MemoryError
+
+    _install_numbered_step(monkeypatch, fail)
+    with pytest.raises(migrations.SchemaRetryableError, match="free memory and retry") as refusal:
+        database_module.init_db(caller="server")
+    assert "MemoryError" in str(refusal.value)
+    assert "restore" not in str(refusal.value)
+    assert records(schema_db)[-1][:2] == (1, "applied")
+    with closing_transaction(sqlite3.connect(schema_db)) as connection:
+        assert (
+            connection.execute(
+                "SELECT name FROM sqlite_master WHERE name='memory_probe'"
+            ).fetchone()
+            is None
+        )
+
+
+def test_numbered_upgrade_preserves_sqlite_code_from_owner_columns(schema_db, monkeypatch):
+    database_module.init_db()
+
+    def add_columns(connection):
+        migrations.create_tenant_tables(connection)
+        migrations.seed_local_identity(connection)
+        migrations.add_owner_columns(connection)
+
+    def fail(*args, **kwargs):
+        error = _sqlite_failure(sqlite3.SQLITE_BUSY)
+        error.sqlite_errorname = "SQLITE_BUSY"
+        raise error
+
+    monkeypatch.setattr(migrations, "_verify_rebuild_rows", fail)
+    _install_numbered_step(monkeypatch, add_columns)
+    with pytest.raises(migrations.SchemaRetryableError, match="SQLITE_BUSY") as refusal:
+        database_module.init_db(caller="server")
+    assert "temporary sqlite failure" not in str(refusal.value)
+    assert records(schema_db)[-1][:2] == (1, "applied")
+    with closing_transaction(sqlite3.connect(schema_db)) as connection:
+        assert "tenant_id" not in {
+            column[1] for column in connection.execute("PRAGMA table_info(terminals)")
+        }
+
+
+def test_numbered_upgrade_reports_sqlalchemy_original_error(schema_db, monkeypatch):
+    database_module.init_db()
+    engine = create_engine("sqlite:///:memory:")
+    statement = "SELECT marker FROM missing_probe WHERE key = ?"
+    parameter = "private-numbered-step-value"
+
+    def fail(connection):
+        with engine.connect() as sql:
+            sql.exec_driver_sql(statement, (parameter,))
+
+    _install_numbered_step(monkeypatch, fail)
+    try:
+        with pytest.raises(migrations.MigrationFailedError) as refusal:
+            database_module.init_db(caller="server")
+    finally:
+        engine.dispose()
+    message = str(refusal.value)
+    assert "no such table: missing_probe" in message
+    assert "restore" in message
+    chain = "".join(traceback.format_exception(refusal.value))
+    assert statement not in chain
+    assert parameter not in chain
+
+
+@pytest.mark.parametrize("already_applied", [False, True], ids=["numbered", "restart"])
+@pytest.mark.parametrize("retryable", [False, True], ids=["bad-statement", "busy"])
+def test_baseline_reports_only_the_original_statement_error(
+    schema_db, monkeypatch, already_applied, retryable
+):
+    from sqlalchemy.exc import OperationalError
+
+    if already_applied:
+        database_module.init_db()
+    else:
+        with closing_transaction(sqlite3.connect(schema_db)) as connection:
+            connection.executescript((SCHEMAS / "v2.4.1.sql").read_text())
+
+    statement = "UPDATE baseline_probe SET value=?"
+    parameter = "private-legacy-step-value"
+    original = sqlite3.OperationalError("safe driver explanation")
+    original.sqlite_errorcode = sqlite3.SQLITE_BUSY if retryable else sqlite3.SQLITE_ERROR
+
+    def fail_create_all(*args, **kwargs):
+        raise OperationalError(statement, (parameter,), original) from original
+
+    monkeypatch.setattr(database_module.Base.metadata, "create_all", fail_create_all)
+    error_type = migrations.SchemaRetryableError if retryable else migrations.MigrationFailedError
+    with pytest.raises(error_type) as refusal:
+        database_module.init_db()
+    message = str(refusal.value)
+    assert "_create_orm_tables: safe driver explanation" in message
+    if retryable:
+        assert "retry when SQLite is available" in message
+    elif already_applied:
+        assert "earlier legacy steps of this start may already be committed" in message
+    else:
+        assert "retry first" in message
+    chain = "".join(traceback.format_exception(refusal.value))
+    assert statement not in chain
+    assert parameter not in chain

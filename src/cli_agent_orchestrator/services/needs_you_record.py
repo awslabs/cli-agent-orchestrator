@@ -156,7 +156,7 @@ def record_plan_refusal(
         "WHERE NOT EXISTS ("
         "SELECT 1 FROM workflow_plan_approval WHERE plan_id = ?"
         ") "
-        "ON CONFLICT (kind, subject_id) WHERE closed_at IS NULL DO NOTHING",
+        "ON CONFLICT DO NOTHING",
         (kind, plan_id, kind, plan_id, refused_at, first_requested_at, plan_id),
     )
     opened = cursor.rowcount > 0
@@ -275,7 +275,7 @@ def backfill_plan_records(
         "WHERE NOT EXISTS ("
         "SELECT 1 FROM needs_you_record AS n "
         "WHERE n.kind = ? AND n.subject_id = r.plan_id"
-        ") " + approval_guard + "ON CONFLICT (kind, subject_id) WHERE closed_at IS NULL DO NOTHING",
+        ") " + approval_guard + "ON CONFLICT DO NOTHING",
         (kind, kind),
     )
     return cursor.rowcount
@@ -302,9 +302,7 @@ def _backfill_plan_records_journaled(
             "WHERE r.plan_id = ? AND NOT EXISTS ("
             "SELECT 1 FROM needs_you_record AS n "
             "WHERE n.kind = ? AND n.subject_id = r.plan_id"
-            ") "
-            + approval_guard
-            + "ON CONFLICT (kind, subject_id) WHERE closed_at IS NULL DO NOTHING",
+            ") " + approval_guard + "ON CONFLICT DO NOTHING",
             (kind, plan_id, kind),
         )
         if cursor.rowcount and cursor.lastrowid is not None:
