@@ -81,6 +81,13 @@ DDL = (
         PRIMARY KEY (workplace, source_key),
         FOREIGN KEY (workplace, source_key) REFERENCES backlog_sources (workplace, source_key)
     )""",
+    # The fields that 2.8.0 doesn't know, by pull request number, for the facts of one generation.
+    """CREATE TABLE IF NOT EXISTS backlog_github_newer_facts (
+        workplace TEXT NOT NULL, source_key TEXT NOT NULL, facts_generation INTEGER NOT NULL,
+        facts TEXT NOT NULL,
+        PRIMARY KEY (workplace, source_key),
+        FOREIGN KEY (workplace, source_key) REFERENCES backlog_sources (workplace, source_key)
+    )""",
     """CREATE TABLE IF NOT EXISTS backlog_acceptances (
         workplace TEXT NOT NULL, item_id TEXT NOT NULL, check_hash TEXT NOT NULL, who TEXT NOT NULL,
         channel TEXT NOT NULL, trust TEXT NOT NULL, accepted_at INTEGER NOT NULL,

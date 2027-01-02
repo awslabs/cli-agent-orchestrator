@@ -22,6 +22,12 @@ MAX_INPUT = 1 << 20
 MAX_ANSWER = 1 << 18
 MAX_REASON = 1_000
 ASK = "\nStart one with backlog_start or say why not."
+ASK_RETURNED = "\nHandle one now or say why not."
+
+
+def ask(text: str) -> str:
+    """The request under the note. Work that only came back can't be started with a tool."""
+    return ASK_RETURNED if text.startswith("came back: ") else ASK
 
 
 def main() -> None:
@@ -94,7 +100,7 @@ def run(arguments: list[str], deadline: float) -> str:
     items, text = answer.get("items"), answer.get("text")
     if not (isinstance(items, list) and items and isinstance(text, str) and text.strip()):
         return "no work"
-    decision = {"decision": "block", "reason": (text + ASK)[:MAX_REASON]}
+    decision = {"decision": "block", "reason": (text + ask(text))[:MAX_REASON]}
     sys.stdout.write(json.dumps(decision) + "\n")
     sys.stdout.flush()
     return "handed over"

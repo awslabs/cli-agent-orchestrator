@@ -170,18 +170,40 @@ def _live_attempts(
     }
 
 
+def _github_facts(raw: str, newer: str | None) -> GitHubFacts:
+    """The stored facts, with the newer fields that are kept apart from them."""
+    found = GitHubFacts.model_validate_json(raw)
+    fields = json.loads(newer) if newer is not None else {}
+    if not fields:
+        return found
+    prs = [pr.model_copy(update=fields.get(str(pr.pr), {})) for pr in found.prs]
+    return found.model_copy(update={"prs": prs})
+
+
 def load_sources(connection: sqlite3.Connection, slug: str) -> dict[str, Source]:
     sources = {}
-    for key, generation, health, observed_at, facts_at, confirmed_at, raw in connection.execute(
+    for (
+        key,
+        generation,
+        health,
+        observed_at,
+        facts_at,
+        confirmed_at,
+        raw,
+        newer,
+    ) in connection.execute(
         """SELECT s.source_key,s.generation,s.health,s.observed_at,
-                  g.facts_generation,g.confirmed_generation,g.facts
+                  g.facts_generation,g.confirmed_generation,g.facts,c.facts
            FROM backlog_sources s LEFT JOIN backlog_github_facts g
              ON g.workplace=s.workplace AND g.source_key=s.source_key
+           LEFT JOIN backlog_github_newer_facts c
+             ON c.workplace=g.workplace AND c.source_key=g.source_key
+               AND c.facts_generation=g.facts_generation
            WHERE s.workplace=?""",
         (slug,),
     ):
         github = (
-            GitHubRecord(facts_at, confirmed_at, GitHubFacts.model_validate_json(raw))
+            GitHubRecord(facts_at, confirmed_at, _github_facts(raw, newer))
             if raw is not None
             else None
         )
@@ -333,6 +355,17 @@ def hold_rows(
     connection: sqlite3.Connection, slug: str, ids: tuple[str, ...]
 ) -> dict[str, sqlite3.Row]:
     return blocker_rows(connection, slug, f"({_HOLD_VIEW})", "hold_id", ids)
+
+
+def ended_waits(connection: sqlite3.Connection, slug: str) -> list[sqlite3.Row]:
+    """The holds whose end made their item ready, for the items that still are."""
+    return connection.execute(
+        f"""SELECT h.item_id, h.ref, p.ready_since
+            FROM ({_HOLD_VIEW}) h JOIN backlog_projection p
+              ON p.workplace=h.workplace AND p.item_id=h.item_id AND p.ready_since=h.closed_at
+            WHERE h.workplace=? AND p.rule='eligible'""",
+        (slug,),
+    ).fetchall()
 
 
 def render_hold(hold: sqlite3.Row, now: int) -> dict:

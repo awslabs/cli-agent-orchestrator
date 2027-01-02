@@ -365,6 +365,10 @@ EpochMs = Annotated[int, Field(ge=0, le=2**63 - 1)]
 Generation = Annotated[int, Field(ge=1, le=2**63 - 1)]
 
 
+# The fields that 2.8.0 doesn't know. It refuses stored facts that have one, so they are kept apart.
+NEWER_PR_FIELDS = frozenset({"changes_requested_at", "ours"})
+
+
 class GitHubPullRequest(Body):
     pr: GitHubNumber
     state: Literal["open", "closed", "merged"]
@@ -373,6 +377,11 @@ class GitHubPullRequest(Body):
     ci: Literal["green", "red", "red_shared", "pending", "incomplete"] | None = None
     review_at: EpochMs | None = None
     comment_at: EpochMs | None = None
+    # The newest request for changes that still stands on ``head``. None says there is none, or
+    # that the reader can't tell.
+    changes_requested_at: EpochMs | None = None
+    # False when somebody else has to fix it. None when the reader doesn't say.
+    ours: bool | None = None
 
     def model_post_init(self, __context: object) -> None:
         if "ci" in self.model_fields_set and self.ci is None:

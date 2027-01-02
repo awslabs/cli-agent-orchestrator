@@ -16,6 +16,7 @@ from .models import (
     EPISODE_GRACE_MS,
     ITEM_FINAL,
     LOCAL_OPERATOR,
+    NEWER_PR_FIELDS,
     Accept,
     Add,
     Approve,
@@ -175,8 +176,22 @@ def _save_intent(
                     key,
                     github.facts_generation,
                     github.confirmed_generation,
-                    github.facts.model_dump_json(exclude_none=True),
+                    # 2.8.0 must be able to read this row, so the newer fields are kept apart.
+                    github.facts.model_dump_json(
+                        exclude_none=True, exclude={"prs": {"__all__": set(NEWER_PR_FIELDS)}}
+                    ),
                 ),
+            )
+            newer = {
+                entry.pr: fields
+                for entry in github.facts.prs
+                if (fields := entry.model_dump(include=set(NEWER_PR_FIELDS), exclude_none=True))
+            }
+            connection.execute(
+                """INSERT INTO backlog_github_newer_facts VALUES (?,?,?,?)
+                   ON CONFLICT (workplace,source_key) DO UPDATE SET
+                     facts_generation=excluded.facts_generation, facts=excluded.facts""",
+                (workplace, key, github.facts_generation, json.dumps(newer)),
             )
     for outcome in plan.outcomes:
         _save_outcome(connection, workplace, outcome, now, mirror=mirror)

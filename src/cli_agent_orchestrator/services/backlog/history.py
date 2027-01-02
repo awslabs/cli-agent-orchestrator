@@ -81,7 +81,7 @@ class BacklogEvent(EventPayload):
     wake_id: Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")] | None = None
     path: Literal["message", "stop_hook", "dry_run"] | None = None
     item_count: Annotated[int, Field(ge=0, le=10)] | None = None
-    wake_count: Annotated[int, Field(ge=0, le=10)] | None = None
+    wake_count: Counter | None = None
     skip_reason: SkipReason | None = None
     simulated: bool | None = None
     late_reason: LateReason | None = None
