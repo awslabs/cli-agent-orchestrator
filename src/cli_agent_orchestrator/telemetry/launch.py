@@ -286,9 +286,13 @@ async def prepare_claude(
                     intake.write_json(_file(terminal_id, end), content)
                 _register(terminal_id, "claude_code", agent_profile=agent_profile, **facts)
 
+    began = False  # With telemetry off a late thread has nothing to undo, and writes nothing.
+
     def work() -> Optional[str]:
+        nonlocal began
         if not intake.enabled():
             return None
+        began = True
         try:
             return prepare()
         except Exception:
@@ -318,7 +322,8 @@ async def prepare_claude(
         return None
 
     def undo(reason: str = TOO_SLOW) -> None:
-        write({}, state="intake_unavailable", reason=reason)
+        if began:
+            write({}, state="intake_unavailable", reason=reason)
 
     _latest[terminal_id] = write
     return await _in_time(terminal_id, work, undo)

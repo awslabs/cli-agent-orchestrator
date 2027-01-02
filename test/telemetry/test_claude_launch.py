@@ -420,6 +420,24 @@ async def test_a_slow_setup_is_left_behind_and_leaves_no_key(running, monkeypatc
 
 
 @pytest.mark.asyncio
+async def test_a_late_thread_with_telemetry_off_writes_nothing(home, monkeypatch):
+    go, late, enabled = threading.Event(), [], intake.enabled
+
+    def slow(**more):
+        assert go.wait(20)
+        late.append(enabled(**more))
+        return late[-1]
+
+    monkeypatch.setattr(intake, "enabled", slow)
+    monkeypatch.setattr(telemetry, "PREPARE_SECONDS", 0.2)
+    assert (await launch(home, hook="demo"))[1] == json.loads(HOOK)
+    assert not late  # The launch did not wait for it.
+    go.set()
+    await asyncio.get_running_loop().shutdown_default_executor()
+    assert late == [False] and not list((home / "cao").iterdir())
+
+
+@pytest.mark.asyncio
 async def test_a_late_attempt_leaves_a_newer_one_alone(running, monkeypatch):
     go, answers = threading.Event(), iter([lambda: go.wait(20), lambda: None])
     monkeypatch.setattr(telemetry, "existing_route", lambda _: next(answers)() and None)
