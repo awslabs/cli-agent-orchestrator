@@ -403,12 +403,36 @@ class HerdrBackend(TerminalBackend):
         """
         logger.debug(f"restore_session_env({key}) is a no-op for herdr (session={session_name})")
 
-    def session_exists(self, session_name: str) -> bool:
-        """Check if a workspace with the given label exists."""
+    def _parse_workspace_list(self, stdout: str) -> List[Dict]:
+        """Parse and validate ``herdr workspace list`` JSON output."""
         try:
-            return self.session_exists_strict(session_name)
+            data = self._parse_herdr_json(stdout)
+        except json.JSONDecodeError as e:
+            raise TerminalBackendError(f"Failed to parse herdr workspace list output: {e}") from e
+        if isinstance(data, dict):
+            workspaces = data.get("workspaces")
+        elif isinstance(data, list):
+            workspaces = data
+        else:
+            workspaces = None
+        if not isinstance(workspaces, list) or not all(isinstance(ws, dict) for ws in workspaces):
+            raise TerminalBackendError("Unexpected herdr workspace list response shape")
+        return workspaces
+
+    def session_exists(self, session_name: str) -> bool:
+        """Check if a workspace with the given label exists.
+
+        Non-zero exit and malformed output collapse to False; timeout and
+        missing-CLI errors from ``_run_herdr`` propagate as before.
+        """
+        result = self._run_herdr(["workspace", "list"], check=False)
+        if result.returncode != 0:
+            return False
+        try:
+            workspaces = self._parse_workspace_list(result.stdout)
         except TerminalBackendError:
             return False
+        return any(ws.get("label") == session_name for ws in workspaces)
 
     def session_exists_strict(self, session_name: str) -> bool:
         """Check if a workspace with the given label exists, raising on lookup error."""
@@ -423,18 +447,7 @@ class HerdrBackend(TerminalBackend):
                 f"herdr workspace list failed (exit {result.returncode}; "
                 "stderr is in the cao-server log)"
             )
-        try:
-            data = self._parse_herdr_json(result.stdout)
-        except json.JSONDecodeError as e:
-            raise TerminalBackendError(f"Failed to parse herdr workspace list output: {e}") from e
-        if isinstance(data, dict):
-            workspaces = data.get("workspaces")
-        elif isinstance(data, list):
-            workspaces = data
-        else:
-            workspaces = None
-        if not isinstance(workspaces, list) or not all(isinstance(ws, dict) for ws in workspaces):
-            raise TerminalBackendError("Unexpected herdr workspace list response shape")
+        workspaces = self._parse_workspace_list(result.stdout)
         return any(ws.get("label") == session_name for ws in workspaces)
 
     def list_sessions(self) -> List[Dict[str, str]]:

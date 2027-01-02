@@ -185,8 +185,8 @@ class TerminalBackend(ABC):
         The default implementation delegates to ``session_exists`` for backends
         that cannot yet make the distinction; those backends therefore retain the
         old lenient, fail-OPEN behavior, and the teardown guarantee is only as
-        strong as this method. HerdrBackend is in that position — tracked as a
-        follow-up.
+        strong as this method. ``HerdrBackend`` overrides this method to raise
+        on lookup failure.
         """
         return self.session_exists(session_name)
 

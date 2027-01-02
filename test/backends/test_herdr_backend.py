@@ -374,6 +374,37 @@ class TestHerdrBackendCommands:
         assert backend.session_exists("cao-test") is False
 
     @patch("subprocess.run")
+    @pytest.mark.parametrize(
+        "exc",
+        [
+            subprocess.TimeoutExpired(cmd=["herdr", "workspace", "list"], timeout=30),
+            FileNotFoundError("herdr"),
+        ],
+        ids=["timeout", "missing-cli"],
+    )
+    def test_session_exists_propagates_timeout_and_missing_cli(self, mock_run, backend, exc):
+        """Lenient session_exists must keep propagating timeout and missing-CLI errors."""
+        mock_run.side_effect = exc
+
+        with pytest.raises(TerminalBackendError):
+            backend.session_exists("cao-test")
+
+    @patch("subprocess.run")
+    @pytest.mark.parametrize(
+        ("workspaces", "expected"),
+        [
+            ([{"label": "cao-test", "workspace_id": "w1"}], True),
+            ([{"label": "other", "workspace_id": "w1"}], False),
+        ],
+        ids=["present", "absent"],
+    )
+    def test_session_exists_strict_bare_list(self, mock_run, backend, workspaces, expected):
+        """session_exists_strict accepts bare top-level JSON workspace lists."""
+        mock_run.return_value = _completed(json.dumps(workspaces))
+
+        assert backend.session_exists_strict("cao-test") is expected
+
+    @patch("subprocess.run")
     def test_session_exists_strict_true_and_false(self, mock_run, backend):
         """session_exists_strict returns True when present and False when absent."""
         mock_run.side_effect = [

@@ -680,19 +680,20 @@ def delete_session(session_name: str, registry: PluginRegistry | None = None) ->
     properties, and is exactly as strong as the weaker one:
 
     * ``kill_session`` returning True only once the session is confirmed gone.
-      TmuxBackend polls; HerdrBackend does not yet (it returns the close
-      subprocess's exit code without a liveness check).
+      TmuxBackend polls; HerdrBackend re-checks via ``session_exists_strict``
+      after ``workspace close`` exits 0.
     * ``session_exists_strict`` distinguishing absence from an unanswerable
       lookup. TmuxBackend does, by classifying a ``list-sessions`` exit status
-      itself (``clients/tmux.py``); the ABC default just delegates to the lenient
-      ``session_exists``, which collapses any error to "absent" and so fails OPEN.
+      itself (``clients/tmux.py``); HerdrBackend does, by checking the
+      ``workspace list`` exit status and response shape. The ABC default just
+      delegates to the lenient ``session_exists``, which collapses any error to
+      "absent" and so fails OPEN.
 
     On a backend with the default strict check, therefore, this teardown is no
     safer than the pre-fix behavior in the lookup-error case — a transient error
-    still reads as "gone" and the rows still get dropped. The tmux path answers
-    False only on positive evidence of absence (its docstring lists the residual
-    holes it cannot close); herdr's does not, and it is not made worse here.
-    Tracked as a follow-up.
+    still reads as "gone" and the rows still get dropped. Both tmux and herdr
+    answer False only on positive evidence of absence (tmux's docstring lists
+    the residual holes it cannot close).
 
     Returns:
         Dict with 'deleted' (list of deleted session names) and 'errors' (list of error dicts).
