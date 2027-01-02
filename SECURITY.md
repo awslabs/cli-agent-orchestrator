@@ -411,6 +411,29 @@ deep documents and `cheerio`.
 At weekly dependency reviews and before releases, check `domutils` advisories against 4.1.2.
 Remove the adapter when `cheerio`, `cheerio-select` and `renderkid` accept `domutils` 4.
 
+#### CAO html-minifier adapter
+
+`@docusaurus/bundler` and `html-webpack-plugin` ask for `html-minifier-terser`.
+No fixed `html-minifier-terser` release exists for GHSA-8hjf-fpv2-qp3w and the seven other
+HTML Minifier advisories of the same set. `html-minifier@5.8.9` fixes all eight.
+
+The docs site installs the private adapter `docusaurus/html-minifier-compat` as
+`html-minifier-terser`, in the same way as `braces-compat`.
+`"html-minifier-terser": "$html-minifier-terser"` overrides every consumer.
+The adapter exports one async `minify(html, options)` that calls `html-minifier@5.8.9`.
+It maps the renamed options `removeScriptTypeAttributes`, `removeStyleLinkTypeAttributes`
+and `sortClassName` to their new names. It adds nothing else.
+
+`html-minifier` 5.8.9 is ESM only and needs Node 22.13 or later. The docs jobs use Node 22.
+`html-webpack-plugin` calls `minify` without `await`, but only in production mode.
+Docusaurus uses that plugin only for the development server, so this call does not occur.
+`docusaurus build` uses the SWC HTML minifier while `future.v4` is on, and the
+adapter only for the Terser fallback.
+`test:dependencies` checks each lockfile consumer, the option map and one minify call.
+
+Remove the adapter when a fixed `html-minifier-terser` release exists, or when
+Docusaurus moves to `html-minifier`.
+
 #### Additional upstream security releases
 
 The lockfiles include these published fixes across all affected toolchains:

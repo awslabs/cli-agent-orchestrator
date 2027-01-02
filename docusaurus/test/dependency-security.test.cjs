@@ -367,3 +367,49 @@ test('cheerio still loads, selects and reads text through the domutils adapter',
   assert.deepEqual($('p').map((_, el) => $(el).text()).get(), ['hi there', 'two']);
   assert.equal($('p:not(#x)').length, 1);
 });
+
+// html-minifier-terser has no fixed release for GHSA-8hjf-fpv2-qp3w and seven other
+// html-minifier advisories. Every copy resolves to the private html-minifier-compat
+// adapter, which runs html-minifier 5.8.9, the first release that fixes all eight.
+test('every html-minifier-terser consumer resolves to the CAO adapter', () => {
+  const consumers = Object.entries(lockPackages)
+    .filter(([key, entry]) => key !== '' && entry.dependencies?.['html-minifier-terser'])
+    .map(([key]) => key);
+  for (const name of ['@docusaurus/bundler', 'html-webpack-plugin']) {
+    assert.ok(consumers.includes(`node_modules/${name}`), name);
+  }
+  for (const key of consumers) {
+    const adapter = readPackage(packageDir('html-minifier-terser', path.join(docsRoot, key)));
+    assert.equal(adapter.name, 'cao-html-minifier-compat', key);
+  }
+  const copies = Object.entries(lockPackages).filter(
+    ([key, entry]) => /(^|\/)node_modules\/html-minifier-terser$/.test(key) && !entry.link,
+  );
+  assert.deepEqual(copies, []);
+  assert.equal(lockPackages['node_modules/html-minifier'].version, '5.8.9');
+});
+
+test('the html-minifier adapter maps renamed options and minifies', async () => {
+  const {minify, mapOptions} = require('html-minifier-terser');
+  assert.deepEqual(
+    mapOptions({
+      removeScriptTypeAttributes: true,
+      removeStyleLinkTypeAttributes: false,
+      sortClassName: false,
+      minifyJS: true,
+    }),
+    {removeDefaultTypeAttributes: true, sortClassNames: false, minifyJS: true},
+  );
+  assert.equal(mapOptions(undefined), undefined);
+  const html = await minify(
+    '<!DOCTYPE html PUBLIC "-//W3C//DTD HTML 4.01//EN"><p  id="a" >hi</p>  ' +
+      '<script type="text/javascript">var  a = 1;</script>',
+    {
+      collapseWhitespace: true,
+      removeScriptTypeAttributes: true,
+      useShortDoctype: true,
+      minifyJS: true,
+    },
+  );
+  assert.equal(html, '<!doctype html><p id="a">hi</p><script>var a=1</script>');
+});
