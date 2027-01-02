@@ -253,9 +253,12 @@ The run page fills the window below the tab row. The Workflows button at its top
 left goes back to the home view. Next to it are the workflow's name and the run's
 state. While the run runs, the state's icon spins and shows how long the run has
 been running, and a hint says Live or Reconnecting. A finished run says
-"Completed in 1 min 12 s", Failed or Cancelled. On the right are Cancel while the
-run is live, Resume for a failed or cancelled run, and More, with Export
-diagnostics, Compare runs and Delete run. When Resume needs a new approval,
+"Completed in 1 min 12 s", Failed or Cancelled, and a run that waits at a gate says
+Awaiting approval. On the right are Cancel while the run is live or waits at a gate,
+Resume for a failed, cancelled or waiting run, and More, with Export
+diagnostics, Compare runs and Delete run. Resume goes past a gate only after someone
+has [approved it](workflow-scripts-authoring-guide.md#stopping-for-a-person-with-gate),
+which this page cannot do. When Resume needs a new approval,
 because the workflow changed since its plan was approved, a prompt under the bar
 offers Approve & resume. A failed run shows its failure detail there too: the last
 step, the failing attempt, the error kind and the terminal.
@@ -271,8 +274,9 @@ and the condition. A step skipped by its condition says so, with the condition, 
 a completed run counts it in "Steps · 3 of 3". A step skipped because its prompt uses
 the answer of a skipped step says that instead. A failed step shows its error kind
 and the first line of its error. If your system asks for reduced motion, the icons stay still,
-and the text still says what each step is doing. Once the run has ended, a last
-node, Result, shows the run's result, its report files and the run comparison.
+and the text still says what each step is doing. Once the run has ended or waits at a
+gate, a last node, Result, shows the run's result, its report files and the run
+comparison. For a run that waits, it says "State: awaiting_approval".
 Under the steps are when the run started, how long it ran, its run id and its
 tier.
 

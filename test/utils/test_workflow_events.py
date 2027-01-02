@@ -128,6 +128,16 @@ def test_run_projection_frame_terminal_by_state():
     assert frame.terminal_state == "cancelled"
 
 
+def test_a_stop_at_a_gate_ends_the_follow():
+    """Issue #641: the script exited, so no later frame comes. A waiting STEP says nothing."""
+    waiting = "awaiting_approval"
+    run, step = parse_sse_frames(
+        _lines(_ev(1, "run.updated", None, waiting), _ev(2, "step.updated", "s1", waiting))
+    )
+    assert run.terminal_state == waiting
+    assert step.terminal_state is None
+
+
 def test_run_event_terminal_regardless_of_state_field():
     """A run.* terminal event is authoritative even if its state field were absent."""
     frame = SseFrame(event="run.failed", data={"step_id": None}, id="8")

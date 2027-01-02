@@ -689,11 +689,16 @@ def test_terminal_run_states_is_one_shared_object_not_a_copy():
     assert api_main._TERMINAL_RUN_STATES is workflow_journal._TERMINAL_RUN_STATES
 
 
-def test_terminal_run_states_membership_is_exactly_the_three_states():
+def test_terminal_run_states_membership_is_exactly_the_four_states():
     """The literal contract, hard-coded rather than read off the constant under
     test — a fixture sourced from the production value would follow a bad edit
     and stay green."""
-    assert set(workflow_journal._TERMINAL_RUN_STATES) == {"completed", "failed", "cancelled"}
+    assert set(workflow_journal._TERMINAL_RUN_STATES) == {
+        "completed",
+        "failed",
+        "cancelled",
+        "awaiting_approval",
+    }
     # "running" and "pending" are NOT terminal: treating either as terminal would
     # close every live follower immediately.
     assert "running" not in workflow_journal._TERMINAL_RUN_STATES

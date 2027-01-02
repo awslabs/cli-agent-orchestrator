@@ -10040,7 +10040,7 @@ async def _follow_run_events(run_id: str, after_seq: Optional[int]) -> AsyncIter
     1. **Durable replay** — read everything after ``after_seq`` and emit events +
        declared gaps interleaved in seq/position order (BR-3/BR-4).
     2. **Terminal-state guard (F-1, BR-5)** — after replay, check ``get_run``; if
-       the run already ended (completed/failed/cancelled), CLOSE rather than enter
+       the run already ended (completed/failed/cancelled) or waits at a gate, CLOSE rather than enter
        live-follow. A run whose terminal event's append was swallowed must not
        leave the follower waiting forever.
     3. **Live-follow** — otherwise TAIL the durable table from the advancing
@@ -10584,7 +10584,7 @@ async def delete_workflow_run_endpoint(
     """Explicitly delete a run and all its retained diagnostic data (FR-11 / NFR-SEC-5).
 
     Invokes U1's ``workflow_journal.delete_run`` cascade — the run row, its per-step
-    projection rows, its events, and its high-water seq row are removed in one
+    projection rows, its events, its gates, and its high-water seq row are removed in one
     connection (U7 does NOT reimplement the cascade). The live ``run_registry`` cache
     entry (a non-authoritative rebuild of the same run, and itself retained
     diagnostic data for NFR-SEC-5) is evicted too, so a subsequent inspect does not
@@ -11156,7 +11156,7 @@ async def cancel_workflow_run_endpoint(
     run_id: str,
     _scopes: List[str] = Depends(require_any_scope(SCOPE_WRITE, SCOPE_ADMIN)),
 ) -> Dict:
-    """Cooperatively cancel a running workflow (FR-5.4, U5 A5).
+    """Cooperatively cancel a running workflow, or a run that waits at a gate (FR-5.4, U5 A5).
 
     Tier dispatch reads the LIVE ``run_registry`` record FIRST (BR-15) —
     ``getattr(record, "tier", "yaml")`` — because cancel's async/sync split is
@@ -11180,7 +11180,10 @@ async def cancel_workflow_run_endpoint(
     from cli_agent_orchestrator.services import script_runner, workflow_journal, workflow_service
 
     record = workflow_service.run_registry.get(run_id)
-    if record is None:
+    # A run at a gate has no process to stop (issue #641), so its live record takes the
+    # journal arm too. Nothing here awaits, so a resume that is being admitted sees the
+    # cancelled row in its own check and is refused.
+    if record is None or getattr(record, "state", None) == RunState.AWAITING_APPROVAL:
         row = workflow_journal.get_run(run_id)
         if row is None:
             raise HTTPException(
@@ -11196,7 +11199,11 @@ async def cancel_workflow_run_endpoint(
                 detail=f"run '{run_id}' is already {row.state}; cannot cancel",
             )
         finished_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-        workflow_journal.update_run_state(run_id, RunState.CANCELLED.value, finished_at)
+        # As in a cancel of a live run: a YAML run has no ``kind``.
+        kind = "cancelled" if row.tier == "script" else None
+        workflow_journal.update_run_state(run_id, RunState.CANCELLED.value, finished_at, kind=kind)
+        if record is not None:
+            record.state, record.finished_at = RunState.CANCELLED, finished_at
         return {"success": True, "run_id": run_id}
 
     if getattr(record, "tier", "yaml") == "script":
@@ -11237,7 +11244,7 @@ async def resume_workflow_run_endpoint(
     body: Optional[ResumeRunRequest] = None,
     _scopes: List[str] = Depends(require_any_scope(SCOPE_WRITE, SCOPE_ADMIN)),
 ) -> Dict:
-    """Resume a crashed/failed run from its durable journal (FR-6.2, N6, U5 A4).
+    """Resume a crashed/failed run, or one that waits at a gate, from its journal (FR-6.2, N6, U5 A4).
 
     Tier dispatch reads the run's **journaled** tier (``RunRow.tier``), NEVER
     by re-resolving a spec (BR-11) — the spec file may have moved/changed

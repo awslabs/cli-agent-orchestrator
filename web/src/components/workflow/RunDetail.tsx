@@ -68,7 +68,7 @@ interface RunDetailProps {
 // journal's set if a run state is ever added. The values are also part of the
 // wire contract (`RunInspection.state`), so a drift here shows up as a live
 // follower that never stops polling a finished run.
-export const TERMINAL_RUN_STATES: ReadonlySet<string> = new Set(['completed', 'failed', 'cancelled'])
+export const TERMINAL_RUN_STATES: ReadonlySet<string> = new Set(['completed', 'failed', 'cancelled', 'awaiting_approval'])
 
 /** How often the detail re-reads a live run's inspection (the list polls every 10s). */
 export const RUN_REFRESH_MS = 5000
@@ -136,6 +136,8 @@ export function RunDetail({ run, allRuns }: RunDetailProps) {
   // and this latches so the stream is not re-opened.
   const [absent, setAbsent] = useState(false)
   const isTerminal = TERMINAL_RUN_STATES.has(effectiveState) || absent
+  // Stopped at a gate: nothing to follow, but the run can still be cancelled or resumed.
+  const isWaiting = effectiveState === 'awaiting_approval' && !absent
   useEventFollow(
     isTerminal ? null : run.run_id,
     {
@@ -291,8 +293,8 @@ export function RunDetail({ run, allRuns }: RunDetailProps) {
         onBack={() => void selectWorkflowRun(null)}
         follow={isTerminal ? null : { on: following, onChange: setFollow }}
         acting={acting}
-        onCancel={isTerminal ? null : act(() => cancelWorkflowRun(run.run_id))}
-        onResume={effectiveState === 'failed' || effectiveState === 'cancelled' ? act(resume) : null}
+        onCancel={isTerminal && !isWaiting ? null : act(() => cancelWorkflowRun(run.run_id))}
+        onResume={isWaiting || effectiveState === 'failed' || effectiveState === 'cancelled' ? act(resume) : null}
         onCompare={() => setSlide('compare')}
       />
 

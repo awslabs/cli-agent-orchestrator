@@ -1544,7 +1544,7 @@ export const api = {
       { method: 'POST' },
     ),
 
-  // Resume a crashed/failed/cancelled run from its durable journal (optional
+  // Resume a crashed/failed/cancelled/waiting run from its durable journal (optional
   // body omitted — default resume-from-last-completed). Drives in the background.
   resumeWorkflowRun: (runId: string) =>
     fetchJSON<WorkflowRunAck>(

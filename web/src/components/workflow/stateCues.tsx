@@ -19,6 +19,7 @@ import {
   XCircle,
   Ban,
   AlertTriangle,
+  Hand,
   type LucideIcon,
 } from 'lucide-react'
 import type { DerivedStepState } from './derivedStepState'
@@ -72,12 +73,22 @@ export const GAP_CUE: StateCue = {
   glyph: '⋯',
 }
 
+/** A run stopped at a gate until a person approves. No step has this state. */
+const AWAITING_APPROVAL_CUE: StateCue = {
+  label: 'Awaiting approval',
+  Icon: Hand,
+  sr: 'awaiting approval',
+  color: 'text-amber-400',
+  glyph: '‖',
+}
+
 export function stepCue(state: DerivedStepState): StateCue {
   return STEP_STATE_CUES[state] ?? STEP_STATE_CUES.pending
 }
 
 /** Map a run-level state string to a step cue (shared taxonomy; safe fallback). */
 export function runCue(state: string): StateCue {
+  if (state === 'awaiting_approval') return AWAITING_APPROVAL_CUE
   const key = (state || '').toLowerCase() as DerivedStepState
   return STEP_STATE_CUES[key] ?? STEP_STATE_CUES.pending
 }
