@@ -1525,10 +1525,9 @@ def _roll_back_creator_window_keeping_peers_locked(
     That decision uses ``session_exists_strict``, never the lenient probe: the
     lenient one turns a lookup error into "absent", which would drop a live
     session's env and leave its workers' later windows without it. A lookup
-    that raises keeps the env. On tmux the strict check raises on a lookup
-    error; on herdr it is the lenient check (``backends/base.py`` default), so
-    there a failed ``workspace list`` still reads as absent. Best-effort, never
-    raises.
+    that raises keeps the env. Both tmux and herdr raise on a lookup error;
+    other backends using the ``backends/base.py`` default fall back to the
+    lenient check. Best-effort, never raises.
     """
     logger.warning(
         "Rollback: session %s has other terminals (%s); removing only the failed "
