@@ -394,9 +394,10 @@ def split_mcp_reference(entry: str) -> Optional[Tuple[str, Optional[str]]]:
     """``@server`` -> ``("server", None)``; ``@server/tool`` -> ``("server", "tool")``.
 
     ``None`` for anything that is not an MCP server reference: a bare tool name,
-    an empty ``@``, or a vocabulary selector such as ``@builtin`` (which names a
-    provider's own built-in set and grants nothing by itself). Both halves may be
-    globs, read with the same case-sensitive ``fnmatchcase`` rule
+    an empty ``@``, a trailing slash with an empty tool part (``@server/``), or
+    a vocabulary selector such as ``@builtin`` (which names a provider's own
+    built-in set and grants nothing by itself). Both halves may be globs, read
+    with the same case-sensitive ``fnmatchcase`` rule
     :func:`granted_mcp_servers` applies to server names.
     """
     if not isinstance(entry, str) or not entry.startswith("@"):
@@ -405,7 +406,7 @@ def split_mcp_reference(entry: str) -> Optional[Tuple[str, Optional[str]]]:
     if not body:
         return None
     server, sep, tool = body.partition("/")
-    if not server or server in _MCP_REF_VOCABULARY:
+    if not server or server in _MCP_REF_VOCABULARY or (sep and not tool):
         return None
     return server, (tool if sep else None)
 
