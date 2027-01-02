@@ -120,10 +120,11 @@ Expect the marker on ephemeral terminal rows only.
 
 ## What usually lies
 
-- Symptom: `/events/history` after a restart lacks the first message an `assign` gave a worker,
-  or shows a message with `orchestration_type: null`. Cause: that first prompt is pasted at launch
-  and never goes through the inbox, so the journal has no row for it; a reply queued without a
-  type has none. Fix: none; it is live only.
+- Symptom: `/events/history` after a restart lacks the first message an `assign` gave a worker
+  or the task message of a `handoff`, or shows a message with `orchestration_type: null`. Cause:
+  that first prompt and that task message are pasted straight into the terminal and never go
+  through the inbox, so the journal has no row for them; a reply queued without a type has none.
+  Fix: none; it is live only.
 - Symptom: a replayed terminal event has `session_name: null`. Cause: no launch record fits the
   event's time (a launch from before records existed, or a pruned one), or a record from an older
   version was saved just after the event and the terminal id was reused within 60 s. It is left

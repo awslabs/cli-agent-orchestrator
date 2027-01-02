@@ -328,7 +328,7 @@ Which kinds survive a restart:
 |---|---|---|
 | `launch` (session or terminal started) | yes | `session.created`, `terminal.created` |
 | `completion` (session or terminal ended) | yes | `session.ended`, `terminal.ended` |
-| `handoff` / `a2a_delegation` (a message pasted) | yes | `message.delivered` or `message.read`, with sender, receiver and type from its `message.queued` row |
+| `handoff` / `a2a_delegation` (a message sent through the inbox and pasted) | yes, inbox messages only | `message.delivered` or `message.read`, with sender, receiver and type from its `message.queued` row |
 | `other`: UI cards (`agent_ui`) and refused components | no, live only | not recorded |
 | `file_mod`, `error` | no | not recorded |
 | Status changes | no, live only | not recorded |
@@ -355,8 +355,9 @@ Things a client can rely on:
   60 seconds, `session_name` is `null` (and a completion's `agent_name` is `null`): it is not
   guessed. A launch that failed to start has its own record and only names its own events.
 - **A message with no queued row** (pruned) is left out. A message an `assign` pastes as a
-  worker's first prompt does not go through the inbox, so it is not in the journal and is not
-  replayed. A message to a terminal shows `orchestration_type: null` when the inbox row had none.
+  worker's first prompt, and the task message of a `handoff`, do not go through the inbox, so
+  they are not in the journal and are not replayed. A message to a terminal shows
+  `orchestration_type: null` when the inbox row had none.
 - **Same 24-hour window** as the ring, and metadata only: no message text.
 - **Journal off** (`CAO_EVENTS_ENABLED=false`) or nothing recorded from before the start:
   the answer is exactly the ring's.
@@ -364,7 +365,9 @@ Things a client can rely on:
   plus `"incomplete": "journal_unreadable"` (HTTP 200), and the server logs a warning. The key is
   absent otherwise.
 
-The AG-UI streams (`/agui/v1/stream`, legacy `/events` replay) still replay from the ring only.
+`/agui/v1/stream` (GET, in both framings, and POST) still replays from the ring only; POST
+replays only when `forwardedProps.cao.since` is given. The legacy `/events` stream is live only
+and replays nothing.
 
 ## See also
 
