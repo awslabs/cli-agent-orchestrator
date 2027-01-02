@@ -838,18 +838,18 @@ def _herdr_app_backend_refusing_keys(
     monkeypatch.setattr(terminal_service, "get_backend", lambda: backend)
 
 
-@pytest.mark.parametrize("how", ["bad key name", "request never written"])
+@pytest.mark.parametrize("how", ["bad key name", "terminal gone", "request never written"])
 def test_a_key_the_herdr_core_did_not_type_leaves_no_note(
     store: _Store, wired: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, how: str
 ) -> None:
     """Through the real backend: what it says typed nothing must leave no note (issue #1768)."""
     from cli_agent_orchestrator.clients.hc_rpc import HcNotSentError, HcRpcError
 
-    error = (
-        HcRpcError("invalid_params", "terminal.keys: unknown key")
-        if how == "bad key name"
-        else HcNotSentError("herdr-core unreachable for terminal.keys")
-    )
+    error: Exception = {
+        "bad key name": HcRpcError("invalid_params", "terminal.keys: unknown key"),
+        "terminal gone": HcRpcError("not_found", "no terminal"),
+        "request never written": HcNotSentError("herdr-core unreachable for terminal.keys"),
+    }[how]
     _herdr_app_backend_refusing_keys(wired, monkeypatch, error)
     _status(WAITING, 10)
     with pytest.raises(InputNotSentError):
@@ -859,13 +859,18 @@ def test_a_key_the_herdr_core_did_not_type_leaves_no_note(
     assert store.rows()[0][3:5] == ("answered", "terminal")
 
 
-@pytest.mark.parametrize("how", ["other kind", "timeout"])
+@pytest.mark.parametrize("how", ["unavailable", "other kind", "timeout"])
 def test_a_key_the_herdr_core_may_have_typed_keeps_its_note(
     store: _Store, wired: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, how: str
 ) -> None:
+    """``unavailable`` is pinned here: it is known for terminal.send, not for terminal.keys."""
     from cli_agent_orchestrator.clients.hc_rpc import HcRpcError
 
-    error = HcRpcError("internal", "input.rs failed") if how == "other kind" else TimeoutError()
+    error: Exception = {
+        "unavailable": HcRpcError("unavailable", "terminal.keys unavailable"),
+        "other kind": HcRpcError("internal", "input.rs failed"),
+        "timeout": TimeoutError(),
+    }[how]
     _herdr_app_backend_refusing_keys(wired, monkeypatch, error)
     _status(WAITING, 10)
     with pytest.raises(type(error)):

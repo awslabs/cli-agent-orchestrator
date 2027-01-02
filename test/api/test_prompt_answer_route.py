@@ -874,7 +874,10 @@ def test_possible_partial_send_is_typed_500_and_spends_generation(client):
     [
         # The key types nothing: the same prompt can be answered again.
         ("invalid_params", 200),
-        # It may have been typed: the answer counts as spent.
+        ("not_found", 200),
+        # It may have been typed (``unavailable`` is known only for terminal.send): the answer
+        # counts as spent.
+        ("unavailable", 409),
         ("internal", 409),
     ],
 )

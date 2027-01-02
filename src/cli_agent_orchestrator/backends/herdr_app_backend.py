@@ -62,11 +62,12 @@ WAITING_MAX = 999
 # comment above INPUT_TIMEOUT_S), and bad parameters are rejected before
 # input.rs types. A missing terminal has nothing to type into.
 _NOTHING_TYPED_KINDS = frozenset({"unavailable", "invalid_params", "not_found"})
-# The same for terminal.keys with one key: only a key name hc rejects (invalid_params) is known
-# to type nothing (docs/herdr-app.md, and the comment in send_keys). `unavailable` is described
-# above for terminal.send alone, and `not_found` is not known for keys, so a key that meets
-# either keeps its note as one that may have been typed.
-_KEYS_NOTHING_TYPED_KINDS = frozenset({"invalid_params"})
+# The same for terminal.keys with one key: a key name hc rejects (invalid_params) types nothing
+# (docs/herdr-app.md, and the comment in send_keys), and a missing terminal (not_found) has
+# nothing to type into. `unavailable` is left out on purpose: it is described above for
+# terminal.send only, and nothing here shows it for terminal.keys, so a key that meets it keeps
+# its note as one that may have been typed.
+_KEYS_NOTHING_TYPED_KINDS = frozenset({"invalid_params", "not_found"})
 # herdr-core types terminal.send and terminal.keys only once 3 s have passed
 # since a person's last key in that terminal (HC_QUIET_MS; no wait if nobody
 # typed), and terminal.send also waits for their unfinished draft (up to 60 s

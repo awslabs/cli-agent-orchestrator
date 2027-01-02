@@ -359,12 +359,14 @@ class TestInputNotSent:
 
     # --- send_special_key: the same mapping, for the one-key terminal.keys call ---
 
-    def test_key_rejected_as_a_bad_key_name_is_not_sent(
-        self, backend, hc, two_windows, monkeypatch
+    @pytest.mark.parametrize("kind", ["invalid_params", "not_found"])
+    def test_key_refused_before_typing_is_not_sent(
+        self, backend, hc, two_windows, monkeypatch, kind
     ):
+        """A key name hc rejects, or a terminal that is gone, types nothing."""
         from cli_agent_orchestrator.clients.hc_rpc import HcRpcError
 
-        cause = HcRpcError("invalid_params", "terminal.keys: unknown key")
+        cause = HcRpcError(kind, "terminal.keys refused")
         _fail_keys_with(hc, monkeypatch, cause)
         with pytest.raises(self._not_sent()) as raised:
             backend.send_special_key("cao-a", "w1", "Enter")
@@ -392,11 +394,16 @@ class TestInputNotSent:
         assert not isinstance(raised.value, self._not_sent())
         assert hc.calls_to("terminal.keys") == []
 
-    @pytest.mark.parametrize("kind", ["unavailable", "not_found", "internal"])
+    @pytest.mark.parametrize("kind", ["unavailable", "internal"])
     def test_key_error_of_another_kind_is_not_not_sent(
         self, backend, hc, two_windows, monkeypatch, kind
     ):
-        """Only a kind known to type nothing for a key maps; the rest may have been typed."""
+        """Only a kind known to type nothing for a key maps; the rest may have been typed.
+
+        ``unavailable`` is pinned here on purpose: herdr-core is known to give it for
+        ``terminal.send`` (a send that waits on a fresh terminal), and nothing shows it for
+        ``terminal.keys``. Mapping it is a decision for whoever can check herdr-core.
+        """
         from cli_agent_orchestrator.clients.hc_rpc import HcRpcError
 
         cause = HcRpcError(kind, "terminal.keys failed")
