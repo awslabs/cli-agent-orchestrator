@@ -7,6 +7,7 @@ import math
 import os
 import secrets
 import stat
+import time
 from collections.abc import Collection, Iterable, Iterator, Mapping
 from contextlib import ExitStack, contextmanager, suppress
 from datetime import datetime, timedelta, timezone
@@ -61,6 +62,8 @@ ACCOUNT_ENV_VARS: dict[str, tuple[str, ...]] = {
 }
 MAX_FILE_BYTES = 1024 * 1024
 KEEP_FILE_BYTES = 512 * 1024
+LOCK_TIMEOUT_SECONDS = 2.0
+_LOCK_RETRY_SECONDS = 0.01
 _READ_CHUNK_BYTES = 8192
 _HEX_CHARS = frozenset("0123456789abcdef")
 
@@ -210,6 +213,20 @@ def _check_regular(fd: int, label: str) -> None:
         raise OSError(f"{label} is not a regular file")
 
 
+def _flock_bounded(fd: int, operation: int) -> None:
+    """Acquire a file lock with ``LOCK_NB`` retries up to ``LOCK_TIMEOUT_SECONDS``."""
+    deadline = time.monotonic() + LOCK_TIMEOUT_SECONDS
+    while True:
+        try:
+            fcntl.flock(fd, operation | fcntl.LOCK_NB)
+            return
+        except BlockingIOError:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise
+            time.sleep(min(_LOCK_RETRY_SECONDS, remaining))
+
+
 @contextmanager
 def _locked(target: Path, *, write: bool) -> Iterator[tuple[BinaryIO, int]]:
     """Lock the sidecar lock file and open ``target`` inside a pinned directory."""
@@ -233,7 +250,7 @@ def _locked(target: Path, *, write: bool) -> Iterator[tuple[BinaryIO, int]]:
             stack.callback(os.close, lock_fd)
             _check_regular(lock_fd, "history lock path")
             os.fchmod(lock_fd, 0o600)
-            fcntl.flock(lock_fd, fcntl.LOCK_EX)
+            _flock_bounded(lock_fd, fcntl.LOCK_EX)
         else:
             try:
                 lock_fd = os.open(
@@ -244,7 +261,7 @@ def _locked(target: Path, *, write: bool) -> Iterator[tuple[BinaryIO, int]]:
             else:
                 stack.callback(os.close, lock_fd)
                 _check_regular(lock_fd, "history lock path")
-                fcntl.flock(lock_fd, fcntl.LOCK_SH)
+                _flock_bounded(lock_fd, fcntl.LOCK_SH)
         # A FIFO must not block either reader or writer before the regular-file check.
         flags = (os.O_RDWR | os.O_CREAT if write else os.O_RDONLY) | os.O_NONBLOCK
         fd = os.open(target.name, flags | os.O_NOFOLLOW, 0o600, dir_fd=parent)
@@ -253,7 +270,7 @@ def _locked(target: Path, *, write: bool) -> Iterator[tuple[BinaryIO, int]]:
         if write:
             os.fchmod(fd, 0o600)
         elif lock_fd is None:
-            fcntl.flock(fd, fcntl.LOCK_SH)
+            _flock_bounded(fd, fcntl.LOCK_SH)
         with os.fdopen(fd, "r+b" if write else "rb", closefd=False) as stream:
             yield stream, parent
 

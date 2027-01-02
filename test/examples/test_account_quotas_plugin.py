@@ -6,12 +6,13 @@ import json
 import os
 import shlex
 import stat
+import time
 import tomllib
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from importlib.metadata import EntryPoint
 from pathlib import Path
-from threading import Barrier, get_ident
+from threading import Barrier, Thread, get_ident
 from unittest.mock import Mock
 
 import pytest
@@ -641,7 +642,10 @@ def test_private_history(history, tmp_path, monkeypatch):
         path.chmod(0o644)
         lock_path.chmod(0o644)
         path.parent.chmod(0o755)
-    assert [c.args[1] for c in lock.call_args_list] == [fcntl.LOCK_EX, fcntl.LOCK_SH] * 2
+    assert [c.args[1] for c in lock.call_args_list] == [
+        fcntl.LOCK_EX | fcntl.LOCK_NB,
+        fcntl.LOCK_SH | fcntl.LOCK_NB,
+    ] * 2
 
 
 def test_history_rejects_unsafe_paths(history, tmp_path):
@@ -945,6 +949,77 @@ def test_concurrent_appends(history, tmp_path):
         list(pool.map(write, range(barrier.parties)))
     lines = path.read_bytes().splitlines()
     assert sorted(history.from_json(s).held_resets for s in lines) == list(range(barrier.parties))
+
+
+def test_history_lock_timeout_and_retry(history, tmp_path, monkeypatch):
+    """Bound stalled sidecar lock waits and succeed when the lock frees in time."""
+    monkeypatch.setattr(history, "LOCK_TIMEOUT_SECONDS", 0.05)
+    path = tmp_path / "readings.jsonl"
+    acc = history.Account(**READING)
+    history.append([acc], path)
+    holder: int | None = os.open(path.with_name("readings.jsonl.lock"), os.O_RDWR)
+    try:
+        fcntl.flock(holder, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        with pytest.raises(BlockingIOError):
+            history.load_fresh(timedelta(minutes=5), NOW, path)
+        with pytest.raises(BlockingIOError):
+            history.append([acc], path)
+
+        monkeypatch.setattr(history, "LOCK_TIMEOUT_SECONDS", 1.0)
+        fd_to_close = holder
+        holder = None
+
+        def release_later():
+            """Release the exclusive lock after a short delay."""
+            time.sleep(0.03)
+            os.close(fd_to_close)
+
+        releaser = Thread(target=release_later)
+        releaser.start()
+        try:
+            assert history.load_fresh(timedelta(minutes=5), NOW, path) == {"codex": acc}
+        finally:
+            releaser.join(timeout=2)
+    finally:
+        if holder is not None:
+            os.close(holder)
+
+
+def test_history_fallback_lock_on_data_file(history, tmp_path, monkeypatch):
+    """Bound the reader fallback lock when no sidecar lock file exists."""
+    monkeypatch.setattr(history, "LOCK_TIMEOUT_SECONDS", 0.05)
+    path = tmp_path / "readings.jsonl"
+    acc = history.Account(**READING)
+    path.write_bytes(history.to_json(acc) + b"\n")
+    holder = os.open(path, os.O_RDWR)
+    try:
+        fcntl.flock(holder, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        with pytest.raises(BlockingIOError):
+            history.load_fresh(timedelta(minutes=5), NOW, path)
+    finally:
+        os.close(holder)
+
+
+@pytest.mark.asyncio
+async def test_stalled_history_lock_falls_back(server, fake, history, monkeypatch, caplog):
+    """Fall back to live CLI reads when another process holds the history lock."""
+    monkeypatch.setattr(history, "LOCK_TIMEOUT_SECONDS", 0.05)
+    path = history.history_path()
+    history.append([history.Account(**READING)], path)
+    holder = os.open(path.with_name("readings.jsonl.lock"), os.O_RDWR)
+    try:
+        fcntl.flock(holder, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        fake("claude", *claude(SESSION))
+        result = await call(server)
+    finally:
+        os.close(holder)
+    assert result["claude_code"]["quotas"]
+    logs = [r for r in caplog.records if r.name == "cao_account_quotas.plugin"]
+    assert {r.getMessage() for r in logs} == {
+        "quota history read failed: BlockingIOError",
+        "quota history write failed: BlockingIOError",
+    }
+    assert all(not r.exc_info and str(path) not in r.getMessage() for r in logs)
 
 
 def test_window_minutes(monkeypatch):
