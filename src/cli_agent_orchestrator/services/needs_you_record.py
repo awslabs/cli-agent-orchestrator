@@ -17,7 +17,8 @@ records a status change, opens a row when a terminal starts waiting and closes i
 recorded status that shows the wait is over (:func:`record_question_status`). ``unknown`` shows
 nothing, so it leaves the row open. An ``error`` or a deleted terminal closes it as ``ended``, which
 is not an answer. ``closed_via`` is ``answer`` when CAO itself sent input during the wait
-(:func:`note_send`) and ``terminal`` when it did not. CAO doesn't read what someone types in the
+(:func:`note_send`; a send that failed after it may have typed counts) and ``terminal`` when it did
+not. CAO doesn't read what someone types in the
 pane or in the web UI's live terminal, so ``terminal`` means "no CAO send was seen", and
 ``closed_at`` is when the status changed. The note of a send is kept in memory, so an answer sent
 just before a server restart can read ``terminal``. So can input that a provider sends by itself
@@ -43,8 +44,9 @@ import threading
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Dict, FrozenSet, Iterator, List, Optional, Tuple
+from typing import Dict, FrozenSet, Iterator, List, Optional, Tuple, Type
 
+from cli_agent_orchestrator.backends.base import InputNotSentError, TerminalNotFoundError
 from cli_agent_orchestrator.models.terminal import TerminalStatus
 from cli_agent_orchestrator.services import event_store
 
@@ -74,6 +76,10 @@ SOURCE_STATUS = "status"
 _KEYS_THAT_ANSWER_NOTHING: FrozenSet[str] = frozenset(
     {"Up", "Down", "Left", "Right", "Tab", "BTab", "C-u", "C-c", "C-d"}
 )
+
+# What a backend raises when it proves that nothing was typed. Any other failure of a send may have
+# typed some or all of the text, and the agent can act on it, so the send still counts.
+NOTHING_TYPED: Tuple[Type[BaseException], ...] = (InputNotSentError, TerminalNotFoundError)
 
 # When CAO last sent input to each terminal, for ``closed_via``. In memory only. A few are kept,
 # because a status row can be written after CAO has already sent the next message.
@@ -385,10 +391,18 @@ def _now() -> datetime:
     return datetime.now(timezone.utc)
 
 
+def _key_name(key: str) -> str:
+    """``key`` with a Ctrl letter in lower case, as tmux reads it (``/key`` accepts ``C-C``)."""
+    if len(key) == 3 and key.startswith("C-") and key[2].isalpha():
+        return "C-" + key[2].lower()
+    return key
+
+
 def note_send(terminal_id: str, key: Optional[str] = None) -> Optional[datetime]:
     """Note that CAO is about to send input to ``terminal_id``.
 
-    Pass the result to :func:`drop_send` if the send fails.
+    Pass the result to :func:`drop_send` if the send failed with nothing typed
+    (:data:`NOTHING_TYPED`). A send that failed after it may have typed keeps its note.
 
     Call it after the last check that can refuse or hold the send, because a refused send types
     nothing and must leave no note. Call it before anything that can record a status change: the
@@ -397,7 +411,7 @@ def note_send(terminal_id: str, key: Optional[str] = None) -> Optional[datetime]
     the tmux key name of a special key; one that answers nothing (it moves the cursor, or
     interrupts) is not noted and gives ``None``.
     """
-    if key in _KEYS_THAT_ANSWER_NOTHING:
+    if key is not None and _key_name(key) in _KEYS_THAT_ANSWER_NOTHING:
         return None
     sent = _now()
     with _sends_lock:
@@ -406,7 +420,7 @@ def note_send(terminal_id: str, key: Optional[str] = None) -> Optional[datetime]
 
 
 def drop_send(terminal_id: str, sent: Optional[datetime]) -> None:
-    """Take back the note of a send that failed, and only that one."""
+    """Take back the note of a send that typed nothing, and only that one."""
     with _sends_lock:
         notes = _sends.get(terminal_id, [])
         # By identity: an overlapping send can carry an equal time.
@@ -419,11 +433,14 @@ def drop_send(terminal_id: str, sent: Optional[datetime]) -> None:
 
 @contextmanager
 def sending(terminal_id: str, key: Optional[str] = None) -> Iterator[None]:
-    """:func:`note_send` around a send, with the note dropped if the send raises."""
+    """:func:`note_send` around a send, with the note dropped if the send proves nothing was typed.
+
+    Any other failure may have typed some or all of the key or text, so the note stays.
+    """
     sent = note_send(terminal_id, key)
     try:
         yield
-    except BaseException:
+    except NOTHING_TYPED:
         drop_send(terminal_id, sent)
         raise
 

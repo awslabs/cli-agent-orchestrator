@@ -19,7 +19,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 from cli_agent_orchestrator import constants
-from cli_agent_orchestrator.backends.base import InputNotSentError
+from cli_agent_orchestrator.backends.base import InputNotSentError, TerminalNotFoundError
 from cli_agent_orchestrator.clients import database
 from cli_agent_orchestrator.models.inbox import OrchestrationType
 from cli_agent_orchestrator.models.terminal import (
@@ -209,14 +209,32 @@ def test_input_sent_before_the_question_is_not_its_answer(
     assert store.rows()[0][4] == "terminal"
 
 
-def test_a_failed_send_is_not_an_answer(store: _Store, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize(
+    "error", [InputNotSentError("not written"), TerminalNotFoundError("no pane")]
+)
+def test_a_send_that_typed_nothing_is_not_an_answer(
+    store: _Store, monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> None:
+    _status(WAITING, 10)
+    monkeypatch.setattr(needs_you_record, "_now", lambda: _at(15))
+    with pytest.raises(type(error)):
+        with needs_you_record.sending(TID):
+            raise error
+    _status("processing", 20)
+    assert store.rows()[0][4] == "terminal"
+
+
+def test_a_send_that_failed_after_it_may_have_typed_is_an_answer(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The text may be in the pane and the agent may act on it: CAO did send."""
     _status(WAITING, 10)
     monkeypatch.setattr(needs_you_record, "_now", lambda: _at(15))
     with pytest.raises(RuntimeError):
         with needs_you_record.sending(TID):
-            raise RuntimeError("tmux is gone")
+            raise RuntimeError("tmux timed out")
     _status("processing", 20)
-    assert store.rows()[0][4] == "terminal"
+    assert store.rows()[0][4] == "answer"
 
 
 def test_a_failed_send_keeps_the_note_of_an_earlier_good_one(
@@ -226,9 +244,9 @@ def test_a_failed_send_keeps_the_note_of_an_earlier_good_one(
     monkeypatch.setattr(needs_you_record, "_now", lambda: _at(15))
     with needs_you_record.sending(TID):
         pass
-    with pytest.raises(RuntimeError):
+    with pytest.raises(InputNotSentError):
         with needs_you_record.sending(TID):
-            raise RuntimeError("tmux is gone")
+            raise InputNotSentError("not written")
     _status("processing", 20)
     assert store.rows()[0][4] == "answer"
 
@@ -236,7 +254,9 @@ def test_a_failed_send_keeps_the_note_of_an_earlier_good_one(
 @pytest.mark.parametrize(
     "key, via",
     [("Enter", "answer"), ("y", "answer"), ("Escape", "answer"), ("Down", "terminal")]
-    + [(key, "terminal") for key in ("Up", "Left", "Right", "Tab", "BTab", "C-u", "C-c", "C-d")],
+    + [(key, "terminal") for key in ("Up", "Left", "Right", "Tab", "BTab", "C-u", "C-c", "C-d")]
+    # /key accepts a capital letter and tmux reads C-C as C-c, so these are the same keys.
+    + [(key, "terminal") for key in ("C-U", "C-C", "C-D")],
 )
 def test_a_key_sent_by_cao_answers_unless_it_moves_the_cursor_or_interrupts(
     store: _Store, monkeypatch: pytest.MonkeyPatch, key: str, via: str
@@ -300,18 +320,29 @@ def test_a_send_that_marks_the_agent_working_first_is_still_an_answer(
     assert store.rows()[0][3:5] == ("answered", "answer")
 
 
-def test_a_failed_paste_is_not_an_answer(store: _Store, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize(
+    "error, via",
+    [
+        (InputNotSentError("not written"), "terminal"),
+        (RuntimeError("tmux timed out"), "answer"),
+    ],
+    ids=["typed-nothing", "may-have-typed"],
+)
+def test_a_failed_paste_is_an_answer_only_if_it_may_have_typed(
+    store: _Store, monkeypatch: pytest.MonkeyPatch, error: Exception, via: str
+) -> None:
+    monkeypatch.setattr(needs_you_record, "_now", lambda: _at(15))
     backend = MagicMock()
-    backend.send_keys.side_effect = RuntimeError("tmux is gone")
+    backend.send_keys.side_effect = error
     monkeypatch.setattr(terminal_service, "get_backend", lambda: backend)
     monkeypatch.setattr(terminal_service, "status_monitor", MagicMock())
     monkeypatch.setattr(terminal_service, "terminal_input_refusal", lambda *a, **k: None)
     monkeypatch.setattr(terminal_service.provider_manager, "get_provider", lambda *a, **k: None)
     _status(WAITING, 10)
-    with pytest.raises(RuntimeError):
+    with pytest.raises(type(error)):
         terminal_service.dispatch_input(TID, "yes")
-    database.record_launch_status_event(TID, "processing")
-    assert store.rows()[0][4] == "terminal"
+    _status("processing", 20)
+    assert store.rows()[0][4] == via
 
 
 def test_a_failed_send_does_not_erase_a_send_that_overlapped_it(
@@ -319,11 +350,11 @@ def test_a_failed_send_does_not_erase_a_send_that_overlapped_it(
 ) -> None:
     _status(WAITING, 10)
     monkeypatch.setattr(needs_you_record, "_now", lambda: _at(15))
-    with pytest.raises(RuntimeError):
+    with pytest.raises(InputNotSentError):
         with needs_you_record.sending(TID):
             with needs_you_record.sending(TID):
                 pass
-            raise RuntimeError("tmux is gone")
+            raise InputNotSentError("not written")
     _status("processing", 20)
     assert store.rows()[0][4] == "answer"
 
@@ -625,10 +656,10 @@ def test_a_paste_into_a_terminal_with_no_row_leaves_no_note(wired: SimpleNamespa
         "arming the monitor",
         "the provider's bookkeeping",
         "the backend saying nothing was typed",
-        "the backend failing mid-send",
+        "the backend finding no pane",
     ],
 )
-def test_a_paste_that_fails_before_or_in_the_send_leaves_no_note(
+def test_a_paste_that_typed_nothing_leaves_no_note(
     store: _Store, wired: SimpleNamespace, fault: str
 ) -> None:
     boom = RuntimeError("tmux is gone")
@@ -639,13 +670,26 @@ def test_a_paste_that_fails_before_or_in_the_send_leaves_no_note(
     elif fault == "the backend saying nothing was typed":
         wired.backend.send_keys.side_effect = InputNotSentError("not written")
     else:
-        wired.backend.send_keys.side_effect = boom
+        wired.backend.send_keys.side_effect = TerminalNotFoundError("no pane")
     _status(WAITING, 10)
     with pytest.raises(Exception):
         terminal_service.dispatch_input(TID, "yes")
     assert needs_you_record._sends == {}
     _status("processing", 20)
     assert store.rows()[0][4] == "terminal"
+
+
+def test_a_paste_that_failed_in_the_send_keeps_its_note(
+    store: _Store, wired: SimpleNamespace
+) -> None:
+    """A timeout or a broken pipe after the paste went out: the text may be in the pane."""
+    wired.backend.send_keys.side_effect = RuntimeError("tmux timed out")
+    _status(WAITING, 10)
+    with pytest.raises(RuntimeError):
+        terminal_service.dispatch_input(TID, "yes")
+    assert len(needs_you_record._sends[TID]) == 1
+    _status("processing", 20)
+    assert store.rows()[0][3:5] == ("answered", "answer")
 
 
 def test_a_failure_after_the_paste_was_sent_keeps_its_note(
@@ -709,13 +753,40 @@ def test_a_key_for_a_terminal_with_no_row_leaves_no_note(wired: SimpleNamespace)
     assert needs_you_record._sends == {}
 
 
-def test_a_key_the_backend_failed_to_send_leaves_no_note(
+@pytest.mark.parametrize(
+    "error", [InputNotSentError("not written"), TerminalNotFoundError("no pane")]
+)
+def test_a_key_that_typed_nothing_leaves_no_note(
+    store: _Store, wired: SimpleNamespace, error: Exception
+) -> None:
+    wired.backend.send_special_key.side_effect = error
+    _status(WAITING, 10)
+    with pytest.raises(type(error)):
+        terminal_service.send_special_key(TID, "Enter")
+    assert needs_you_record._sends == {}
+    _status("processing", 20)
+    assert store.rows()[0][3:5] == ("answered", "terminal")
+
+
+def test_a_key_that_failed_in_the_send_keeps_its_note(
     store: _Store, wired: SimpleNamespace
 ) -> None:
-    wired.backend.send_special_key.side_effect = RuntimeError("tmux is gone")
+    wired.backend.send_special_key.side_effect = RuntimeError("tmux timed out")
     _status(WAITING, 10)
     with pytest.raises(RuntimeError):
         terminal_service.send_special_key(TID, "Enter")
+    assert len(needs_you_record._sends[TID]) == 1
+    _status("processing", 20)
+    assert store.rows()[0][3:5] == ("answered", "answer")
+
+
+def test_an_interrupt_that_failed_in_the_send_is_still_no_answer(
+    store: _Store, wired: SimpleNamespace
+) -> None:
+    wired.backend.send_special_key.side_effect = RuntimeError("tmux timed out")
+    _status(WAITING, 10)
+    with pytest.raises(RuntimeError):
+        terminal_service.send_special_key(TID, "C-C")
     assert needs_you_record._sends == {}
 
 

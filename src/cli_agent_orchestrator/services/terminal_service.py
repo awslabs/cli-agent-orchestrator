@@ -8639,8 +8639,8 @@ def dispatch_input(
         #
         # Noted first of all: marking PROCESSING can close the needs-you record of the question
         # this message answers, and the record says whether CAO sent the answer (#1768). After
-        # every refusal above, so a refused or held send leaves no note; a failure below takes it
-        # back in the handler.
+        # every refusal above, so a refused or held send leaves no note; a failure below that typed
+        # nothing takes it back in the handler.
         send_note = needs_you_record.note_send(terminal_id)
         mark_first = False
         if provider is not None and (
@@ -8781,7 +8781,9 @@ def dispatch_input(
         return dispatch_boundary
 
     except Exception as e:
-        if send_note is not None:
+        # A failure before the send, or one that proves nothing was typed, takes the note back.
+        # One in the send that may have typed keeps it: the agent can act on the text (#1768).
+        if send_note is not None and (not sending or isinstance(e, needs_you_record.NOTHING_TYPED)):
             needs_you_record.drop_send(terminal_id, send_note)
         # ERROR, except for a pane-check hold whose episode was already logged
         # at ERROR once (#896): the inbox retries it for as long as the dialog

@@ -64,7 +64,8 @@ alone, and an open item is still found by reading the table.
 
 Both events use `subject_type` `needs_you`, with `subject_id` the record's row id as a string and
 `correlation_id` the item's id, so `GET /journal?correlation_id=<plan id>` returns every record
-for one plan, and a terminal id every wait of that terminal. The payload holds metadata only,
+for one plan, and `GET /journal?correlation_id=<terminal id>` returns every wait of that terminal.
+The payload holds metadata only,
 never a prompt, answer, plan title, workflow name or other free text:
 
 - `needs_you.opened`: `kind` (`plan_approval` or `worker_question`), `item_id` (the plan id or the
@@ -78,13 +79,14 @@ never a prompt, answer, plan title, workflow name or other free text:
 | `kind` | `outcome` | `closed_via` | When |
 |---|---|---|---|
 | `plan_approval` | `approved` | `approve` | The plan was approved; `closed_at` is the approval time. |
-| `worker_question` | `answered` | `answer` | The wait ended after CAO typed into the terminal during it: the web UI's answer buttons, `answer_user_prompt`, an AG-UI approval, `/input`, `/key`, or an inbox message. Text counts. A key counts unless it only moves the cursor (`Up`, `Down`, `Left`, `Right`, `Tab`, `BTab`), clears the line (`C-u`) or interrupts (`C-c`, `C-d`). Input that CAO held back or refused, such as an inbox message that waits while a person types, is not a send. |
-| `worker_question` | `answered` | `terminal` | The wait ended and CAO had typed no such input. Usually someone typed in the terminal, or in the web UI's live terminal. A provider that accepts its own start-up dialog while it starts (a trust or consent prompt) reads the same. |
+| `worker_question` | `answered` | `answer` | The wait ended after CAO typed into the terminal during it: the web UI's answer buttons, `answer_user_prompt`, an AG-UI approval, `/input`, `/key`, or an inbox message. Text counts. A key counts unless it only moves the cursor (`Up`, `Down`, `Left`, `Right`, `Tab`, `BTab`), clears the line (`C-u`) or interrupts (`C-c`, `C-d`; `C-C` and `C-D` are the same keys). Input that CAO held back or refused, such as an inbox message that waits while a person types, is not a send. A send that failed after it may have typed counts; one that failed with nothing typed does not. |
+| `worker_question` | `answered` | `terminal` | The wait ended and CAO had typed no such input. Usually someone typed in the terminal, or in the web UI's live terminal. A provider that accepts its own start-up dialog while it starts (a trust or consent prompt) reads the same. So does a `C-c` or `C-d` that CAO sends (`/key`, the interrupt tool) and that ends the wait: it is not an answer, but the row says `answered` and `terminal`. |
 | `worker_question` | `ended` | `error` | The terminal went to `error`. Not an answer. |
-| `worker_question` | `ended` | `delete` | The terminal was deleted. Not an answer. |
+| `worker_question` | `ended` | `delete` | The terminal was deleted. Not an answer. A row still open when the server stopped, or whose close failed, is closed at the next database start-up step, and `closed_at` is then that step's time, which can be long after the delete. |
 
 For a question, `raised_at` and `closed_at` are when CAO saw the status change, so an answer typed
-in the terminal is dated a little late. A status of `unknown` proves nothing and leaves the row
+in the terminal is dated a little late. The exception is a `delete` close made by the start-up step
+(see the table), which carries that step's time. A status of `unknown` proves nothing and leaves the row
 open.
 One row is one unbroken wait: if an answer leads straight to another question, with no other status
 in between, both are in one row. A dialog that the terminal's status does not report, and that only

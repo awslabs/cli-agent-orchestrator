@@ -308,7 +308,15 @@ port 9889 at the socket boundary;
   that a provider answers by itself in `initialize` (Claude Code, Codex, Copilot, Kimi, Kiro,
   Qwen, Antigravity): it types through the backend directly, so it is not noted, and that row says
   `terminal` although CAO answered. Input that CAO holds or refuses (the inbox waiting while a
-  person types, a pane-check hold, a bare shell) types nothing and leaves no note.
+  person types, a pane-check hold, a bare shell) types nothing and leaves no note. A send that
+  failed after it may have typed keeps its note; only a failure that proves nothing was typed
+  (`InputNotSentError`, `TerminalNotFoundError`) drops it. A `C-c` or `C-d` (also `C-C`, `C-D`) that
+  CAO sends through `/key` or the interrupt tool is never noted, so if it ends the wait the row
+  reads `answered` and `terminal`, not `ended`.
+- **A `delete` close can be late.** A `worker_question` row that was still open when the server
+  stopped, or whose close failed, is closed at the next database start-up step, and its `closed_at`
+  is that step's time. A wait time computed from it can be too long
+  (`clients/database.py` `_migrate_needs_you_record`).
 - **A dialog that status doesn't report has no `worker_question` row.** Only a status of
   `waiting_user_answer` opens a row. A dialog that the native-status pane check finds while the
   status reads something else (`services/terminal_service.py` `_check_pane_for_unreported_dialog`)
