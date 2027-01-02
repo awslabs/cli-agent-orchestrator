@@ -2,6 +2,7 @@
 
 import asyncio
 import contextvars
+import inspect
 import json
 import logging
 import os
@@ -48,6 +49,7 @@ from cli_agent_orchestrator.security.mcp_tool_gate import (
     install_allowlist_middleware,
     missing_grant_denial,
 )
+from cli_agent_orchestrator.services.memory_card import NEXT_STEP, memory_cards
 from cli_agent_orchestrator.services.memory_service import (
     MEMORY_DISABLED_MESSAGE,
     MemoryAmbiguousScopeError,
@@ -67,8 +69,12 @@ from cli_agent_orchestrator.services.prompt_answer_service import (
 from cli_agent_orchestrator.services.settings_service import (
     is_backlog_mcp_enabled,
     is_tasks_enabled,
+    memory_recall_default_detail,
 )
-from cli_agent_orchestrator.utils.caller_tools import caller_terminal_context
+from cli_agent_orchestrator.utils.caller_tools import (
+    caller_has_memory_get,
+    caller_terminal_context,
+)
 from cli_agent_orchestrator.utils.ephemeral_capabilities import ephemeral_providers
 from cli_agent_orchestrator.utils.orchestration import (
     ENABLE_SENDER_ID_INJECTION,
@@ -2560,7 +2566,35 @@ async def memory_store(
         return {"success": False, "error": str(e)}
 
 
-@mcp.tool()
+# Read once, like the memory_map switch: an agent sees one reply shape for its whole life.
+_RECALL_CARDS = memory_recall_default_detail() == "card"
+_RECALL_DETAILS = ("card", "full", "snippet") if _RECALL_CARDS else ("full", "snippet")
+_RECALL_DETAIL_HELP = (
+    'Response body detail: "full" preserves complete recalled content; '
+    '"snippet" returns a matched-term window and memory_get hint.'
+)
+if _RECALL_CARDS:
+    _RECALL_DETAIL_HELP = (
+        'Use detail="card" (default) to skim cards. '
+        "Later cards may omit their summary if the reply gets too long. "
+        'Use detail="snippet" for a short excerpt near a query match. '
+        'Use detail="full" to read complete recalled content in one call.'
+    )
+
+
+def _register_memory_recall(function):
+    description = None
+    if _RECALL_CARDS:
+        description = (
+            f"{inspect.getdoc(function)}\n\n{_RECALL_DETAIL_HELP}\n\n"
+            "For a reply with `cards`, open the note you need with memory_get(key=..., scope=...) "
+            "plus any `open_with` arguments before you rely on it, unless `whole` is true "
+            "or the card has `content`."
+        )
+    return mcp.tool(description=description)(function)
+
+
+@_register_memory_recall
 async def memory_recall(
     query: Optional[str] = Field(
         default=None,
@@ -2596,12 +2630,9 @@ async def memory_recall(
             "preserves the non-expanded recall behaviour."
         ),
     ),
-    detail: Literal["full", "snippet"] = Field(
-        default="full",
-        description=(
-            'Response body detail: "full" preserves complete recalled content; '
-            '"snippet" returns a matched-term window and memory_get hint.'
-        ),
+    detail: Literal[_RECALL_DETAILS] = Field(  # type: ignore[valid-type]
+        default=_RECALL_DETAILS[0],
+        description=_RECALL_DETAIL_HELP,
     ),
 ) -> Dict[str, Any]:
     """Retrieve memories matching a query and optional filters.
@@ -2632,9 +2663,7 @@ async def memory_recall(
         }
 
     try:
-        detail_value: Literal["full", "snippet"] = (
-            detail if isinstance(detail, str) and detail in {"full", "snippet"} else "full"
-        )
+        detail_value: Literal["full", "snippet"] = "snippet" if detail == "snippet" else "full"
         terminal_context = await asyncio.to_thread(_get_terminal_context_from_env)
         kwargs: Dict[str, Any] = {
             "query": query,
@@ -2651,6 +2680,18 @@ async def memory_recall(
         }
         # With a remote owner there is no local service: the owner writes the usage receipt.
         service = None if remote_memory_url() else MemoryService()
+        cards = (
+            _RECALL_CARDS
+            and detail not in ("full", "snippet")
+            and service is not None
+            and (
+                await asyncio.to_thread(caller_has_memory_get, terminal_context)
+                if terminal_context
+                else not caller_is_bound()
+            )
+        )
+        if cards:
+            kwargs["include_v2_fields"] = True
         memories = (
             await recall_memory(**kwargs) if service is None else await service.recall(**kwargs)
         )
@@ -2665,6 +2706,27 @@ async def memory_recall(
                 for memory in memories
                 if memory.scope in injectable_scopes and getattr(memory, "kind", None) != "state"
             ]
+        reply: Dict[str, Any]
+        if cards and service is not None:
+            try:
+                misled = await service.misled_by_key(memories, terminal_context)
+                reply = {"success": True, "cards": memory_cards(memories, misled)}
+                if memories:
+                    reply["next"] = NEXT_STEP
+            except Exception as exc:  # noqa: BLE001 — the caller still gets its notes
+                logger.warning("Recall keeps full text: card maker failed (%s)", type(exc).__name__)
+            else:
+                await record_served(
+                    service,
+                    memories,
+                    reply,
+                    terminal_context,
+                    origin="local",
+                    query=query,
+                    mode=search_mode,
+                    detail="card",
+                )
+                return reply
         from cli_agent_orchestrator.services.settings_service import (
             is_memory_recall_v2_fields_enabled,
         )

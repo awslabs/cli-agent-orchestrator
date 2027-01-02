@@ -182,8 +182,8 @@ runner's own `memory_recall` cannot see what you promoted. Deliver promoted
 learnings in the assignment instead:
 
 1. Call the `memory_recall` MCP tool in your own scope with `scope: "project"`,
-   `memory_type: "feedback"`, and a `limit` that covers the portfolio's
-   promoted learnings (at most 100). Save its JSON result to a file.
+   `memory_type: "feedback"`, `detail: "full"`, and a `limit` that covers the
+   portfolio's promoted learnings (at most 100). Save its JSON result to a file.
 2. Render `assets/templates/runner-message.md`, passing your own CAO terminal
    ID for callbacks and, optionally, Markdown files for the business,
    component, and dependency slice and for the contract inputs:

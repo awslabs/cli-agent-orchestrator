@@ -44,7 +44,11 @@ At task start and before asking the user to repeat something, recall what the
 - A miss is an answer: if two specific queries find nothing, ask the user or work it out,
   then save what you learned.
 
-For a compact reply, use `memory_recall(query=..., detail="snippet")`; each result carries a `memory_get` hint. `memory_get(key=..., scope=...)` fetches one note's latest entry, and `include_history=True` adds its history.
+When the `memory_recall` tool offers cards, use them to skim results. Later cards
+may omit their summary if the reply gets too long.
+For a reply with `cards`, open the note you need with `memory_get(key=..., scope=...)` plus any `open_with` arguments before you rely on it, unless `whole` is true or the card has the full text in `content`.
+Use `detail="snippet"` for a short excerpt near a query match and `detail="full"` to read complete recalled content in one call.
+`memory_get` fetches one note's latest entry, and `include_history=True` adds its history.
 
 ## Chains, and when to stop
 

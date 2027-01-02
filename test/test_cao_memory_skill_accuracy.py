@@ -355,6 +355,13 @@ def test_skill_names_only_tools_parameters_and_replies_the_server_has(surface):
     assert check_skill(text, surface) == []
 
 
+def test_skill_names_only_recall_details_every_server_accepts():
+    """With cards on or off: the default schema has the shorter list."""
+    [tool] = [t for t in asyncio.run(server.mcp._list_tools()) if t.name == "memory_recall"]
+    named = set(re.findall(r'detail="(\w+)"', SKILL.read_text()))
+    assert named and named <= set(tool.parameters["properties"]["detail"]["enum"])
+
+
 def test_surface_is_read_from_the_server_and_not_vacuous(surface):
     live = {tool.name for tool in asyncio.run(server.mcp._list_tools())}
     always_on = {name for name, facts in surface.items() if facts.setting is None}

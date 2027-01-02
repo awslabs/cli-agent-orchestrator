@@ -138,8 +138,8 @@ CAO terminal), whether the call was local or came from another node, the size of
 the reply in bytes, the number of notes returned, and each note's key, scope,
 scope ID and source (`native` or `vault`). A recall's receipt lists the notes in
 the order they were returned, after every filter, and names the first 50 at
-most. It also holds the search mode that was asked for, the detail (`full` or
-`snippet`), and a query mark. For session and agent notes the scope ID is stored
+most. It also holds the search mode that was asked for, the detail (`full`,
+`snippet` or `card`), and a query mark. For session and agent notes the scope ID is stored
 as a digest, because it is the session or profile name. The digest has no salt:
 anyone who can read the database can test a guessed session or profile name
 against it, and the terminal ID links to launch records that hold those names.
@@ -490,13 +490,15 @@ memory_recall(
   search_mode=None,        # optional: "hybrid" (default), "bm25", "metadata"
   sort_by=None,            # optional: "recency" (default), "score", "usage", "relevance"
   include_related=False,   # optional, expand cross-referenced memories
-  detail="full"            # optional: "full" or a 300-character "snippet"
+  detail="full"            # optional: "full", a 300-character "snippet", or "card" (opt-in)
 )
 ```
 
-Use `detail="snippet"` for a compact matched-term window plus a `memory_get`
-hint. The result order is unchanged. Fetch a note's latest entry on demand
-with:
+Use `detail="full"` to read complete recalled content in one call. Use
+`detail="snippet"` for a short excerpt near a query match and a `memory_get`
+hint. When [cards are enabled](#recall-cards-opt-in), use `detail="card"` to
+skim cards in the existing result order.
+Use `memory_get` to fetch a note's latest entry on demand.
 
 ```
 memory_get(
@@ -574,6 +576,53 @@ the worker cuts each snippet from the first 300 characters, which may not show
 the matched term. `memory_get` needs the owner (and, on EKS, the broker) at
 this version: an older one has no `/internal/memory/get` route, so the call
 fails with that HTTP error. Upgrade them with the worker.
+
+#### Recall cards (opt-in)
+
+With `memory.recall.default_detail` set to `card`, the `memory_recall` MCP tool
+returns one card per note in `cards`, in the same order, and a `next` line that
+says how to open a note. An empty reply has no `next`.
+
+```json
+{"success": true,
+ "cards": [{"key": "resource-gate", "scope": "global", "type": "feedback",
+            "date": "2026-12-02", "gist": "Run the gate before each worker."}],
+ "next": "Cards are summaries. Open a note with memory_get(key=<key>, scope=<scope>) plus any open_with before you rely on it, unless whole is true or the card has content. If a note doesn't answer, open the next card, or recall with detail=\"full\"."}
+```
+
+- A card always has `key`, `scope`, `type` and `date` (the latest edit). When
+  present, `gist` shows the start of the note or the advice in a `feedback` note.
+  `applies`, `matched`, `status`, `kind`, `related` and `open_with` (extra
+  `memory_get` arguments) appear only when they apply. `whole: true` means there
+  is nothing more to open.
+- A reply of up to 10 notes aims for 2,400 bytes. Later cards can omit their
+  summary if the reply gets too long. Lessons and the first three notes keep
+  their `gist` even past the target. Every note still has a card.
+- With cards enabled, explicitly request `detail="full"` for complete recalled
+  content or `detail="snippet"` for a short excerpt near a query match. Cards
+  are available through the MCP tool.
+- Restart an agent after changing the setting: its MCP server reads it at startup.
+  Restart it after changing its profile too. CAO reads the profile at each recall,
+  but a running agent keeps the tools it started with.
+- Set it with `cao config set memory.recall.default_detail card`, or `full` to go
+  back. `CAO_MEMORY_RECALL_DEFAULT_DETAIL` doesn't reach every agent: Codex, for
+  one, starts its MCP server with a fixed list of variables.
+- If `memory_get` would open another note or find no note, the card carries
+  the recalled text in `content`. For example, two project folders can hold a
+  note with the same key. Read the card's `content` in that case. A valid
+  hand-made note file such as `Old_Note.md` can be opened with its exact key.
+
+These callers keep full text, because a card would hide the note from them:
+
+- the `memory_manager` curator;
+- an agent whose profile has a `tools:` list that doesn't cover `memory_get`;
+- an agent whose profile sets any `disabledTools` for `cao-mcp-server`;
+- an agent whose profile CAO can't read;
+- any agent that uses a remote memory owner.
+
+CAO can't see a `memory_get` block made in a CLI's own settings, or the tool list
+of a Claude Code `native_agent`. Such an agent still gets cards; tell it to use
+`detail="full"`, or leave the setting off.
 
 ### `memory_related`
 
@@ -1828,8 +1877,11 @@ once you learn a correction, convention, preference or other fact that you could
 from the code, or the user makes a lasting decision. Keep one fact per note, in one or two
 sentences. Save the conclusion, not the conversation. Never save a secret.
 Use `memory_recall` to check if you already know something before asking the user.
-Use `detail="snippet"` for compact search results and `memory_get` when you need
-one result's latest entry (or available history when requested).
+Use cards to skim summaries when the tool offers them, `detail="snippet"` for
+wording near a query match, or `detail="full"` for complete recalled content.
+For a reply with `cards`, open the note you need with `memory_get` unless
+`whole` is true or the card has `content`. Use `include_history=True` to read
+the note's available history.
 
 Note: `memory_store`, `memory_recall`, and `memory_get` are CAO's cross-provider
 memory tools, distinct from any provider-native memory system. The `cao-memory` skill

@@ -31,6 +31,7 @@ memory.lint_enabled = true
 memory.non_accessing_inspection = true
 memory.parser.lenient = true
 memory.ranking.default_sort = "recency"
+memory.recall.default_detail = "full"
 memory.recall.v2_fields = false
 memory.receipt.enabled = false
 memory.relationships.content_links = false

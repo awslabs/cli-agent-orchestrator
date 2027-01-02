@@ -1490,6 +1490,21 @@ def is_memory_recall_v2_fields_enabled() -> bool:
         return False
 
 
+def memory_recall_default_detail() -> str:
+    """``card`` or ``full``: what recall returns unless the agent says. Env > file > ``full``."""
+    value: Any = os.environ.get("CAO_MEMORY_RECALL_DEFAULT_DETAIL", "").strip()
+    try:
+        if not value:
+            recall = get_memory_settings().get("recall", {})
+            value = recall.get("default_detail", "full") if isinstance(recall, dict) else None
+    except Exception:
+        value = None
+    if value in ("card", "full"):
+        return str(value)
+    logger.warning("Invalid or unreadable memory.recall.default_detail; defaulting to full")
+    return "full"
+
+
 def is_memory_content_links_enabled() -> bool:
     """Content-authored relationship edges: env > nested file value > False."""
     try:
@@ -1857,6 +1872,7 @@ def set_memory_setting(key: str, value: Any) -> Dict[str, Any]:
         ``non_accessing_inspection`` (bool) — operator reads without access bumps.
         ``parser.lenient`` (bool) — parse valid native topics without canonical timestamps.
         ``recall.v2_fields`` (bool) — add recall dates, match reason, status, and history count.
+        ``recall.default_detail`` (str) — ``full`` or ``card``: what MCP recall returns by default.
         ``relationships.content_links`` (bool) — parse authored links into relationship edges.
         ``supersede.auto`` (bool) — report same-key replacements with a version-pinned undo hint.
         ``entities.enabled`` (bool) — opt into the native memory entity map.
@@ -1918,6 +1934,10 @@ def set_memory_setting(key: str, value: Any) -> Dict[str, Any]:
             raise ValueError(
                 f"ranking.default_sort must be one of {sorted(DEFAULT_SORT_VALUES)}, got {value!r}"
             )
+        coerced = value
+    elif key == "recall.default_detail":
+        if value not in ("full", "card"):
+            raise ValueError(f"recall.default_detail must be full or card, got {value!r}")
         coerced = value
     elif key == "injection.note_rulings":
         if not _valid_note_ruling_keys(value):
@@ -2089,11 +2109,11 @@ def set_memory_setting(key: str, value: Any) -> Dict[str, Any]:
             if not isinstance(injection, dict):
                 injection = {}
             memory["injection"] = {**injection, key.split(".", 1)[1]: coerced}
-        elif key == "recall.v2_fields":
+        elif key.startswith("recall."):
             recall = memory.get("recall", {})
             if not isinstance(recall, dict):
                 recall = {}
-            memory["recall"] = {**recall, "v2_fields": coerced}
+            memory["recall"] = {**recall, key.split(".", 1)[1]: coerced}
         elif key == "relationships.content_links":
             relationships = memory.get("relationships", {})
             if not isinstance(relationships, dict):
