@@ -1,7 +1,7 @@
 # Proposal: Hermes parity with the Kiro Crew CAO Shelf App
 
-Status: design. Phases 0a, 0b, 1a, 1b, 1c, 2a and 2b are done. Phase M: PR #2040, issue #2035. Code
-changed so far:
+Status: design. Phases 0a, 0b, 1a, 1b, 1c, 2a and 2b are done; 3 is in review. Phase M: PR #2040,
+issue #2035. Code changed so far:
 
 - **0a-0b.** `ChatGateway` ABC extracted from `GatewayClient` (change A, §2.4),
   `Relays.__init__` takes `ChatGateway` (change D), `START` takes an optional
@@ -19,6 +19,10 @@ changed so far:
 - **M.** Several machines on the Hermes page (PR #2040, issue #2035): plugin RPC methods beside
   the REST routes, a section per machine and a Machine field in Start, one owner per data
   directory, profile checks, a write expiry and one record of Starts (§7.1).
+- **3 (in review).** `hermes/install.sh` without remote control: it links the plugin folder
+  and the `desktop/` folder (Hermes refuses a linked `plugin.js`, so an older per-file link is
+  replaced), saves `--cao-url`, and runs `hermes plugins enable`; `--uninstall` and
+  `--purge-data` undo it. Stub tests in CI, and a real-Hermes test isolated as §6.5 describes.
 
 `model_honored` flows from CAO through `Actions.start()` and the relay Start
 path to the dialog, which warns when CAO did not apply the requested model.
@@ -66,9 +70,9 @@ Schemas: [`shelf-core/schemas/`](../../../../../apps/cao-shelf/shelf-core/schema
 | 16 | Proxy signature auth | `auth.py:77-127`, `http.py:279-302` | Hermes `auth_middleware` (the `plugin_api.py` module docstring). | No gap: host-provided auth. |
 | 17 | Body checks | `http.py:283-319` | `plugin_api.py` `_read_capped()`, `_body()`, `_object()` | Parity. Same 64 KiB limit. |
 | 18 | Manifest | `app.json` (25 lines) | `plugin.yaml` (5 lines), `manifest.json` (10 lines) | Different host mechanisms; no gap. |
-| 19 | Installer | `install.sh` (531 lines) | Missing. Manual symlinks only. | See §5. |
-| 20 | Uninstall | `install.sh --uninstall` | Manual. | See §5. |
-| 21 | Unit tests | `kiro-crew/tests/` (8 files, 60+ tests) | `hermes/tests/` (5 Python files, the RPC methods in `test_hermes_rpc.py`, the owner lock in `test_hermes_owner_lock.py`; page tests in `hermes/tests/page/`) | Missing relay tests. |
+| 19 | Installer | `install.sh` (531 lines) | `hermes/install.sh` (715 lines, phase 3): links, `--cao-url`, enable. | No relay profile yet (phase 4). See §5. |
+| 20 | Uninstall | `install.sh --uninstall` | `hermes/install.sh --uninstall [--purge-data]` (phase 3). | Parity, except the relay profile delete (phase 4). See §5.2. |
+| 21 | Unit tests | `kiro-crew/tests/` (8 files, 60+ tests) | `hermes/tests/` (7 Python files, the RPC methods in `test_hermes_rpc.py`, the owner lock in `test_hermes_owner_lock.py`, the installer in `test_hermes_install_sh.py` and `test_hermes_install_rig.py`; page tests in `hermes/tests/page/`) | Missing relay tests. |
 | 22 | E2E tests | `kiro-crew/e2e/` (14 Playwright journeys) | Missing. | See §6. |
 | 23 | Data files | `data/{config,ledger,relays}.json` | `plugin-data/cao-shelf/{config,ledger}.json`, `plugin-data/cao-shelf/owner.lock` | `relays.json` follows relay work. `owner.lock` (Hermes only): the one process that runs the CAO Shelf (#2035). |
 | 24 | Live region | `App.tsx:239-244` | `ui/src/App.tsx` `ShelfPage()` and `ui/src/components/MachinesPage.tsx` `MachinesPage()` (`live-region`). | Parity (phase 2b). |
@@ -617,38 +621,69 @@ Confirmed by running `hermes profile create --help` and `hermes --version`:
    ```
    ln -sfn <abs-path-to-desktop-dir> ~/.hermes/desktop-plugins/cao-shelf
    ```
-   If a previous per-file install exists (`desktop-plugins/cao-shelf/plugin.js` is a symlink), the installer removes it and replaces with the directory link.
-9. **Enable.** `hermes plugins enable cao-shelf`
+   If a previous per-file install exists (`desktop-plugins/cao-shelf/plugin.js` is a symlink), or a Hermes copy of this package, the installer moves that folder to `~/.hermes/cao-shelf-desktop-backup-<time>` (a new name each time) and replaces it with the directory link. It never deletes it: the copy may hold an edited `plugin.js`. The backup is not in `desktop-plugins/`, because the loader reads a page from every folder there. The installer does this step after step 9 has worked, so a failed enable leaves the old folder in place (phase 3).
+   One rule for every link the installer meets (the plugin link, the desktop link and an older per-file `plugin.js` link): a link into another checkout's CAO Shelf plugin folder (one that holds `dashboard/plugin_api.py`) belongs to that install, so the installer names both paths and exits 2, unless `--replace`. Each link is judged by where it resolves, so a link to this checkout through another path is ours. After the link, the installer checks that `desktop-plugins/cao-shelf` is that link: a running Hermes reconcile can copy the page there again after the move, and `ln` would then link inside that folder. It then removes the link it made inside, and exits 1 (quit Hermes and run it again). Any other link that is not ours is stale: its target is gone (a moved checkout) or is not a CAO Shelf plugin (the old `examples/ui/apps/cao-shelf/hermes` path, which now holds only docs). It is replaced, with a note (phase 3).
+9. **Enable.** `hermes --profile default plugins enable cao-shelf`. The flag is needed: Hermes
+   follows a saved `active_profile` even when `HERMES_HOME` is the root (phase 3).
 10. **Print next steps.** Reload desktop plugins in the Hermes app (Ctrl+K → "Reload desktop
    plugins"). Desktop plugins do not auto-reload: the reconcile endpoint
-   (`web_routers/desktop_plugins.py`) must be triggered by the user or on app launch.
+   (`web_routers/desktop_plugins.py`) must be triggered by the user or on app launch. The page
+   with several machines also needs the gateway to register the plugin's RPC methods, which it
+   does only when it loads its plugins: `hermes --profile default gateway restart` if no gateway
+   was running (a bare `hermes gateway restart` follows a saved `active_profile`), and
+   after an update a restart of every Hermes process that loads the plugin (phase M rules).
 
 ### 5.2 Uninstall
 
 ```
 install.sh --uninstall [--purge-data]
 ```
-1. `hermes plugins disable cao-shelf`
-2. Remove symlinks.
+1. `hermes --profile default plugins disable cao-shelf` (the flag for the same reason as §5.1
+   step 9).
+2. Remove symlinks: this checkout's and stale ones (the §5.1 step 8 rule); another checkout's
+   stay. Behind a stale plugin link Hermes cannot disable the plugin; that is not fatal. An older
+   per-file `plugin.js` link to a page that is not CAO Shelf's stays, with its folder, as install
+   leaves it.
 3. `hermes profile delete cao-relay`
-4. If `--purge-data`: remove `~/.hermes/plugin-data/cao-shelf/`.
+4. If `--purge-data`: empty `~/.hermes/plugin-data/cao-shelf/` (the root profile's only; a
+   named profile's `profiles/<name>/plugin-data/cao-shelf/` is removed by hand). Refused (exit 2, before any
+   change) while a link (or an older `plugin.js` link) points to another checkout, while a live
+   process holds the folder's `owner.lock` or the lock cannot be tested, when the folder is
+   itself a link, and while `CAO_SHELF_DATA_DIR` is set (the plugin then reads that folder,
+   `plugin_api.py` `_data_dir`). The purge holds the plugin's own lock (the same non-blocking
+   `flock`, the file created if absent) and removes every other entry. It leaves `owner.lock`,
+   emptied: a runtime that opened the file before the purge locks that same file after it, as
+   every later one does, so no two runtimes can each lock their own copy. A runtime that starts
+   after it builds fresh settings and history beside it. `--cao-url` holds the same lock while it
+   saves the address. It is refused while a process holds it, while `CAO_SHELF_DATA_DIR` is set,
+   and when the `config.json` there does not load; that file is then left as it is (phase 3).
+
+Install and uninstall run one at a time per Hermes home: each takes a non-blocking `flock` on the
+home folder, held on a descriptor of the installer's shell, and a second one exits 2. The OS drops
+it when the shell ends, also on `kill -9`, and no lock file is left. A `hermes plugins enable` or
+`disable` inherits the descriptor, so one that outlives a killed installer keeps the lock until it
+ends. Hermes starts its detached children with `close_fds` (`default_plugins.py`
+`_popen_detached`), so none of them keeps it (phase 3). Uninstall without a Hermes home exits 0
+at once, and changes nothing.
 
 ### 5.3 Flags
 
 | Flag | Purpose |
 |---|---|
-| `--cao-url URL` | CAO address (env: `CAO_SHELF_CAO_URL`). Default `http://127.0.0.1:9889`. |
-| `--accept-relay-risk` | Required. The installer prints the relay risk and exits without it. |
+| `--cao-url URL` | CAO address to save in the plugin settings. Without it nothing is saved and the backend uses `http://127.0.0.1:9889`. Hermes reads `CAO_SHELF_CAO_URL` before the saved address; the installer warns when that variable, normalised, names another one (phase 3). |
+| `--accept-relay-risk` | Phase 4, with the relay profile (§7 row 4). Required: the installer creates the relay profile only with it (Decision 1), prints the relay risk and exits without it. Phase 3 refuses the flag (exit 2): it has no relay profile yet. |
+| `--replace` | Replace a link that points to another checkout (phase 3). |
 | `--dry-run` | Print commands, run none. |
 | `--uninstall` | Disable and remove. |
-| `--purge-data` | With `--uninstall`: delete `plugin-data/cao-shelf/`. |
+| `--purge-data` | With `--uninstall`: empty `plugin-data/cao-shelf/` but for `owner.lock` (§5.2 step 4). |
 
 ### 5.4 Exit codes
 
 | Code | Meaning |
 |---|---|
 | 0 | Done |
-| 2 | Usage (hermes missing, shelf-core missing, bad cao_url) |
+| 1 | A file step failed (mkdir, ln, mv, rm, settings write) |
+| 2 | Usage, nothing changed (hermes missing, shelf-core missing, bad or empty cao_url, another checkout's link without `--replace`, `--cao-url` or `--purge-data` while `owner.lock` is held or cannot be tested or while `CAO_SHELF_DATA_DIR` is set, `--purge-data` on a linked data folder, `--cao-url` with a `config.json` that does not load, another installer running in the same Hermes home) |
 | 5 | hermes command failed |
 | 6 | `cao-ops-mcp-server` not found |
 
@@ -799,8 +834,8 @@ sub-journeys), J11 network isolation.
 | 1c | Start dialog model selector + model_honored + test gaps + live e2e (done) | Kiro Crew Start dialog gains the model selector (shared `modelProblem`/`startModel`/`modelNotApplied` in `logic/shelf.ts`). `model_honored` response field: `Actions.start()` passes CAO's `model_honored` through; `model_honored_of()` compares the terminal's model with the requested one and guards against a `cao_url` mismatch on a same-key retry. The dialog warns when CAO did not apply the model. Close the test gaps left by phase 0b: assert the refusal reason for a bad `model` (not only `invalid_request`); compare CAO's `MODEL_ID_RE` with the anchored `MODEL_ID_PATTERN` directly; add a relay Start and attach test that sends `start.model` and checks the CAO query. Additional test-gap closes: shared-imports and no-host-words guard against empty file lists; `useShelfCore` enabled toggle tests; `useShelf` SDK error propagation test. The UI part of change E is done. **Live test:** `test/e2e/test_cao_shelf_claude_code.py` drives shelf-core `Actions` (wired as `cao_shelf/http.py` does) against a real cao-server, the real Claude Code CLI and `FakeAnthropicServer`. (1) A model chosen at Start is recorded by CAO as honoured and is the `model` of Claude Code's request to the model API; the Shelf Ask reaches the agent and its reply comes back. (2) With no model, Claude Code sends its own default. (3) A model that CAO does not apply (`mock_cli`) returns `model_honored: false`. (4) Stop (plan, then execute) ends the session. The shared fixtures are in `test/e2e/conftest.py` and `test/e2e/claude_fake.py`; CI runs this file in the Claude Code e2e job. | Kiro Crew unit tests; live Claude Code e2e. |
 | 2a | Hermes page build pipeline (done) | `hermes/ui/` TSX sources built by Vite into `hermes/desktop/plugin.js`, the same features as the hand-written page. Shared modules imported from `shelf-core/ui/`: the `ShelfApi` adapter over `pluginCtx.rest()` with the shared context; `useShelfCore` polls through the host's `ctx.setInterval` (new optional `timer` in `UseShelfOpts`; Kiro Crew does not pass it); `deliveryText()`, `tierItems()`, `groupByTier()`, `MAX_CHIPS`, `helperName()`, `newStartKey()`, `OUTCOME`. The Ask notice now uses the shared delivery sentences. Model field with `modelProblem`/`startModel`/`modelNotApplied`. The Kiro Crew `inputs_hash.py` takes `--stamp PATH` (which needs `UI_DIR`), and the Hermes page uses it for `desktop/.inputs-sha256`. Build pipeline: Vite library build, `inputs_hash.py` drift check, `check-bundle.mjs` guard, `bundled-packages` security record. CI: type check, lint, unit tests (vitest), build, bundle guard, drift check, page tests (30 jsdom). Dependency security gate: policy.json entry, CODEOWNERS, changed-paths. | Hermes README, DEVELOPMENT.md. |
 | 2b | Hermes backend: non-relay routes + remaining UI (done, #2036) | Add `/history`, history rows routes to `plugin_api.py`; both check the session name and terminal id (`check_name`, `check_terminal_id`) before the runtime, as `http.py` does. History drawer, All history, Settings, Tier toggles, stale dimming, live region, the NEEDS YOU count in the page header (§4.5). Import shared modules from `shelf-core/ui/` (`loadTiers`, `TIER_KEY`, `tierItems`, `helperName`, `fmtAge`, `ageSince`). The tier buttons replace the Show stale button and the count line; Settings and All history stay on while CAO is not reachable. | New route tests. Page tests (jsdom). |
-| 3 | Isolated e2e rig + installer without relay | Desktop rig-based isolation (§6.5). `install.sh` without `--accept-relay-risk`: find hermes, link plugin, enable. No relay profile yet. | `shellcheck`. Install test using desktop rig isolation. |
-| 4 | Relay profile lockdown + wait tool + PROOF as required test | Create relay profile with full lockdown (§5.1 steps 4-6). Register `wait` tool (relay profile only). **PROOF** (§3.3): enumerate every tool the model sees and assert exactly five. Confirm: `plugins.disabled` exact-match behaviour, `memory.provider: none` effect on memory tools, bundled in-process plugins, default catalog plugins. | Phase's own docs. |
+| 3 | Isolated e2e rig + installer without relay (in review) | Desktop rig-based isolation (§6.5). `install.sh` without `--accept-relay-risk` (which it refuses in this phase): find hermes, check `--cao-url` and save it in the plugin settings, link `plugins/cao-shelf` to the plugin folder and `desktop-plugins/cao-shelf` to `desktop/` (a folder link: the desktop loader refuses a linked `plugin.js`, `web_routers/desktop_plugins.py` `_read`, so an older per-file install, or a Hermes copy of this package, is moved to a backup beside `desktop-plugins/` after enable has worked; any other folder is left alone, exit 2), `hermes --profile default plugins enable` (Hermes follows a saved `active_profile` even with `HERMES_HOME` on the root). A link into another checkout's CAO Shelf plugin folder is refused without `--replace`; a stale link (gone, or not a CAO Shelf plugin) is replaced. `--uninstall` disables, removes links to this checkout and stale ones (and an older per-file `plugin.js` link), and says what it left; `--purge-data` empties `plugin-data/cao-shelf/` while it holds the plugin's `owner.lock`, and leaves that file; it refuses while a link points to another checkout, a live process holds the lock, the folder is a link, or `CAO_SHELF_DATA_DIR` is set. `--cao-url` is saved under the same lock. One installer at a time per Hermes home (a `flock` on the home folder). Every `python3` runs with `-I`. Exit codes 0, 1 (a failed file step), 2, 5 (6 comes with the relay profile in phase 4). `--uninstall` works without `hermes` on PATH: it skips the disable. No relay profile yet. | `shellcheck` (CI and `make lint-sh`). `tests/test_hermes_install_sh.py`: the installer against a stub `hermes` (CI). `tests/test_hermes_install_rig.py` (e2e, `make install-rig`, Linux only): the installer against a real Hermes Agent with the six folder variables of `seed.isolated_env` (and a saved named `active_profile`), the desktop loader's own read and reconcile, `hermes dashboard` serving the routes, uninstall, and the real `~/.hermes` unchanged. |
+| 4 | Relay profile lockdown + wait tool + PROOF as required test | Create relay profile with full lockdown (§5.1 steps 4-6), only with `--accept-relay-risk` (§5.3, Decision 1). Register `wait` tool (relay profile only). **PROOF** (§3.3): enumerate every tool the model sees and assert exactly five. Confirm: `plugins.disabled` exact-match behaviour, `memory.provider: none` effect on memory tools, bundled in-process plugins, default catalog plugins. | Phase's own docs. |
 | 5 | Relay routes + gateway + remote control UI + Hermes risk text + relay prompt template + startup cleanup fix | Add relay routes to `plugin_api.py`. Change F (§2.4): `startup()` retries failed cleanup (`cleanup_pending` state). Create `hermes_gateway_adapter.py` — one module that owns every Hermes internal import (`internal_ws_credential`, `consume_internal_credential`, `_ws_auth_reason`); startup checks: (a) `app.state.session_relay` or `app.state.session_authority` must be set, so `/api/ws` serves the canonical contract (§3.2 prerequisite 1; `sessions_mode()` alone is not enough); (b) `HERMES_PLUGIN_HOST_PROCESS` must not be `1`, so the backend runs in the dashboard process (§3.2 prerequisite 2; `isolation_mode()` is not used because it reports in-process inside a plugin host); (c) every internal name (`internal_ws_credential`, `consume_internal_credential`, `_ws_auth_reason`) must resolve (§3.2 coupling risk); any failure raises `relay_host_unsupported`. Contract test: import the adapter, assert names resolve; source grep: credential variable never appears in log/write/response paths. Wire `HermesGateway` with dashboard WebSocket transport (§3.2 Option W). Wire `Relays`. Create `shelf-core/relay_prompt_template.py` with named host parts (§5.1 step 6); Kiro Crew render must be byte-for-byte identical to `cao-remote-control.json` `prompt`; Hermes render uses `mcp__cao_ops__<tool>` names and plugin `wait`. Profile-integrity check at attach: refuse with `relay_profile_changed` when `display.personality` is set, `agent.system_prompt` differs from the expected render, or the effective fallback chain (`get_fallback_chain`) is not empty. Relay attach reads conductor's `model` from CAO and passes it to `session.create` (§3.10). `relay_model_missing`, `relay_model_unavailable`, and `relay_setup_failed` errors. First-turn-failure cleanup (§3.10.3). `/model` switch detection via `session.info` model read (§3.10.4), restore via `session.mutate`, notice and card text; restore failure ends relay (§3.10.4). Re-attach reads new conductor's model (§3.10.5). Remote control dialog with relay chat open (§3.9). Write `HERMES_RISK` and `HERMES_RISK_DETAIL` from Hermes facts (§3.7). Installer gains `--accept-relay-risk`. Tests: relay attach with model, attach without model (`relay_model_missing`), attach with unavailable model (`relay_model_unavailable`), non-model first-turn failure (`relay_setup_failed`), `/model` switch detection (restore succeeds: model back, notice posted, no loop on second cycle), `/model` restore failure (relay ends with `relay_model_restore_failed`), re-attach with new model, re-attach with no model, relay prompt template byte-for-byte test, profile-integrity tests (`relay_profile_changed`). | New route + gateway tests. E2E journeys H1-H9. |
 | 6 | Docs | Update README to match Kiro Crew depth. Update feature-map. Each earlier phase updated its own docs. | Review. |
 | M | Several machines on the Hermes page (PR #2040, issue #2035) | Plugin RPC methods beside the REST routes, so the page reads each machine through its own gateway; a section per machine and a Machine field in Start; one owner per data directory; profile checks on every call; a write expiry; one record of Starts. The rules: §7.1. | Hermes README (full guide and app). RPC tests, page tests with two fake machines. |

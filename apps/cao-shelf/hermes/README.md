@@ -72,7 +72,8 @@ the example folder.
 | `dashboard/runtimes.py` | The runtime table both doors share and the owner lock of each data directory (`plugin-data/cao-shelf/owner.lock`, `own`, `runtime_for`). `plugin_api.py` loads it once per process under one fixed module name (`RUNTIMES_MODULE`), which a remount of the API keeps. Fork-safe: a child closes the lock files it inherited. |
 | `desktop/plugin.js` | The page. **Build output** from `ui/src/`. Do not edit by hand. |
 | `ui/` | TSX sources, Vite build config, vitest unit tests, build scripts. `ui/src/shared/` holds what this page adds to the shared `shelf-core/ui` modules: the machine rules and text, and the Hermes backend's own error codes and stop outcome. |
-| `tests/` | Route tests, RPC method tests, plugin-loader isolation test and page tests (jsdom, with one machine and with several) |
+| `install.sh` | Installer: links the plugin and `desktop/` into the Hermes home, enables it; `--uninstall` |
+| `tests/` | Route tests, RPC method tests, plugin-loader isolation test, installer tests and page tests (jsdom, with one machine and with several) |
 
 ## Build the page
 
@@ -135,6 +136,18 @@ make -C apps/cao-shelf/hermes bundle-drift
 
 The page tests render `desktop/plugin.js` in jsdom, with the React version of the Hermes
 desktop app, against a scripted plugin API. They need Node.js 22.12 or later.
+
+The installer tests run `install.sh` against a stub `hermes` (`tests/test_hermes_install_sh.py`).
+`make -C apps/cao-shelf/hermes lint-sh` runs `shellcheck` on it, as CI does. The real-Hermes
+test (`tests/test_hermes_install_rig.py`, marked e2e) is Linux only: it finds the Hermes
+processes of its run in `/proc` to stop them, and skips where `/proc` is missing (macOS). It
+needs a Hermes Agent checkout with its environment (`uv sync --frozen` in it). It runs every
+Hermes command with the Hermes desktop rig's isolation variables, so your own `~/.hermes` is not
+read or changed:
+
+```bash
+make -C apps/cao-shelf/hermes install-rig HERMES_AGENT_DIR=~/src/hermes-agent
+```
 
 CI runs the route tests in the **CAO Shelf apps** job on Python 3.12. The coverage floor is
 94% (line and branch coverage combined). CI runs the tests again without the floor on
