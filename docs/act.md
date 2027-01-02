@@ -107,8 +107,8 @@ code 3. CAO can only find the first one after GitHub has answered.
 
 ### Read and reject
 
-`cao act status` lists what waits. `cao act status ID` shows one proposal in full and asks GitHub
-nothing:
+`cao act status` lists what waits. `cao act status ID` shows one proposal in full, as it was saved,
+and asks GitHub nothing. [`--online`](#compare-with-github-as-it-is-now) does.
 
 ```text
 Open a pull request in acme/shop · fix/login → main
@@ -145,9 +145,52 @@ that no text was given, `Text: empty` that its file was empty.
 `cao act reject ID --reason "Too big"` ends a proposal. A reason with a key in it is refused. A
 proposal that waited for three days ends when the next `propose`, `status` or `reject` runs; without
 one it stays. When a proposal ends, CAO clears its title and text and removes the copy of its commits.
-If the copy of a proposal that you reject or look at is still there, the answer says where. This is no
+If the copy of a proposal that you reject or look at is still there, the answer says where and why:
+another command uses it, it can't be read or removed, or you put something else into its folder. This is no
 secure erasure: old bytes can stay on the disk or in a backup. The repository, the branches, the
 commit ids, the outcome and your reason stay; `cao act status ID` still shows them.
+
+### Compare with GitHub as it is now
+
+A proposal can wait for days, and GitHub changes meanwhile. `cao act status ID --online` measures the
+saved commits again, against the base branch as it is now:
+
+```text
+Open a pull request in acme/shop · fix/login → main
+Proposal 7b82b771 · waiting · workplace shop
+Asked by: launch 41, 2026-12-30 08:33 UTC
+GitHub was asked just now, as stan
+Branch on GitHub: absent · open pull request: no
+Base: 91c0e4…, where GitHub's main is now; it was 27a22d… when this was proposed
+...
+```
+
+The ids are shortened here. The size, the commits, the secret scan and the two `git` commands are then
+about the commits that the new base lacks. The answer also says what stands in the way now: the branch
+or its pull request is on GitHub already (`destination_exists`, `pull_request_exists`), or the base
+branch has the commits (`nothing_to_send`). CAO looks only for an open pull request of this branch, not
+for a closed or merged one. If the commits were squashed or rebased when they were merged, they still
+count as outgoing. It changes nothing in the proposal, and nothing is sent.
+
+CAO makes one read through your own `gh`, or two if it has to fetch, and shows its account. If the copy doesn't have the base
+commit, CAO fetches the base branch from github.com into the copy, not into your clone. It uses https
+and the login of `gh`, also if your clone uses an SSH key; Git gets the token from `gh`, not from CAO.
+Your Git settings don't count for this fetch, so a proxy or a certificate that is set only there isn't
+used; one in the environment is. GitHub learns which commit was the base before, and no other commit of
+your clone. A fetch stops after 10 minutes. If the base branch moves meanwhile, the answer says "try
+again" (`base_moved`).
+
+GitHub's own id of the repository has to be the saved one. The address of a fetch has only the name, so
+CAO reads GitHub again after it. The answer shows the branch and the pull request as they are then.
+
+If the clone is gone, the fetch gets the whole history of the base branch, which can take a while in a
+large repository. After that, `cao act status ID` without `--online` works again, too. If the base
+branch was rewritten as well, commits that only the clone had can stay missing.
+
+The exit code is 3 if anything is unknown, as for `check`: GitHub did not answer, a limit was reached,
+or a file has no line count. The answer names each missing fact with its [code](#json), shows what is
+known, and leaves out a `git` command that would not work. A branch or a pull request that is in the way
+is a known fact, so that alone ends with 0.
 
 ### Where it is
 
@@ -159,7 +202,7 @@ the database file, the commands stop. They also stop if one of these folders is 
 
 The folder holds only the outgoing commits and borrows older history from your clone. If you delete
 or move the clone, the ids, the title and the text are still shown, but the size and the secret scan
-are not. Reject the proposal then, and propose it again.
+are not. Use `--online` then, or reject the proposal and propose it again.
 
 ## What is measured
 
@@ -319,7 +362,7 @@ the check refuses, keys first.
 | `blocker`: this can't be sent as it is | `secret_found`, `non_fast_forward`, `destination_absent`, `destination_exists`, `pull_request_exists`, and for `propose` also `nothing_to_send` |
 | `notice`: good to know | `possible_secret`, `protected_path` |
 | `incomplete`: not supported | `kind_not_supported`, `host_not_supported` |
-| `incomplete`: GitHub | `offline`, `github_unavailable`, `github_read_failed`, `github_reply_invalid`, `github_truncated`, `repository_mismatch`, `target_not_checked`, `base_absent` |
+| `incomplete`: GitHub | `offline`, `github_unavailable`, `github_read_failed`, `github_reply_invalid`, `github_truncated`, `repository_mismatch`, `target_not_checked`, `base_absent`, and for `status --online` also `fetch_failed`, `base_moved` and `account_unknown` |
 | `incomplete`: this clone | `repository_unreadable`, `revision_not_found`, `revision_ambiguous`, `history_shallow`, `base_unknown`, `base_assumed`, `base_not_local`, `destination_not_local`, `merge_base_unclear`, `objects_missing`, `git_failed`, `git_too_old` |
 | `incomplete`: the content | `lines_unknown`, `rename_limit`, `content_opaque`, `lfs_pointer`, `commit_opaque`, `scan_limit` |
 

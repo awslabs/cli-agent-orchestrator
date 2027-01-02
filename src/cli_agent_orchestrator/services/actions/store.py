@@ -220,16 +220,23 @@ def get(action_id: str) -> Action | None:
         return next(iter(_find(connection, "id = ?", action_id, texts=True)), None)
 
 
-def is_waiting(action_id: str) -> bool:
+def is_used(action_id: str) -> bool:
+    """Whether a proposal of any workplace has this id, also one that has ended."""
+    return get(action_id) is not None
+
+
+def is_waiting(workplace: str, action_id: str) -> bool:
     with _open() as connection:
-        return bool(_find(connection, "id = ? AND state = 'asked'", action_id))
+        where = "workplace = ? AND id = ? AND state = 'asked'"
+        return bool(_find(connection, where, workplace, action_id))
 
 
-def was_saved(action_id: str) -> bool:
-    """Whether a proposal is there after an error."""
+def was_saved(action: Action) -> bool:
+    """Whether ``action`` is there after an error. Another proposal can have its id by chance."""
     try:
-        return is_waiting(action_id)
+        found = find_same(action)
     except sqlite3.Error:
         raise Unclear(
-            f"it is not clear whether {action_id} was saved; see cao act status"
+            f"it is not clear whether {action.id} was saved; see cao act status"
         ) from None
+    return found is not None and found.id == action.id

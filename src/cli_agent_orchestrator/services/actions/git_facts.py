@@ -1,6 +1,7 @@
 """Read the facts of an outward action from a local repository: no network, nothing written to it.
 
-The one method that writes, ``copy_outgoing``, is for CAO's own private folder.
+The one method here that writes, ``copy_outgoing``, is for CAO's own private folder. ``transport.py``
+uses ``run`` to fetch into one.
 
 Names are looked up in the repository. Everything else runs in an empty git folder that only
 borrows its objects, so no local setting, attribute, hook, graft or replace ref can change what is
@@ -11,13 +12,15 @@ read that fails raises :class:`Unmeasured`, so it can't become a zero.
 import os
 import re
 import shutil
+import subprocess
 import tempfile
 from collections import Counter
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from functools import cached_property
 from hashlib import sha256
 from pathlib import Path
+from typing import Any
 
 from cli_agent_orchestrator.services.actions.models import (
     DiffFacts,
@@ -72,6 +75,12 @@ class _Change:
     oid: str | None
     older: tuple[str, ...]
     """The file at this path in each parent that has one."""
+
+
+def diff_options() -> list[str]:
+    """How a change is compared, whatever git's defaults are. Also for the commands for a person."""
+    renames = ["--find-renames=50%", f"-l{RENAME_LIMIT}", "--diff-algorithm=myers"]
+    return [*renames, "--no-ext-diff", "--no-textconv", "--ignore-submodules=none"]
 
 
 def is_oid(value: object) -> bool:
@@ -173,6 +182,38 @@ class LocalRepository:
             shutil.copyfile(location("shallow"), folder / "shallow")
         return location("objects")
 
+    def run(
+        self,
+        args: Sequence[str],
+        *,
+        stdin: bytes | None = None,
+        here: bool = False,
+        options: Sequence[str] = (),
+        environment: Mapping[str, str] | None = None,
+        timeout: float | None = None,
+    ) -> subprocess.CompletedProcess[Any] | GitFailure:
+        """Run git as ``_git`` does, with more options and environment, and return any outcome."""
+        borrowed = {} if here else self._borrowed
+        directory = self._directory if here else self._scratch.name
+        return run_git(
+            args,
+            prefix=(self._program, "-C", directory, *_OPTIONS, *options),
+            env=scrubbed_git_environment({**_ENVIRONMENT, **borrowed, **(environment or {})}),
+            timeout=GIT_TIMEOUT_SECONDS if timeout is None else timeout,
+            new_session=True,
+            output="bytes",
+            stdin=stdin,
+            max_output=MAX_OUTPUT_BYTES,
+        )
+
+    def mark(self, oid: str) -> None:
+        """Give a commit a name in the temporary folder, so that a fetch asks only for newer ones."""
+        self._git("update-ref", "refs/cao/known", oid)
+
+    def fetched(self) -> str:
+        """The commit that the last fetch into ``refs/cao/fetched`` got."""
+        return self._git("rev-parse", "--verify", "refs/cao/fetched")[1].decode("ascii").strip()
+
     def _git(
         self,
         *args: str,
@@ -181,19 +222,8 @@ class LocalRepository:
         here: bool = False,
     ) -> tuple[int, bytes, bytes]:
         """Run git on the borrowed objects, or ``here`` in the repository itself."""
-        borrowed = {} if here else self._borrowed
-        directory = self._directory if here else self._scratch.name
         name = next(arg for arg in args if not arg.startswith("-"))
-        outcome = run_git(
-            args,
-            prefix=(self._program, "-C", directory, *_OPTIONS),
-            env=scrubbed_git_environment({**_ENVIRONMENT, **borrowed}),
-            timeout=GIT_TIMEOUT_SECONDS,
-            new_session=True,
-            output="bytes",
-            stdin=stdin,
-            max_output=MAX_OUTPUT_BYTES,
-        )
+        outcome = self.run(args, stdin=stdin, here=here)
         if isinstance(outcome, GitFailure) and outcome.kind == "too_large":
             raise Unmeasured("scan_limit", "the change is too large to list")
         if isinstance(outcome, GitFailure):
@@ -265,9 +295,7 @@ class LocalRepository:
         try:
             _, output, warnings = self._git(
                 attributes,
-                *("diff-tree", "-r", "-z", "--numstat", "--find-renames=50%", f"-l{RENAME_LIMIT}"),
-                *("--diff-algorithm=myers", "--no-ext-diff", "--no-textconv"),
-                *("--ignore-submodules=none", found[0], head),
+                *("diff-tree", "-r", "-z", "--numstat", *diff_options(), found[0], head),
             )
         except Unmeasured:
             # 129 is any wrong use. Only if the option alone gives it, too, Git doesn't know it.

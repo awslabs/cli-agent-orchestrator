@@ -55,19 +55,50 @@ def _opened(*names: str, make: bool = False) -> Iterator[int]:
         os.close(folder)
 
 
-def checked_path(workplace: str, action_id: str) -> Path:
-    """Where a copy is, if there is no link on the way or in it."""
+@contextmanager
+def open_copy(workplace: str, action_id: str) -> Iterator[tuple[Path, Callable[[], None]]]:
+    """Where a copy is, if there is no link on the way or in it. No sweep removes it meanwhile.
+
+    The function that comes with it raises an error if another folder is there by now.
+    """
     path = snapshot_path(workplace, action_id)
-    with _opened("act", workplace, "actions", action_id):
+    with _opened("act", workplace, "actions", action_id) as folder:
+        fcntl.flock(folder, fcntl.LOCK_SH)
         if any(inside.is_symlink() for inside in path.rglob("*")):
             raise OSError(f"something in the copy of {action_id} is a link; reject the proposal")
-    return path
+
+        def check() -> None:
+            with suppress(FileNotFoundError):
+                if os.path.samestat(os.fstat(folder), os.stat(path)):
+                    return
+            raise OSError(f"the copy of {action_id} was replaced while CAO used it; try again")
+
+        yield path, check
+
+
+def why_left(workplace: str, action_id: str) -> str | None:
+    """Why the copy of an ended proposal is still there. None if it isn't."""
+    path = snapshot_path(workplace, action_id)
+    try:
+        if set(os.listdir(path)) - {".git"}:
+            return "CAO doesn't remove it, because something else is in the folder, too"
+    except FileNotFoundError:
+        return None
+    except OSError as error:
+        return f"it can't be read ({error.strerror}); the next command tries again"
+    return "it is in use or can't be removed; the next command tries again"
 
 
 @contextmanager
-def create_snapshot(clone: LocalRepository, workplace: str) -> Iterator[str]:
-    """The id of a new locked folder that borrows the objects of ``clone``."""
-    action_id = secrets.token_hex(4)
+def create_snapshot(
+    clone: LocalRepository, workplace: str, is_used: Callable[[str], bool]
+) -> Iterator[str]:
+    """The id of a new locked folder that borrows the objects of ``clone``.
+
+    No proposal has the id yet. The folder of one that waits can be gone, and isn't ours to fill.
+    """
+    while is_used(action_id := secrets.token_hex(4)):
+        pass
     with _opened("act", workplace, "actions", make=True) as parent:
         fcntl.flock(parent, fcntl.LOCK_EX)  # So no sweep sees the folder before it is locked.
         os.mkdir(action_id, 0o700, dir_fd=parent)
@@ -96,19 +127,25 @@ def _is_left_over(folder: int) -> bool:
     return set(os.listdir(folder)) <= {".git"}
 
 
-def sweep(is_waiting: Callable[[str], bool]) -> None:
+def sweep(is_waiting: Callable[[str, str], bool]) -> None:
     """Remove the copies of proposals that don't wait any more, or were never saved."""
     skipped = (FileNotFoundError, NotADirectoryError, PermissionError)
     with suppress(FileNotFoundError), _opened("act") as act:
         for workplace in filter(is_workplace, os.listdir(act)):
             with suppress(*skipped), _opened("act", workplace, "actions") as parent:
+                # What is listed was locked by its maker, or is complete.
                 fcntl.flock(parent, fcntl.LOCK_EX)
-                for name in filter(_ID.fullmatch, os.listdir(parent)):
+                names = os.listdir(parent)
+                fcntl.flock(parent, fcntl.LOCK_UN)
+                for name in filter(_ID.fullmatch, names):
                     with suppress(*skipped):
                         folder = _open_in(parent, name)
                         try:
                             # Asked with the lock held: its maker saves before it lets go.
-                            if _is_left_over(folder) and not is_waiting(name):
-                                shutil.rmtree(name, ignore_errors=True, dir_fd=parent)
+                            if _is_left_over(folder) and not is_waiting(workplace, name):
+                                # Empty the folder that was checked. Another can have its name now.
+                                shutil.rmtree(".", ignore_errors=True, dir_fd=folder)
+                                with suppress(OSError):
+                                    os.rmdir(name, dir_fd=parent)
                         finally:
                             os.close(folder)

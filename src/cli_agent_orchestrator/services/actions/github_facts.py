@@ -6,7 +6,6 @@ but a full answer about the repository that was asked for leaves the facts unkno
 
 import json
 import os
-from dataclasses import replace
 from typing import Any, Literal
 
 from cli_agent_orchestrator.services.actions.git_facts import is_oid
@@ -19,6 +18,13 @@ from cli_agent_orchestrator.services.actions.models import (
 from cli_agent_orchestrator.utils.git import GitFailure, run_git
 
 GH_TIMEOUT_SECONDS = 30.0
+# Update checks and telemetry would be more requests.
+QUIET_GH = {
+    "GH_PROMPT_DISABLED": "1",
+    "GH_NO_UPDATE_NOTIFIER": "1",
+    "GH_NO_EXTENSION_UPDATE_NOTIFIER": "1",
+    "GH_TELEMETRY": "false",
+}
 _QUERY = """
 query($owner: String!, $name: String!, $base: String!, $destination: String!, $branch: String!) {
   repository(owner: $owner, name: $name) {
@@ -48,11 +54,14 @@ def _ref(node: Any) -> RemoteRef:
     return RemoteRef("present", oid)
 
 
-def read_target(intent: ActionIntent, gh: str = "gh") -> RemoteFacts:
-    """The base ref, the destination ref and an open pull request from it, in one read by ``gh``."""
+def read_target(intent: ActionIntent, gh: str = "gh", account: bool = False) -> RemoteFacts:
+    """The base ref, the destination ref and an open pull request from it, in one read by ``gh``.
+
+    ``account`` also asks whose login ``gh`` uses.
+    """
     owner, name = intent.base_repo.split("/")
     fields = {
-        "query": _QUERY,
+        "query": _QUERY.replace("{\n", "{\n  viewer { login }\n", 1) if account else _QUERY,
         "owner": owner,
         "name": name,
         "base": f"refs/heads/{intent.base_ref}",
@@ -62,18 +71,11 @@ def read_target(intent: ActionIntent, gh: str = "gh") -> RemoteFacts:
     args = ["graphql", "--hostname", intent.host]
     for key, value in fields.items():
         args += ["--raw-field", f"{key}={value}"]  # Raw: a value such as @file stays text.
-    # ``run_git`` is the bounded runner that never raises; the prefix names the program. The
-    # update checks and telemetry are off because each would be another request.
+    # ``run_git`` is the bounded runner that never raises; the prefix names the program.
     outcome = run_git(
         args,
         prefix=(gh, "api"),
-        env={
-            **os.environ,
-            "GH_PROMPT_DISABLED": "1",
-            "GH_NO_UPDATE_NOTIFIER": "1",
-            "GH_NO_EXTENSION_UPDATE_NOTIFIER": "1",
-            "GH_TELEMETRY": "false",
-        },
+        env={**os.environ, **QUIET_GH},
         timeout=GH_TIMEOUT_SECONDS,
         new_session=True,
         output="bytes",
@@ -97,6 +99,11 @@ def read_target(intent: ActionIntent, gh: str = "gh") -> RemoteFacts:
         repository_id = repository["id"]
         if not isinstance(repository_id, str) or not repository_id:
             raise ValueError("not an id")
+        login = (reply["data"].get("viewer") or {}).get("login") if account else None
+        nameless: tuple[Reason, ...] = ()
+        if account and not (isinstance(login, str) and login):
+            login, detail = None, "GitHub did not say which account gh uses"
+            nameless = (Reason("account_unknown", "incomplete", detail),)
         base, destination = _ref(repository["base"]), _ref(repository["destination"])
         nodes = repository["pullRequests"]["nodes"]
         more = repository["pullRequests"]["pageInfo"]["hasNextPage"]
@@ -106,8 +113,9 @@ def read_target(intent: ActionIntent, gh: str = "gh") -> RemoteFacts:
         own = not all(crosses)
         if more and not own:
             cut_off = _unknown("github_truncated", "GitHub listed only some pull requests")
-            return replace(cut_off, base=base, destination=destination, repository_id=repository_id)
+            reasons = (*cut_off.reasons, *nameless)
+            return RemoteFacts(base, destination, "unknown", reasons, repository_id, login)
         pull_request: Literal["open", "none"] = "open" if own else "none"
-        return RemoteFacts(base, destination, pull_request, repository_id=repository_id)
+        return RemoteFacts(base, destination, pull_request, nameless, repository_id, login)
     except (ValueError, KeyError, TypeError, AttributeError):
         return _unknown("github_reply_invalid", "GitHub's answer was not in the expected form")

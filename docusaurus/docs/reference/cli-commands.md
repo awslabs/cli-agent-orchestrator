@@ -48,7 +48,7 @@ cao --version           # Show version
 | `cao worktrees` | List and remove leftover CAO-managed git worktrees in the current repository (`clean`) |
 | `cao update` | Update CAO to the latest version |
 | `cao decisions` | Manage launch decisions (status, set, tier, off, enable, list, match, …) |
-| `cao act` | Check what a push or a pull request would make public, by your rules (check, rules) |
+| `cao act` | Check what a push or a pull request would make public, by your rules, and save a pull request for a person to read (check, propose, status, reject, rules) |
 | `cao fleet` | Inspect and tear down a *remote* fleet's workers (status, shutdown) |
 | `cao worker` | Talk to one worker in a remote fleet (list, status, send, sessions, attach, logs, release) |
 | `cao flow` | **[Deprecated]** Alias for `schedule` |

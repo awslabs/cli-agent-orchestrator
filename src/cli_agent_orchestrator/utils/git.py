@@ -19,6 +19,7 @@ import subprocess
 import tempfile
 import time
 from collections.abc import Mapping, Sequence
+from contextlib import suppress
 from dataclasses import dataclass
 from typing import IO, Any, Literal
 
@@ -41,6 +42,9 @@ SAFE_GIT_ENVIRONMENT: Mapping[str, str] = {
     "LC_ALL": "C",
     "LANG": "C",
 }
+
+
+_CLEANUP_SECONDS = 5.0
 
 
 @dataclass(frozen=True)
@@ -167,12 +171,14 @@ def _run_in_session(
                 stderr = _wait_capped(process, capture, timeout, max_output)
                 capture.seek(0)
                 stdout = capture.read()
-        except (subprocess.TimeoutExpired, _OutputTooLarge):
-            try:
-                os.killpg(process.pid, signal.SIGKILL)
-            except OSError:
-                process.kill()
-            process.communicate()
+        except BaseException:  # Also Ctrl-C, which a program in its own session doesn't get.
+            if process.returncode is None:  # Once it was waited for, its number can be another's.
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except OSError:
+                    process.kill()
+            with suppress(subprocess.TimeoutExpired):
+                process.communicate(timeout=_CLEANUP_SECONDS)
             raise
     finally:
         for file in (capture, feed):

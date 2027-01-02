@@ -1,12 +1,13 @@
 """Find secret patterns in text, and show text that is safe to print."""
 
-from cli_agent_orchestrator.services.secret_gate import (
-    _has_invisible,
-    find_secret_matches,
-    scan_for_secrets,
-)
+import re
+
+from cli_agent_orchestrator.services.secret_gate import find_secret_matches, scan_for_secrets
 
 HIDDEN = "[hidden: matches a secret pattern]"
+# Python calls these printable, but they show nothing: the combining grapheme joiner and the
+# variation selectors.
+_UNSEEN = re.compile(r"[\u034f\ufe00-\ufe0f\U000e0100-\U000e01ef]")
 
 
 def find_patterns(text: str) -> list[tuple[str, int]]:
@@ -22,7 +23,7 @@ def quoted(text: str) -> str:
     return "".join(
         (
             char
-            if char.isprintable() and char != "\\" and not _has_invisible(char)
+            if char.isprintable() and char != "\\" and not _UNSEEN.match(char)
             else char.encode("unicode_escape", "surrogatepass").decode()
         )
         for char in text
