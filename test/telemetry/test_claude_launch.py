@@ -38,6 +38,12 @@ echo "$last" > "$SEEN"
 
 @pytest.fixture
 def home(tmp_path, monkeypatch):
+    """Isolate the launch from the host CLI, settings and socket directory.
+
+    :param tmp_path: Temporary root for the fake CLI and both homes.
+    :param monkeypatch: Redirect the launch paths and disable the optional inbox by default.
+    :returns: The temporary root.
+    """
     cao, user, work = tmp_path / "cao", tmp_path / "user", tmp_path / "user/work"
     for folder in (cao, user / ".claude", work / ".claude"):
         folder.mkdir(parents=True)
@@ -48,7 +54,6 @@ def home(tmp_path, monkeypatch):
     odd.symlink_to(user)
     monkeypatch.setattr(telemetry.Path, "home", lambda: odd)
     monkeypatch.setattr(claude_code, "stop_hook_settings", lambda name: HOOK)
-    # Exercise telemetry independently of the host CLI and socket directory.
     monkeypatch.setattr(claude_code, "_prepare_socket", lambda _: None)
     tools = tmp_path / "bin"
     tools.mkdir()
@@ -101,9 +106,15 @@ def said():
 
 
 async def launch(home, hook=None, shell="bash", start_up=None, *, pane=None, **variables):
-    """Run the provider's real ``initialize``, with the line that it types in a real shell.
+    """Run the provider's version probe and launch command in a real shell.
 
-    Returns that line, and what Claude Code got as settings. ``start_up``: the shell's own file.
+    :param home: Isolated root with a fake Claude executable.
+    :param hook: Workplace for the optional Stop hook.
+    :param shell: Name of the launch shell.
+    :param start_up: Optional shell startup commands.
+    :param pane: Backend double for observing the launch.
+    :param variables: Extra shell environment variables.
+    :returns: The launch line and the settings Claude received.
     """
     if pane is None:
         pane = MagicMock()
@@ -121,6 +132,12 @@ async def launch(home, hook=None, shell="bash", start_up=None, *, pane=None, **v
         command.append("-i")
 
     def type_in(session, window, line):
+        """Expose shell output to the provider's pane probe.
+
+        :param session: Target session name.
+        :param window: Target window name.
+        :param line: Command sent by the provider.
+        """
         run = [*command, "-c", line]
         done = subprocess.run(run, env=environment, capture_output=True, text=True, timeout=30)
         assert done.returncode == 0 and "PLANT" not in done.stdout + done.stderr

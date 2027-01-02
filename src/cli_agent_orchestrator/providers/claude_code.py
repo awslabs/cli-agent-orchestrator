@@ -1453,8 +1453,10 @@ class ClaudeCodeProvider(BaseProvider):
         # Unset all matching vars except CLAUDE_CODE_USE_*,
         # CLAUDE_CODE_SKIP_*_AUTH (needed for provider authentication:
         # Bedrock, Vertex AI, Foundry), and CLAUDE_CODE_EFFORT_LEVEL (user pref).
+        # A bare unset aborts zsh under set -e. Name CLAUDECODE explicitly
+        # so unset always has an argument, even when the filter finds nothing.
         unset_cmd = (
-            "unset $(env | sed -n 's/^\\(CLAUDE[A-Z_]*\\)=.*/\\1/p'"
+            "unset CLAUDECODE $(env | sed -n 's/^\\(CLAUDE[A-Z_]*\\)=.*/\\1/p'"
             " | grep -v -E 'CLAUDE_CODE_USE_(BEDROCK|VERTEX|FOUNDRY)"
             "|CLAUDE_CODE_SKIP_(BEDROCK|VERTEX|FOUNDRY)_AUTH"
             "|CLAUDE_CODE_EFFORT_LEVEL'"
