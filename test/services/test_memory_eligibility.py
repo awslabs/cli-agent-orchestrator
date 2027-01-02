@@ -159,7 +159,7 @@ def test_exclusion_precedes_per_scope_cap(seeded, registry):
         key = f"entry-{i:02}"
         _run(service.store(key=key, content=key, scope="global", terminal_context=ctx))
         service._update_index(
-            "global", None, key, "reference", "", key, f"2027-01-{12-i:02}T00:00:00Z", "update"
+            "global", None, key, "reference", "", key, f"2099-01-{12-i:02}T00:00:00Z", "update"
         )
     registry.register_source(FixtureSource(keys=("entry-00",)))
     block = service.get_memory_context(ctx)
