@@ -328,3 +328,44 @@ test('a failed send loses no text on a reload when the browser storage is nearly
   await expect(field).toHaveValue(`${first}\n${second}`)
   await expect(page.getByText('This may have arrived already')).toBeVisible()
 })
+
+test('live terminal dictation and keyboard replacement send replaced text once (#2283)', async ({ page }) => {
+  const inputs: string[] = []
+  await page.routeWebSocket(/\/terminals\/alpha001\/ws/, ws => {
+    ws.onMessage(raw => {
+      const msg = JSON.parse(typeof raw === 'string' ? raw : raw.toString('utf8')) as { type: string; data?: string }
+      if (msg.type === 'input' && msg.data) inputs.push(msg.data)
+    })
+  })
+
+  await openAgentFromHome(page, 'developer', 'alpha001')
+  await page.getByRole('button', { name: 'Live terminal' }).tap()
+  const textarea = page.locator('textarea.xterm-helper-textarea')
+  await textarea.waitFor({ state: 'attached' })
+
+  await page.evaluate(() => {
+    const ta = document.querySelector<HTMLTextAreaElement>('textarea.xterm-helper-textarea')!
+    ta.focus()
+    const replaceTail = (next: string, inputType = 'insertText') => {
+      ta.setSelectionRange(0, ta.value.length)
+      ta.dispatchEvent(new InputEvent('beforeinput', { bubbles: true, cancelable: true, inputType, data: next }))
+      ta.value = next
+      ta.setSelectionRange(next.length, next.length)
+      ta.dispatchEvent(new InputEvent('input', { bubbles: true, inputType, data: next }))
+    }
+    for (const guess of ['coo', 'cool', 'cool, bat', 'cool, but', 'cool, but can you']) {
+      replaceTail(guess)
+    }
+  })
+
+  await expect.poll(() => {
+    const chars: string[] = []
+    for (const chunk of inputs) {
+      for (const ch of chunk) {
+        if (ch === '\x7f') chars.pop()
+        else if (ch >= ' ') chars.push(ch)
+      }
+    }
+    return chars.join('')
+  }).toBe('cool, but can you')
+})
