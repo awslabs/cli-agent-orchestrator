@@ -130,7 +130,9 @@ respective persistence and projection behavior.
 `services/actions/` measures an outward action for `cao act check`: the shared values
 (`models.py`), local Git reads (`git_facts.py`), one optional GitHub read (`github_facts.py`)
 and the measurement (`measure.py`). `rules.py` reads and confirms the person's rules, and
-`decision.py` is the pure function that answers refuse, hold, ask or allow. Nothing is sent; see
+`decision.py` is the pure function that answers refuse, hold, ask or allow. `proposals.py` saves a
+pull request for a person: the row and its texts in `act_actions` (`store.py`), and a copy of its
+commits in a private folder (`snapshot.py`). Nothing is sent; see
 [Outward actions](docs/act.md).
 
 `services/remote/` supports the experimental `cao remote` command: a local registry

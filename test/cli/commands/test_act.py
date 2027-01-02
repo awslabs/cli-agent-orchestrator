@@ -122,6 +122,7 @@ class FakeGh:
             return None if oid is None else {"target": {"oid": oid}}
 
         repository = {
+            "id": "R_shop",
             "nameWithOwner": name,
             "base": ref(base),
             "destination": ref(destination),

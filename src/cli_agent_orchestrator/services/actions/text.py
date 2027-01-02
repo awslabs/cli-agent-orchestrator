@@ -1,6 +1,10 @@
 """Find secret patterns in text, and show text that is safe to print."""
 
-from cli_agent_orchestrator.services.secret_gate import find_secret_matches, scan_for_secrets
+from cli_agent_orchestrator.services.secret_gate import (
+    _has_invisible,
+    find_secret_matches,
+    scan_for_secrets,
+)
 
 HIDDEN = "[hidden: matches a secret pattern]"
 
@@ -11,6 +15,18 @@ def find_patterns(text: str) -> list[tuple[str, int]]:
     for name, line, _ in find_secret_matches(text):
         lines.setdefault(line, name)
     return [(name, line) for line, name in sorted(lines.items())]
+
+
+def quoted(text: str) -> str:
+    """``text`` on one line, so that two different texts never look the same. Nothing is hidden."""
+    return "".join(
+        (
+            char
+            if char.isprintable() and char != "\\" and not _has_invisible(char)
+            else char.encode("unicode_escape", "surrogatepass").decode()
+        )
+        for char in text
+    )
 
 
 def printable(text: str) -> str:
