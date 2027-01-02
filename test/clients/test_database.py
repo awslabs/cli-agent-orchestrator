@@ -278,6 +278,7 @@ class TestTerminalOperations:
         mock_session.__exit__ = MagicMock(return_value=False)
 
         mock_query = MagicMock()
+        mock_query.filter.return_value.first.return_value = ("uid-1",)
         mock_query.filter.return_value.delete.return_value = 1
         mock_session.query.return_value = mock_query
         mock_session_class.return_value = mock_session
@@ -286,7 +287,7 @@ class TestTerminalOperations:
 
         assert result is True
         mock_session.commit.assert_called_once()
-        mock_finalize.assert_called_once_with(["test123"], "deleted")
+        mock_finalize.assert_called_once_with({"test123": "uid-1"}, "deleted")
 
     @patch("cli_agent_orchestrator.clients.database.SessionLocal")
     def test_delete_terminal_not_found(self, mock_session_class):
@@ -296,7 +297,7 @@ class TestTerminalOperations:
         mock_session.__exit__ = MagicMock(return_value=False)
 
         mock_query = MagicMock()
-        mock_query.filter.return_value.delete.return_value = 0
+        mock_query.filter.return_value.first.return_value = None
         mock_session.query.return_value = mock_query
         mock_session_class.return_value = mock_session
 
@@ -520,7 +521,9 @@ class TestTerminalOperations:
         mock_session.__exit__ = MagicMock(return_value=False)
 
         mock_query = MagicMock()
-        mock_query.filter.return_value.delete.return_value = 2
+        mock_query.filter.return_value.all.return_value = [("t1",), ("t2",)]
+        mock_query.filter.return_value.first.return_value = (None,)  # launch_uid
+        mock_query.filter.return_value.delete.return_value = 1
         mock_session.query.return_value = mock_query
         mock_session_class.return_value = mock_session
 
@@ -2896,6 +2899,7 @@ class TestListTerminalsInSessions:
             "session_incarnation_id",
             # #1131: the stored Kiro identity record, None for other providers.
             "identity_verified",
+            "launch_uid",
             # #1225: end of a kept child's window, None when not kept.
             "kept_until",
             "last_active",

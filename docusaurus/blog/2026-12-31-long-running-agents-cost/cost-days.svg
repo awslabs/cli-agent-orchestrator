@@ -1,0 +1,71 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="720" height="568" role="img" aria-label="Cost of one Opus call by day" font-family="Liberation Sans, Arial, sans-serif">
+<rect width="100%" height="100%" fill="#fff"/>
+<text x="28.0" y="44.0" font-size="30" fill="#191919" text-anchor="start" font-weight="700">Cost of one Opus call, day by day</text>
+<text x="28.0" y="76.0" font-size="21" fill="#666666" text-anchor="start" font-weight="400">Index: cost per Opus call across 22–28 December = 100</text>
+<line x1="66.0" y1="430.0" x2="700.0" y2="430.0" stroke="#c2c2c2" stroke-width="1"/>
+<text x="56.0" y="437.0" font-size="20" fill="#666666" text-anchor="end" font-weight="400">0</text>
+<line x1="66.0" y1="360.0" x2="700.0" y2="360.0" stroke="#e7e7e7" stroke-width="1"/>
+<text x="56.0" y="367.0" font-size="20" fill="#666666" text-anchor="end" font-weight="400">50</text>
+<line x1="66.0" y1="290.0" x2="700.0" y2="290.0" stroke="#e7e7e7" stroke-width="1"/>
+<text x="56.0" y="297.0" font-size="20" fill="#666666" text-anchor="end" font-weight="400">100</text>
+<line x1="66.0" y1="220.0" x2="700.0" y2="220.0" stroke="#e7e7e7" stroke-width="1"/>
+<text x="56.0" y="227.0" font-size="20" fill="#666666" text-anchor="end" font-weight="400">150</text>
+<line x1="66.0" y1="150.0" x2="700.0" y2="150.0" stroke="#e7e7e7" stroke-width="1"/>
+<text x="56.0" y="157.0" font-size="20" fill="#666666" text-anchor="end" font-weight="400">200</text>
+<path d="M68.5 430v-104.9q0 -4 4 -4h6.2q4 0 4 4v104.9z" fill="#257de0"/>
+<text x="75.6" y="458.0" font-size="20" fill="#666666" text-anchor="middle" font-weight="400">29 Nov</text>
+<path d="M87.7 430v-125.3q0 -4 4 -4h6.2q4 0 4 4v125.3z" fill="#257de0"/>
+<path d="M106.9 430v-173.6q0 -4 4 -4h6.2q4 0 4 4v173.6z" fill="#257de0"/>
+<path d="M126.1 430v-181.6q0 -4 4 -4h6.2q4 0 4 4v181.6z" fill="#257de0"/>
+<path d="M145.3 430v-104.4q0 -4 4 -4h6.2q4 0 4 4v104.4z" fill="#257de0"/>
+<path d="M164.6 430v-228.6q0 -4 4 -4h6.2q4 0 4 4v228.6z" fill="#257de0"/>
+<text x="171.7" y="189.4" font-size="21" fill="#191919" text-anchor="middle" font-weight="700" stroke="#fff" stroke-width="6" stroke-linejoin="round" paint-order="stroke">166</text>
+<path d="M183.8 430v-93.8q0 -4 4 -4h6.2q4 0 4 4v93.8z" fill="#257de0"/>
+<text x="190.9" y="458.0" font-size="20" fill="#666666" text-anchor="middle" font-weight="400">5</text>
+<path d="M203.0 430v-136.4q0 -4 4 -4h6.2q4 0 4 4v136.4z" fill="#257de0"/>
+<path d="M222.2 430v-151.4q0 -4 4 -4h6.2q4 0 4 4v151.4z" fill="#257de0"/>
+<path d="M241.4 430v-213.5q0 -4 4 -4h6.2q4 0 4 4v213.5z" fill="#257de0"/>
+<path d="M260.6 430v-79.6q0 -4 4 -4h6.2q4 0 4 4v79.6z" fill="#257de0"/>
+<path d="M279.8 430v-107.9q0 -4 4 -4h6.2q4 0 4 4v107.9z" fill="#257de0"/>
+<path d="M299.0 430v-113.9q0 -4 4 -4h6.2q4 0 4 4v113.9z" fill="#257de0"/>
+<path d="M318.3 430v-57.7q0 -4 4 -4h6.2q4 0 4 4v57.7z" fill="#257de0"/>
+<text x="325.4" y="458.0" font-size="20" fill="#666666" text-anchor="middle" font-weight="400">12</text>
+<path d="M337.5 430v-59.8q0 -4 4 -4h6.2q4 0 4 4v59.8z" fill="#257de0"/>
+<path d="M356.7 430v-73.5q0 -4 4 -4h6.2q4 0 4 4v73.5z" fill="#257de0"/>
+<path d="M375.9 430v-55.4q0 -4 4 -4h6.2q4 0 4 4v55.4z" fill="#257de0"/>
+<path d="M395.1 430v-58.3q0 -4 4 -4h6.2q4 0 4 4v58.3z" fill="#257de0"/>
+<path d="M414.3 430v-56.0q0 -4 4 -4h6.2q4 0 4 4v56.0z" fill="#257de0"/>
+<text x="421.4" y="458.0" font-size="20" fill="#666666" text-anchor="middle" font-weight="400">17</text>
+<path d="M433.5 430v-81.2q0 -4 4 -4h6.2q4 0 4 4v81.2z" fill="#257de0"/>
+<text x="440.6" y="336.8" font-size="21" fill="#191919" text-anchor="middle" font-weight="700" stroke="#fff" stroke-width="6" stroke-linejoin="round" paint-order="stroke">61</text>
+<path d="M452.7 430v-56.2q0 -4 4 -4h6.2q4 0 4 4v56.2z" fill="#257de0"/>
+<path d="M472.0 430v-63.9q0 -4 4 -4h6.2q4 0 4 4v63.9z" fill="#257de0"/>
+<path d="M491.2 430v-63.7q0 -4 4 -4h6.2q4 0 4 4v63.7z" fill="#257de0"/>
+<path d="M510.4 430v-107.1q0 -4 4 -4h6.2q4 0 4 4v107.1z" fill="#257de0"/>
+<text x="517.5" y="458.0" font-size="20" fill="#666666" text-anchor="middle" font-weight="400">22</text>
+<path d="M529.6 430v-160.3q0 -4 4 -4h6.2q4 0 4 4v160.3z" fill="#257de0"/>
+<path d="M548.8 430v-130.2q0 -4 4 -4h6.2q4 0 4 4v130.2z" fill="#257de0"/>
+<path d="M568.0 430v-136.5q0 -4 4 -4h6.2q4 0 4 4v136.5z" fill="#257de0"/>
+<path d="M587.2 430v-145.9q0 -4 4 -4h6.2q4 0 4 4v145.9z" fill="#257de0"/>
+<text x="594.3" y="458.0" font-size="20" fill="#666666" text-anchor="middle" font-weight="400">26</text>
+<path d="M606.4 430v-197.2q0 -4 4 -4h6.2q4 0 4 4v197.2z" fill="#257de0"/>
+<text x="613.5" y="220.8" font-size="21" fill="#191919" text-anchor="middle" font-weight="700" stroke="#fff" stroke-width="6" stroke-linejoin="round" paint-order="stroke">144</text>
+<path d="M625.7 430v-133.1q0 -4 4 -4h6.2q4 0 4 4v133.1z" fill="#257de0"/>
+<path d="M644.9 430v-146.2q0 -4 4 -4h6.2q4 0 4 4v146.2z" fill="#9dc8f7"/>
+<path d="M664.1 430v-72.9q0 -4 4 -4h6.2q4 0 4 4v72.9z" fill="#257de0"/>
+<text x="671.2" y="458.0" font-size="20" fill="#666666" text-anchor="middle" font-weight="400">30</text>
+<text x="680.8" y="345.1" font-size="21" fill="#191919" text-anchor="middle" font-weight="700" stroke="#fff" stroke-width="6" stroke-linejoin="round" paint-order="stroke">55</text>
+<path d="M683.3 430v-73.0q0 -4 4 -4h6.2q4 0 4 4v73.0z" fill="#257de0"/>
+<line x1="66.0" y1="290.0" x2="700.0" y2="290.0" stroke="#666666" stroke-width="1.5" stroke-dasharray="6 4"/>
+<line x1="68.5" y1="128.0" x2="313.3" y2="128.0" stroke="#666666" stroke-width="2"/>
+<text x="68.5" y="118.0" font-size="17" fill="#191919" text-anchor="start" font-weight="700">29 Nov – 11 Dec</text>
+<line x1="318.3" y1="128.0" x2="505.4" y2="128.0" stroke="#666666" stroke-width="2"/>
+<text x="318.3" y="118.0" font-size="17" fill="#191919" text-anchor="start" font-weight="700">12–21 Dec</text>
+<line x1="510.4" y1="128.0" x2="639.9" y2="128.0" stroke="#666666" stroke-width="2"/>
+<text x="510.4" y="118.0" font-size="17" fill="#191919" text-anchor="start" font-weight="700">Base week</text>
+<line x1="664.1" y1="128.0" x2="697.5" y2="128.0" stroke="#666666" stroke-width="2"/>
+<text x="697.5" y="118.0" font-size="17" fill="#191919" text-anchor="end" font-weight="700">30–31 Dec</text>
+<text x="28.0" y="496.0" font-size="20" fill="#666666" text-anchor="start" font-weight="400">UTC days. Pale shows 29 December, when the first changes went in.</text>
+<text x="28.0" y="522.0" font-size="20" fill="#666666" text-anchor="start" font-weight="400">30 December includes six hours before the report’s after window.</text>
+<text x="28.0" y="548.0" font-size="20" fill="#666666" text-anchor="start" font-weight="400">31 December covers four hours.</text>
+</svg>

@@ -655,6 +655,24 @@ def test_wait_failed_exit_1(runner):
     assert result.exit_code == 1
 
 
+@pytest.mark.parametrize(
+    "command", [["run", "wf"], ["run", "wf", "--wait"], ["wait", "run1"], ["resume", "run1"]]
+)
+def test_a_stop_at_a_gate_is_not_a_failure(runner, command):
+    """Issue #641: every command that follows a run ends at a gate, says so and exits 0."""
+    snapshot = _resp(200, _snap("awaiting_approval"))
+    submitted = _resp(202, {"run_id": "run1", "state": "running", "links": {}})
+    with (
+        patch("cli_agent_orchestrator.cli.commands.workflow.api_http") as mock_req,
+        patch("cli_agent_orchestrator.cli.commands.workflow.time.sleep"),
+    ):
+        mock_req.get.side_effect = [snapshot] * 5  # not endless: a follower that polls on fails
+        mock_req.post.return_value = submitted if command == ["run", "wf"] else snapshot
+        result = runner.invoke(workflow, command)
+    assert result.exit_code == 0, result.output
+    assert "awaiting_approval" in result.output
+
+
 def test_wait_unknown_404(runner):
     with patch("cli_agent_orchestrator.cli.commands.workflow.api_http") as mock_req:
         mock_req.get.return_value = _resp(404, {"detail": "unknown run 'ghost'"})

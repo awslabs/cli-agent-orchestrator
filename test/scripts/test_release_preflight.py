@@ -807,7 +807,7 @@ class TestReleaseWorkflow:
 
     def test_the_bump_comes_from_the_preflight_for_both_events(self):
         """The dispatch input is validated by the preflight, then read from its output."""
-        steps = _workflow()["jobs"]["release"]["steps"]
+        steps = _workflow()["jobs"]["prepare-release"]["steps"]
         (step,) = [s for s in steps if "bump_version.py" in s.get("run", "")]
         assert step["env"]["BUMP"] == "${{ needs.preflight.outputs.bump }}"
         assert 'bump_version.py "$BUMP"' in step["run"]
@@ -818,7 +818,7 @@ class TestReleaseWorkflow:
         assert set(permissions.values()) == {"read"}
 
     def test_the_release_job_waits_for_a_positive_decision(self):
-        job = _workflow()["jobs"]["release"]
+        job = _workflow()["jobs"]["prepare-release"]
         assert job["needs"] == "preflight"
         assert "needs.preflight.outputs.should_release == 'true'" in job["if"]
 
@@ -828,7 +828,7 @@ class TestTheReleaseJobCannotTagAVersionPublishWouldRefuse:
     be able to produce one. 2.5.3 and 2.5.4 went out by hand because it could (#899, #946)."""
 
     def _steps(self) -> List[Dict[str, Any]]:
-        return _workflow()["jobs"]["release"]["steps"]
+        return _workflow()["jobs"]["prepare-release"]["steps"]
 
     def _index(self, predicate) -> int:
         return next(i for i, s in enumerate(self._steps()) if predicate(s))
@@ -841,7 +841,7 @@ class TestTheReleaseJobCannotTagAVersionPublishWouldRefuse:
     def test_the_publish_check_runs_after_the_bump_and_before_anything_is_tagged(self):
         check = self._index(lambda s: "assert_release_version.py" in s.get("run", ""))
         bump = self._index(lambda s: "bump_version.py" in s.get("run", ""))
-        # The commit, the tag and the push all happen in scripts/release_commit.py.
+        # scripts/release_commit.py makes the commit and the tag. push-release pushes them later.
         tag = self._index(lambda s: "release_commit.py" in s.get("run", ""))
         assert bump < check < tag
         run = self._steps()[check]["run"]

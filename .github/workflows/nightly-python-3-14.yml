@@ -20,7 +20,7 @@ jobs:
     name: Python 3.14 tests
     if: github.repository == 'awslabs/cli-agent-orchestrator'
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 120
 
     steps:
       - name: Checkout code

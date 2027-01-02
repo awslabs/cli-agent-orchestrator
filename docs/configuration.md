@@ -6,7 +6,7 @@ CAO stores user configuration in a single file, `~/.aws/cli-agent-orchestrator/s
 CLI flag  >  CAO_* environment variable  >  settings.json  >  built-in default
 ```
 
-`ConfigService` (`services/config_service.py`) is the single reader/writer behind this precedence chain. `agents`, `skills`, `server`, `memory`, `terminal`, `apps`, `act`, and `data_foundation` are fully wired: setting any of their keys in `settings.json` (or the mapped `CAO_*` env var) has a real runtime effect. `network` and `auth` are schema-only for now — see the "env-var only" callouts in those sections below and in the env-var reference.
+`ConfigService` (`services/config_service.py`) is the single reader/writer behind this precedence chain. `agents`, `skills`, `server`, `memory`, `terminal`, `apps`, `act`, `telemetry`, and `data_foundation` are fully wired: setting any of their keys in `settings.json` (or the mapped `CAO_*` env var) has a real runtime effect. `network` and `auth` are schema-only for now — see the "env-var only" callouts in those sections below and in the env-var reference.
 
 > `.env` file handling (`utils/env.py`, forwarded provider env vars) is a separate, out-of-scope surface — unaffected by this doc.
 
@@ -144,6 +144,9 @@ re-enable events to resume pruning previously recorded rows. See [event-store.md
     "v3_allow_unverified_versions": false
   },
   "act": {
+    "enabled": false
+  },
+  "telemetry": {
     "enabled": false
   },
   "data_foundation": {
@@ -319,7 +322,7 @@ for profile fields and when to choose a longer cache.
 | `instruction_promotion_enabled` | `false` | Opt-in switch for promoting reinforced lessons into agent profile files (`cao memory promote --apply`). Requires `learning_enabled=true` (promotion ⊂ learning ⊂ memory). Env override: `CAO_MEMORY_INSTRUCTION_PROMOTION_ENABLED`. ⚠️ Promoted lesson text is agent-generated: review every promote diff as an untrusted-instruction change before applying — see [Self-Learning](self-learning.md#phase-2--instruction-promotion). |
 | `workflow_journal_capture_output` | `false` | ⚠️ **Security-relevant opt-in, but narrower than it sounds — read the note below this table.** Governs exactly two surfaces: the **event log's** output digest, and the **diagnostics bundle's** output excerpts. Turning it ON adds step output text to those two. It does **not** control the `workflow_run_step` projection, which retains output unconditionally either way. Retained text is size-capped (below) and cleaned through the shared `audit_log` sanitizer — transport hygiene (control-character stripping, size limiting), **not** secret redaction: a credential in a step's output is retained verbatim. |
 | `workflow_journal_output_cap_bytes` | `8192` | Per-output byte cap applied when `workflow_journal_capture_output` is on; anything longer is truncated with the shared `[…truncated]` marker. Deliberately above `audit_log`'s 4 KiB per-field cap because a worker step's output is materially larger than a single audit field. Must be `>= 1`. |
-| `workflow_journal_retention_days` | `30` | Age bound for the startup retention sweep: a run whose `started_at` is older than this many days is pruned (run row, steps, events, and seq high-water, in one cascade). **`0` DISABLES the age bound** (unlimited) — it does not mean "expire everything". Must be `>= 0`. |
+| `workflow_journal_retention_days` | `30` | Age bound for the startup retention sweep: a run whose `started_at` is older than this many days is pruned (run row, steps, events, gates, and seq high-water, in one cascade). A run that waits at a gate is never pruned. **`0` DISABLES the age bound** (unlimited) — it does not mean "expire everything". Must be `>= 0`. |
 | `workflow_journal_retention_count` | `100` | Run-count bound for the same sweep: runs beyond the most-recent N are pruned. Pruning is the **union** of the two bounds — whichever matches a run first removes it. **`0` DISABLES the count bound** (unlimited) — it does not mean "keep zero runs"; both bounds at `0` makes the sweep a no-op. To remove a specific run, use `DELETE /workflows/runs/{id}` instead. Must be `>= 0`. |
 
 > #### ⚠️ Step output is retained regardless of `workflow_journal_capture_output`
@@ -575,6 +578,12 @@ Default-off. See [../src/cli_agent_orchestrator/ext_apps/apps.py](../src/cli_age
 | Setting | Default | Description |
 |---------|---------|--------------|
 | `enabled` | `false` | Turns on [`cao act check`](act.md), which measures a push or a pull request and sends nothing. Only `true` or `false`. There is no environment variable for it. |
+
+### Claude Code's own telemetry (`telemetry`)
+
+`telemetry.enabled` (default `false`, no environment variable) keeps the metadata of the log records of
+the Claude Code agents that CAO launches in a local file. cao-server then starts
+`cao-telemetry-receiver` within about a minute. See [telemetry](telemetry.md).
 
 ### Data Foundation (`data_foundation`)
 

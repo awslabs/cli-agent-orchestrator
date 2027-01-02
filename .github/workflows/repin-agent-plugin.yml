@@ -21,8 +21,9 @@ name: Repin agent-plugin packages
 # alone. The triggering run is read as DATA only: its id and its head repository's full
 # name, both passed through `env:`, to ask the API whether its PyPI job succeeded and to
 # refuse a run whose code came from a fork. No artifact, ref, SHA, branch name or other text
-# from it reaches a checkout or a `run:` block. The key job checks out `main` and repins to
-# the version `main`'s `pyproject.toml` carries, and only if PyPI already serves it, so a
+# from it reaches a checkout or a `run:` block. Both jobs below check out `github.sha`, which
+# is the head of `main` when this run was triggered, and repin to the version its
+# `pyproject.toml` carries, and only if PyPI already serves it, so a
 # run started by a lookalike workflow (any run named "Publish to PyPI", on any branch of
 # this repository) can at most make the repin that should happen anyway. A run whose code
 # came from a fork (a fork's pull request runs here with the fork's workflow files) is
@@ -30,7 +31,9 @@ name: Repin agent-plugin packages
 #
 # `workflow_dispatch` is the repair path, the one #1384 needed by hand: run it from `main`
 # after a publish whose repin failed or was skipped. A dispatch from any other ref is refused
-# twice, by the first step below and by the environment's policy.
+# twice, by the first step below and by the environment's policy. Start a new run rather than
+# re-running a failed one: a re-run keeps its old `github.sha`, and its push is rejected if
+# `main` has moved since.
 on:
   workflow_run:
     workflows: [Publish to PyPI]
@@ -48,8 +51,8 @@ env:
 jobs:
   # No secret and no write: decides whether the key job runs at all. A run that published
   # passes, and so do a dispatch from `main` and a same-repository lookalike run (above). What
-  # guards the key is the main-only `release-deploy` environment and the checkout of `main`,
-  # not this gate alone.
+  # guards the key is the main-only `release-deploy` environment, the checkout of `github.sha`
+  # and the bundle check, not this gate alone.
   published:
     name: Did that run publish to PyPI
     if: github.repository == 'awslabs/cli-agent-orchestrator'
@@ -98,37 +101,32 @@ jobs:
             echo "published=false" >> "$GITHUB_OUTPUT"
           fi
 
+  # Everything that runs project code or an installed tool: no key, no environment and no
+  # write access. It hands the commit over as a git bundle, which push-repin treats as
+  # untrusted.
   regenerate-agent-plugin:
-    # test/scripts/test_release_key_proof.py compares this whole job, and everything outside
-    # `jobs:` here, with test/_support/release_key_pins.py; not the scripts the steps run.
     name: Regenerate the committed agent-plugin packages
     needs: published
     if: needs.published.outputs.published == 'true'
-    # Two repins must not race each other's push to `main`. The group is on this job, not
-    # the workflow: GitHub keeps one pending entry per group and cancels it when a newer one
-    # queues, so at workflow level a run that publishes nothing (a TestPyPI dispatch) could
-    # replace the pending repin of a real publish (review on #1460, F2). Here only runs that
-    # will repin queue, and each repins `main`'s own version, so a replaced one loses nothing.
-    concurrency:
-      group: repin-agent-plugin
-      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    # The key lives in the release-deploy environment (policy: the main branch only).
-    environment: release-deploy
     permissions:
-      contents: write  # the job's own token; the push itself goes over SSH with the key
+      contents: read
+    outputs:
+      committed: ${{ steps.commit.outputs.committed }}
+      base_sha: ${{ github.sha }}
     steps:
-      # `ssh-key` rather than the default GITHUB_TOKEN: a push made with the workflow
-      # token does not trigger downstream workflows, and this pushes to `main`. Same
-      # deploy key `release.yml` already uses, so no new secret is introduced.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
-          ref: main
+          ref: ${{ github.sha }}
           fetch-depth: 0
-          ssh-key: ${{ secrets.RELEASE_DEPLOY_KEY }}
+          persist-credentials: false
 
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+        with:
+          # For a workflow_dispatch, the manual trigger, the default restores a cache that any
+          # workflow run on main can write. For a workflow_run the default is already off.
+          enable-cache: false
 
       - name: Install the project
         run: uv sync --locked --all-extras --dev
@@ -162,6 +160,7 @@ jobs:
       # `.agents/plugins/`), which carry the pinned version, so both are diffed and added
       # here. Naming only `agent-plugin/` would leave a catalog stale on `main` (#1409).
       - name: Commit the regenerated packages if they changed
+        id: commit
         run: |
           set -euo pipefail
           if git diff --quiet -- agent-plugin/ .claude-plugin/ .agents/plugins/; then
@@ -173,14 +172,95 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add agent-plugin/ .claude-plugin/ .agents/plugins/
           git commit -m "chore(agent-plugin): repin packages to v${version}"
-          git push origin HEAD:main
+          echo "committed=true" >> "$GITHUB_OUTPUT"
 
       # The ONLY caller of `--require-current-pin`. `make check-agent-plugin` in `ci.yml`
       # deliberately tolerates `committed < pyproject`, because `release.yml` bumps the
-      # version on `main` before this job repins and strict equality in that window would
+      # version on `main` before this workflow repins and strict equality in that window would
       # redden `main` and every open PR (defect G1c). That tolerance needs somewhere it does
-      # NOT apply, or a forgotten repin is caught nowhere: this is it. After this job has
-      # regenerated and pushed, the committed packages MUST pin exactly the published
-      # version.
+      # NOT apply, or a forgotten repin is caught nowhere: this is it. The packages just
+      # committed MUST pin exactly the published version. It needs uv, so it runs here, before
+      # the bundle, and not after the push: push-repin pushes this commit or nothing. It also
+      # runs when there was nothing to commit.
       - name: Assert the committed packages now pin the current version exactly
         run: uv run python scripts/build_agent_plugin.py --check --require-current-pin
+
+      # Exactly the new commit. With nothing to commit there is no bundle, and push-repin is
+      # skipped.
+      - name: Bundle the repin commit
+        if: steps.commit.outputs.committed == 'true'
+        run: git bundle create "$RUNNER_TEMP/repin.bundle" "$GITHUB_SHA..HEAD"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        if: steps.commit.outputs.committed == 'true'
+        with:
+          name: repin-bundle
+          path: ${{ runner.temp }}/repin.bundle
+          if-no-files-found: error
+          retention-days: 1
+
+  # The only job here with the release key, laid out as push-release is in release.yml: git
+  # and the scripts of the reviewed commit, on a runner that the job above has not touched.
+  push-repin:
+    # test/scripts/test_release_key_proof.py compares this whole job, and everything outside
+    # `jobs:` here, with test/_support/release_key_pins.py, and limits what a job with the key
+    # may run even when that copy is updated.
+    name: Push the repin commit
+    needs: regenerate-agent-plugin
+    if: needs.regenerate-agent-plugin.outputs.committed == 'true'
+    # Two repins must not race each other's push to `main`. The group is on this job, not
+    # the workflow: GitHub keeps one pending entry per group and cancels it when a newer one
+    # queues, so at workflow level a run that publishes nothing (a TestPyPI dispatch) could
+    # replace the pending repin of a real publish (review on #1460, F2). Here only runs that
+    # have a repin to push queue, and a newer one repins the same or a later version. A run
+    # that waited for one with the same repin ends green and pushes nothing (push_repin.py).
+    concurrency:
+      group: repin-agent-plugin
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # The key lives in the release-deploy environment (policy: the main branch only).
+    environment: release-deploy
+    permissions:
+      contents: read  # for checkout; the push goes over SSH with the key
+    steps:
+      # From the event, not from the job above: that job must not choose which scripts run here.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      # Outside the checkout, so no file in the artifact can replace a script.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: repin-bundle
+          path: ${{ runner.temp }}/repin-bundle
+
+      - name: Check the repin bundle
+        id: verify
+        env:
+          BASE_SHA: ${{ needs.regenerate-agent-plugin.outputs.base_sha }}
+        run: >-
+          python3 scripts/verify_release_bundle.py repin
+          --bundle "$RUNNER_TEMP/repin-bundle/repin.bundle"
+          --base "$BASE_SHA"
+
+      # The one step that holds the release key, through the same script as release.yml's push.
+      # The deploy key rather than the default GITHUB_TOKEN: a push made with the workflow
+      # token does not trigger downstream workflows, and this pushes to `main`.
+      #
+      # push_repin.py pushes with `--force-with-lease`, which refuses the push if `main` is no
+      # longer at GITHUB_SHA, whether it moved forward or back. While `main` is there, the push
+      # is a fast-forward: the check above accepts only a commit whose parent is GITHUB_SHA.
+      # If the push fails, the step still ends green when `main` already holds an equal repin,
+      # as after an overlapping run.
+      - name: Push the repin commit
+        env:
+          DEPLOY_KEY: ${{ secrets.RELEASE_DEPLOY_KEY }}
+          REMOTE: git@github.com:${{ github.repository }}.git
+          COMMIT: ${{ steps.verify.outputs.commit }}
+        run: >-
+          bash scripts/with_deploy_key.sh
+          python3 scripts/push_repin.py
+          --commit "$COMMIT" --base "$GITHUB_SHA" --remote "$REMOTE"

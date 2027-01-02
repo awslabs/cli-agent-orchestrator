@@ -143,7 +143,7 @@ def _patch_terminal_layer(
     row before it executes" claim is about.
     """
 
-    def _send(terminal_id: str, prompt: str) -> bool:
+    def _send(terminal_id: str, prompt: str, *, is_task: bool = False) -> bool:
         if on_send is not None:
             on_send()
         return True

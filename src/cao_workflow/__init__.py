@@ -4,8 +4,8 @@
 This package runs in the SCRIPT subprocess, never in the CAO API server
 process, and imports NOTHING from ``cli_agent_orchestrator.*`` (BR-2, the
 HTTP-only boundary). Its entire public surface is ``step``, ``run_step``,
-``ephemeral``, ``EphemeralAgent``, ``emit_output``, ``get_inputs``, ``StepHandle``, and the ``ShimError``
-hierarchy.
+``ephemeral``, ``EphemeralAgent``, ``emit_output``, ``gate``, ``get_inputs``, ``StepHandle``, and the
+``ShimError`` hierarchy.
 
 ``step`` and ``run_step`` do the same thing and differ in ONE respect:
 ``step`` requires the author to declare a ``recovery`` policy, and
@@ -17,6 +17,8 @@ executed or REPLAYED the step (``StepHandle.replayed``).
 from __future__ import annotations
 
 import json
+import os
+import threading
 from typing import Any, Optional
 
 from cao_workflow._counter import _next_call_key
@@ -51,12 +53,22 @@ _EPHEMERAL_TOOLS = frozenset({"fs_read", "fs_list", "fs_write", "execute_bash", 
 _EPHEMERAL_TIERS = frozenset({"small", "medium", "large", "auto"})
 _EPHEMERAL_EFFORTS = frozenset({"low", "medium", "high", "auto"})
 
+# The gate line, the exit code that must come with it, and the env key that brings approvals
+# back (issue #641). Plain copies of ``script_runner``'s, for the same reason.
+_GATE_PREFIX = "CAO_WORKFLOW_GATE:"
+_GATE_EXIT_CODE = 75
+_APPROVED_GATES_VAR = "CAO_WORKFLOW_APPROVED_GATES"
+# The server keeps only the last 256 KiB of stdout. A longer gate line would be lost.
+_GATE_LINE_MAX = 64 * 1024
+_passed_gates: set[str] = set()
+
 __all__ = [
     "step",
     "run_step",
     "ephemeral",
     "EphemeralAgent",
     "emit_output",
+    "gate",
     "get_inputs",
     "StepHandle",
     "ShimError",
@@ -315,3 +327,43 @@ def emit_output(value: Any) -> None:
     pure ergonomics, no HTTP call, no new state.
     """
     print(f"CAO_WORKFLOW_OUTPUT:{json.dumps(value)}")
+
+
+def gate(
+    name: str, *, summary: Optional[str] = None, artifacts: Optional[list[str]] = None
+) -> None:
+    """Stop the run here until a person approves the gate ``name`` (issue #641).
+
+    Not approved yet: prints the ``CAO_WORKFLOW_GATE:`` line and EXITS the script with
+    ``_GATE_EXIT_CODE``. The server stores ``name``, ``summary`` and the ``artifacts`` paths, and
+    settles the run ``awaiting_approval``. No process waits. Approved: returns, so the
+    resumed script, which starts from the top and replays its finished steps, goes on.
+
+    ``name`` has the character set of a ``step_id`` and is used once per script, because
+    an approval is for the name. The server does not refuse later steps: a bare
+    ``except`` that swallows the ``SystemExit`` runs past the gate, and the run fails when the
+    script ends.
+
+    Misuse raises ``RuntimeError``, not ``ShimError``: scripts catch ``ShimError`` to survive a
+    failed step, and that must not skip a gate.
+    """
+    if threading.current_thread() is not threading.main_thread():
+        # SystemExit would end only this thread, and the script would go on.
+        raise RuntimeError("gate() must be called from the main thread")
+    if name in _passed_gates:
+        raise RuntimeError(f"gate '{name}' was already passed; give each gate its own name")
+    if name in json.loads(os.environ.get(_APPROVED_GATES_VAR, "[]")):
+        _passed_gates.add(name)
+        return
+    payload = {"gate": name, "summary": summary, "artifacts": artifacts or []}
+    # The run id and generation tell the server that this is not text the script only printed.
+    # A process started without them leaves both empty, which the server takes for a gate too.
+    run_id = os.environ.get("CAO_WORKFLOW_RUN_ID")
+    generation = os.environ.get("CAO_WORKFLOW_GENERATION")
+    owner = f"{run_id}:{generation}" if run_id and generation else ":"
+    line = f"{_GATE_PREFIX}{owner}:{json.dumps(payload)}"
+    if len(line) > _GATE_LINE_MAX:
+        raise RuntimeError(f"gate '{name}' is too large: its line exceeds {_GATE_LINE_MAX} bytes")
+    # The newline first: output without one before it would hide the line from the server.
+    print(f"\n{line}", flush=True)
+    raise SystemExit(_GATE_EXIT_CODE)

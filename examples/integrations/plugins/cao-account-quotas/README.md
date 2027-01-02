@@ -41,7 +41,7 @@ The tool reads only the accounts these profiles need. A model group has room if 
 
 Windows that cover `all` models decide whether the account has room. Without them, one model group with room is enough. The reason names every group below the minimum. A window that has already reset counts as full.
 
-For each group with room, the tool takes the window that resets last. It divides the percentage left in that window by the hours until reset. The `all` group sets the rate if present. Otherwise the tool uses the highest rate among groups with room. An unlimited allowance or a group with no known future reset has a rate of zero.
+For each group with room, the tool takes the window that resets last. It divides the percentage left in that window by the hours until reset. The `all` group sets the rate if present. Otherwise the tool uses the highest rate among groups with room. An unlimited allowance or a group with no known future reset has a rate of zero. If another window has no reset time, the group also gets a rate of zero when that window is longer or either length is unknown.
 
 Suggestions come first, highest rate first. Ties keep your order. The other profiles follow in your order. If CAO finds no provider, the entry has `provider: null`. If the quota is unknown, the reason says why. Neither case gets a suggestion.
 
@@ -57,6 +57,8 @@ At least one of these programs, on the `PATH` of the MCP server and logged in to
 | `copilot_cli` | `copilot` | 1.0.129 (protocol and error response only) |
 
 ### GitHub Copilot CLI
+
+The reader passes `--config-dir ~/.copilot` to use the same configuration directory as CAO's Copilot workers.
 
 The tool calls the experimental [`account.getQuota`](https://github.com/github/copilot-sdk/blob/82226c0df8d1eef20b38c42a00b46869c9f3e6cc/nodejs/src/generated/rpc.ts#L62042-L62050) method for the CLI's default account. It reports only the included `premium_interactions` allowance. The `models` field names that allowance. A value of 0 means none of it remains. Billing rules and other limits can still affect whether Copilot accepts work. The tool does not estimate a request count or cost.
 
@@ -74,7 +76,9 @@ The plugin must be in the environment of `cao-mcp-server`. From the repository r
 uv pip install -e examples/integrations/plugins/cao-account-quotas
 ```
 
-If you use CAO as a global `uv` tool, follow steps 1 to 3 of the [add-on guide](../../../../docs/setup/add-ons.md). In step 3, use the command below. Set `CAO_SOURCE` to the original CAO requirement with its extras, and `QUOTAS_PLUGIN` to the absolute path of this folder. Repeat each existing `--with` or `--with-editable` argument, because `uv` keeps only the arguments of the last command.
+If you use CAO as a global `uv` tool, follow steps 1 to 3 of the [add-on guide](../../../../docs/setup/add-ons.md). Skip the Discord baseline check in step 1 and, in step 3, replace `cao-discord` with `cao-account-quotas` in the receipt check and `discord` with `account_quotas` in the `cao.plugins` entry point check.
+
+In step 3, use the command below. Set `CAO_SOURCE` to the original CAO requirement with its extras, and `QUOTAS_PLUGIN` to the absolute path of this folder. Repeat each existing `--with` or `--with-editable` argument, because `uv` keeps only the arguments of the last command.
 
 ```bash
 uv tool install --reinstall "$CAO_SOURCE" --with "$QUOTAS_PLUGIN"
@@ -104,7 +108,7 @@ CAO takes the provider of a worker from its agent profile, so the supervisor nee
 - The tool checks the login each CLI uses in the MCP server's environment. A worker profile may use another login or an API key.
 - The percentages and reset times go to the model that calls the tool.
 - A good value is no promise that the provider accepts work.
-- Both tools share readings for 5 minutes in each MCP server, also failed ones. A new CLI, a repaired login or another account shows up after that time.
+- In each MCP server, both tools share readings and unlimited allowance notices for 5 minutes. They cache failed readings for 1 minute.
 
 ## Note
 

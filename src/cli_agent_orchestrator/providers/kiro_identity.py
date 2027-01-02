@@ -10,7 +10,9 @@ identity twice, and both checks fail closed:
 
 1. Before launch (``kiro_agent_defined``): one of the agent directories in
    ``kiro_agent_dirs`` must define the name. ``terminal_service.create_terminal``
-   refuses otherwise, before any window exists.
+   refuses otherwise, before any window exists. A project folder's own agent of
+   that name would run instead, so it refuses too
+   (``kiro_workspace.check_kiro_workspace_agent``, #1130).
 2. After launch, before any task is typed (``require_header_identity``): every
    TUI header row on the screen, ``<agent> · <model> · ◔ N% · ...``, must name
    the agent, and kiro-cli must not have printed a fallback notice for it.
@@ -19,16 +21,22 @@ identity twice, and both checks fail closed:
    always reclaims the runtime, keeping only the failure record. Nothing is
    delivered.
 
+The running agent can still change later, for example to plan mode. Before each
+send, ``require_running_agent`` therefore reads the same header again (#1135).
+
 Check 1 deliberately over-accepts: an agent file it counts that kiro-cli then
 does not load still ends at check 2, which reads what kiro-cli actually started.
 """
 
 from __future__ import annotations
 
+import errno
 import json
 import logging
 import os
 import re
+import stat
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable, List, Mapping, Optional, Sequence
 
@@ -93,6 +101,15 @@ _PLAN_MODE_HINT = re.compile(r"exit plan mode", re.IGNORECASE)
 # Rows the TUI draws as rules (``────``). The row above every captured header is one.
 _RULE_ROW = re.compile(r"^[\u2500-\u257f\-=_]+$")
 
+# What Kiro draws below its header (``_is_live_header``): the input row, then the rows
+# of a draft or of an open command menu, then a rule with the menu's key hint.
+_INPUT_ROW = re.compile(r"^(?:›| (?:Ask a question|Kiro is working)\b)")
+_DRAFT_OR_MENU_ROW = re.compile(r"^(?:[ ›❯/]|\(\+\d)")
+_MENU_RULE_ROW = re.compile(r"^ ?─{10,}\s*$")
+_MENU_HINT_ROW = re.compile(r"^ +esc to ")
+# Rows a narrow pane may wrap from the header, between it and the input row.
+_MAX_WRAPPED_ROWS = 3
+
 # Agent files above this size are not parsed while looking for a ``name``.
 _MAX_AGENT_FILE_BYTES = 1024 * 1024
 
@@ -100,9 +117,12 @@ _MAX_AGENT_FILE_BYTES = 1024 * 1024
 class KiroAgentIdentityError(ValueError):
     """A Kiro launch whose agent identity is unknown or wrong; nothing was delivered.
 
-    ``kind`` is one of ``agent_not_found`` and ``fallback_agent`` (refused
-    before launch), or ``header_not_found`` and ``identity_mismatch`` (refused
-    after kiro-cli started and before any task was typed). Provisional (#1074):
+    ``kind`` is one of ``agent_not_found``, ``fallback_agent``,
+    ``workspace_agent`` and ``workspace_agent_unreadable`` (refused before
+    launch), or ``header_not_found`` and ``identity_mismatch`` (refused
+    after kiro-cli started and before any task was typed). A send to a running
+    agent is refused with ``agent_changed`` or ``header_not_found`` (#1135).
+    Provisional (#1074):
     these kinds and the 400 they map to are not yet settled public strings.
     """
 
@@ -121,32 +141,27 @@ class KiroAgentIdentityError(ValueError):
 
 
 def kiro_agent_dirs(
-    working_directory: str,
     installed_dir: os.PathLike[str] | str,
     env_vars: Optional[Mapping[str, str]] = None,
 ) -> List[Path]:
-    """The directories the pre-launch check searches for a Kiro launch's agent.
+    """The user's agent directories, where the pre-launch check looks for a Kiro agent.
 
-    The workspace directory (``<cwd>/.kiro/agents``), ``~/.kiro/agents``, and
-    ``$KIRO_HOME/agents`` for each absolute ``KIRO_HOME`` in the forwarded launch
-    env or the server env (kiro-cli treats a relative ``KIRO_HOME`` as
-    ``~/.kiro``), which kiro-cli reads; plus ``installed_dir``, the directory
-    ``cao install`` writes. kiro-cli reads that one only when it is one of the
-    others: a ``CAO_AGENTS_DIR`` elsewhere passes this check, and the launch is
-    then refused at the header check instead. A v3 launch is refused before
-    this check (``kiro_v3_agents_dir_unsupported``), because an older file of
-    the same name in ``~/.kiro/agents`` would pass the header check. Duplicates
-    are dropped and order is kept.
+    ``~/.kiro/agents`` and ``$KIRO_HOME/agents`` for each absolute ``KIRO_HOME``
+    in the forwarded launch env or the server env (kiro-cli treats a relative
+    ``KIRO_HOME`` as ``~/.kiro``), which kiro-cli reads; plus ``installed_dir``,
+    the directory ``cao install`` writes. kiro-cli reads that one only when it is
+    one of the others: a ``CAO_AGENTS_DIR`` elsewhere passes this check, and the
+    launch is then refused at the header check instead. A v3 launch is refused
+    before this check (``kiro_v3_agents_dir_unsupported``), because an older file
+    of the same name in ``~/.kiro/agents`` would pass the header check.
+    Duplicates are dropped and order is kept.
 
-    Provisional (#1074): the workspace is the launch cwd only, not its parents,
-    and a workspace agent counts for installed launches; refusing a workspace
-    agent that shadows a global one is left to CAO-owned Kiro homes.
+    kiro-cli also reads the launch folder's ``.kiro/agents``. An agent there
+    refuses the launch (#1130), so it is not a place to find one. This list only
+    finds agents: ``kiro_workspace.kiro_launch_agent_dirs`` names the folders that
+    check exempts.
     """
-    candidates = [
-        Path(working_directory) / ".kiro" / "agents",
-        Path(installed_dir),
-        Path.home() / ".kiro" / "agents",
-    ]
+    candidates = [Path(installed_dir), Path.home() / ".kiro" / "agents"]
     for kiro_home in ((env_vars or {}).get("KIRO_HOME"), os.environ.get("KIRO_HOME")):
         if kiro_home and os.path.isabs(kiro_home):
             candidates.append(Path(kiro_home) / "agents")
@@ -160,45 +175,85 @@ def kiro_agent_dirs(
     return unique
 
 
-def _declares_name(path: Path, agent: str) -> bool:
+def _open_without_waiting(path: str, flags: int) -> int:
+    return os.open(path, flags | os.O_NONBLOCK)  # never waits for a pipe's writer
+
+
+def _read_agent_file(path: Path) -> bytes:
+    """The content of ``path``; type and size are checked on the file that is read."""
+    with open(path, "rb", opener=_open_without_waiting) as file:
+        info = os.fstat(file.fileno())
+        if not stat.S_ISREG(info.st_mode):
+            raise OSError(errno.EINVAL, "not a regular file")
+        if info.st_size <= _MAX_AGENT_FILE_BYTES:
+            content = file.read(_MAX_AGENT_FILE_BYTES + 1)
+            if len(content) <= _MAX_AGENT_FILE_BYTES:
+                return content
+    raise OSError(errno.EFBIG, "too large to check")
+
+
+def _declares_name(path: Path, agent: str, strict: bool) -> bool:
     """True when ``path`` is a JSON agent spec whose ``name`` is ``agent``."""
     try:
-        if not path.is_file() or path.stat().st_size > _MAX_AGENT_FILE_BYTES:
-            return False
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError, RecursionError):
-        # RecursionError: deeply nested JSON. An unreadable file declares nothing.
+        data = json.loads(_read_agent_file(path).decode("utf-8"))
+    except (FileNotFoundError, IsADirectoryError):
+        return False  # a dangling link, or a folder
+    except OSError as exc:
+        if strict:
+            raise OSError(exc.errno, exc.strerror, str(path)) from exc
+        return False
+    except (ValueError, RecursionError):
+        # RecursionError: deeply nested JSON. An unparsable file declares nothing.
         return False
     return isinstance(data, dict) and data.get("name") == agent
+
+
+def _entries(directory: Path, strict: bool) -> List[Path]:
+    """What ``directory`` holds, sorted; nothing when it is missing or a file."""
+    try:
+        return sorted(directory.iterdir())
+    except (FileNotFoundError, NotADirectoryError):
+        return []
+    except OSError:
+        if strict:
+            raise
+        return []
+
+
+def find_kiro_agent(agent: str, directory: Path, *, strict: bool = False) -> Optional[Path]:
+    """The spec in ``directory`` that kiro-cli could load as ``agent``, or None.
+
+    Counts ``<dir>/<agent>.json`` (what ``cao install`` writes), an
+    ``<dir>/<agent>/`` directory holding a JSON spec (the layout AIM installs,
+    see docs/kiro-cli.md), and any ``*.json`` at most one level down whose
+    ``name`` is ``agent``. What cannot be read is skipped, or with ``strict``
+    raised as the ``OSError`` that names it.
+    """
+    stem = flatten_path_separators(agent)
+    named = directory / f"{stem}.json"
+    if os.path.isfile(named):
+        return named
+    entries = _entries(directory, strict)
+    nested = {entry: _entries(entry, strict) for entry in entries}
+    own = nested.get(directory / stem, [])
+    specs = [*entries, *(spec for inside in nested.values() for spec in inside)]
+    for spec in [*own, *specs]:
+        if spec.suffix != ".json":
+            continue
+        if (spec in own and spec.is_file()) or _declares_name(spec, agent, strict):
+            return spec
+    return None
 
 
 def kiro_agent_defined(agent: str, directories: Iterable[Path]) -> bool:
     """True when one of ``directories`` holds an agent spec kiro-cli could load as ``agent``.
 
-    Counts ``<dir>/<agent>.json`` (what ``cao install`` writes), an
-    ``<dir>/<agent>/`` directory holding a JSON spec (the layout AIM installs,
-    see docs/kiro-cli.md), and any ``*.json`` one level down whose ``name`` is
-    ``agent``. Whether kiro-cli then loads the file is not decided here; the
-    header check after launch is what proves it. Kiro's built-in agents
-    (``kiro_help``, ``kiro_planner``) have no file, so they never count:
-    provisional (#1074), CAO launches installed agent files only.
+    Whether kiro-cli then loads the file is not decided here; the header check
+    after launch is what proves it. Kiro's built-in agents (``kiro_help``,
+    ``kiro_planner``) have no file, so they never count: provisional (#1074),
+    CAO launches installed agent files only.
     """
-    stem = flatten_path_separators(agent)
-    for directory in directories:
-        try:
-            if not directory.is_dir():
-                continue
-            if (directory / f"{stem}.json").is_file():
-                return True
-            agent_dir = directory / stem
-            if agent_dir.is_dir() and any(p.is_file() for p in agent_dir.glob("*.json")):
-                return True
-            for pattern in ("*.json", "*/*.json"):
-                if any(_declares_name(p, agent) for p in directory.glob(pattern)):
-                    return True
-        except OSError:
-            continue
-    return False
+    return any(find_kiro_agent(agent, directory) is not None for directory in directories)
 
 
 def require_kiro_agent_defined(agent: str, directories: List[Path]) -> None:
@@ -231,8 +286,8 @@ def require_kiro_agent_defined(agent: str, directories: List[Path]) -> None:
             "agent_not_found",
             agent,
             f"Kiro agent '{agent}' was not found in any agent directory CAO searches "
-            f"(the launch directory's .kiro/agents, the directory `cao install` writes, "
-            f"~/.kiro/agents and $KIRO_HOME/agents; the server log lists them). kiro-cli "
+            f"(the directory `cao install` writes, ~/.kiro/agents and $KIRO_HOME/agents; "
+            f"the server log lists them). kiro-cli "
             f"would not refuse it: it would start its built-in 'kiro_default' agent, "
             f"with every built-in tool, instead. Nothing was launched. Remedy: "
             f"`cao install {agent} --provider kiro_cli`, then retry.",
@@ -256,18 +311,46 @@ def header_agents(pane: str) -> List[str]:
     its fragment is returned with a leading ``…``. Either is a partial name
     (``is_partial_agent_name``), never an identity.
     """
-    agents: List[str] = []
+    return list(dict.fromkeys(_header_names(pane)))
+
+
+def _header_names(pane: str) -> List[str]:
+    """The agent of every header row in ``pane``, in screen order (see ``header_agents``)."""
+    names: List[str] = []
     previous = ""
     for row in strip_terminal_escapes(pane).splitlines():
         match = _HEADER_ROW.match(row)
         if match:
             agent = match.group("agent")
-            if _ends_a_wrapped_name(previous):
-                agent = ELLIPSIS + agent
-            if agent not in agents:
-                agents.append(agent)
+            names.append(ELLIPSIS + agent if _ends_a_wrapped_name(previous) else agent)
         previous = row
-    return agents
+    return names
+
+
+def _is_live_header(below: Sequence[str]) -> bool:
+    """True when the rows ``below`` a header row are only what Kiro draws there.
+
+    A row of header shape in the conversation has other text below it. Read from
+    every captured screen with a header (2.25 to 3.14.0); an unknown layout is False.
+    """
+    rows = [row for row in below if row.strip()]
+    at = next((i for i, row in enumerate(rows) if _INPUT_ROW.match(row)), None)
+    if at is None or at > _MAX_WRAPPED_ROWS or any(map(_MENU_RULE_ROW.match, rows[:at])):
+        return False
+    rows = rows[at:]
+    rule = next((i for i, row in enumerate(rows) if _MENU_RULE_ROW.match(row)), len(rows))
+    return all(map(_DRAFT_OR_MENU_ROW.match, rows[:rule])) and all(
+        map(_MENU_HINT_ROW.match, rows[rule + 1 :])
+    )
+
+
+def _live_header_name(pane: str) -> Optional[str]:
+    """The agent of the lowest header row, when that row is Kiro's own; None otherwise."""
+    rows = strip_terminal_escapes(pane).splitlines()
+    at = next((i for i in reversed(range(len(rows))) if _HEADER_ROW.match(rows[i])), None)
+    if at is None or not _is_live_header(rows[at + 1 :]):
+        return None
+    return _header_names("\n".join(rows[max(at - 1, 0) : at + 1]))[-1]
 
 
 def header_model(pane: str, agent: str) -> Optional[str]:
@@ -418,3 +501,59 @@ def require_header_identity(
             f"loads on this Kiro engine, then retry.",
             observed=fallback,
         )
+
+
+@dataclass(frozen=True)
+class HeaderView:
+    """What one read of the screen says about the running agent."""
+
+    agents: List[str]
+    """``header_agents`` of the screen."""
+    current: Optional[str]
+    """The agent of Kiro's own header row, just above the input box; None when it is hidden."""
+    plan_mode: bool
+    """The screen is in plan mode, and plan mode is not the agent asked for."""
+    fallback: Optional[str]
+    """``fallback_notice`` for the agent asked for."""
+
+
+def read_header(pane: str, expected: str) -> HeaderView:
+    """Read ``pane`` for the start check and for the check before each send (#1135)."""
+    return HeaderView(
+        agents=header_agents(pane),
+        current=_live_header_name(pane),
+        plan_mode=expected != PLAN_MODE_AGENT and in_plan_mode(pane),
+        fallback=fallback_notice(pane, expected),
+    )
+
+
+def require_running_agent(expected: str, current: Optional[str]) -> None:
+    """Refuse a send unless ``current``, the agent the header names now, is ``expected`` (#1135).
+
+    Only Kiro's own header row counts here (``_is_live_header``). The start check
+    wants every row to agree, but by now the screen holds a conversation, which can
+    quote a header or kiro-cli's fallback notice.
+
+    Raises:
+        KiroAgentIdentityError: ``agent_changed`` when the header names another
+            agent, ``header_not_found`` when it cannot be read.
+    """
+    if current == expected:
+        return
+    if current is None or is_partial_agent_name(current):
+        raise KiroAgentIdentityError(
+            "header_not_found",
+            expected,
+            f"CAO cannot read which Kiro agent is running, so it did not type this message. The "
+            f"row above the input box that names the agent ('<agent> · <model> · ◔ N%') is hidden "
+            f"or cut off. Close any open panel or widen the window, then send again.",
+            observed=current,
+        )
+    raise KiroAgentIdentityError(
+        "agent_changed",
+        expected,
+        f"The Kiro agent in this terminal is now '{current}', not '{expected}', so CAO did not "
+        f"type this message. Switch back to '{expected}' in the terminal (Shift+Tab leaves plan "
+        f"mode), or start a new terminal, then send again.",
+        observed=current,
+    )

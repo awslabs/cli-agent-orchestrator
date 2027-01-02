@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="720" height="458" role="img" aria-label="Total cost by hour after the changes" font-family="Liberation Sans, Arial, sans-serif">
+<rect width="100%" height="100%" fill="#fff"/>
+<text x="28.0" y="44.0" font-size="30" fill="#191919" text-anchor="start" font-weight="700">Total cost of each hour, after the changes</text>
+<text x="28.0" y="76.0" font-size="21" fill="#666666" text-anchor="start" font-weight="400">Index: average hour of 22–28 December = 100</text>
+<line x1="66.0" y1="372.0" x2="700.0" y2="372.0" stroke="#c2c2c2" stroke-width="1"/>
+<text x="56.0" y="379.0" font-size="20" fill="#666666" text-anchor="end" font-weight="400">0</text>
+<line x1="66.0" y1="287.3" x2="700.0" y2="287.3" stroke="#e7e7e7" stroke-width="1"/>
+<text x="56.0" y="294.3" font-size="20" fill="#666666" text-anchor="end" font-weight="400">50</text>
+<line x1="66.0" y1="202.7" x2="700.0" y2="202.7" stroke="#e7e7e7" stroke-width="1"/>
+<text x="56.0" y="209.7" font-size="20" fill="#666666" text-anchor="end" font-weight="400">100</text>
+<line x1="66.0" y1="118.0" x2="700.0" y2="118.0" stroke="#e7e7e7" stroke-width="1"/>
+<text x="56.0" y="125.0" font-size="20" fill="#666666" text-anchor="end" font-weight="400">150</text>
+<path d="M70.0 372v-3.3q0 -3.2819354446537545 3.2819354446537545 -3.2819354446537545h14.3q3.2819354446537545 0 3.2819354446537545 3.2819354446537545v3.3z" fill="#257de0"/>
+<text x="80.4" y="400.0" font-size="20" fill="#666666" text-anchor="middle" font-weight="400">06:00</text>
+<path d="M98.8 372v-28.2q0 -4 4 -4h12.8q4 0 4 4v28.2z" fill="#257de0"/>
+<path d="M127.6 372v-196.8q0 -4 4 -4h12.8q4 0 4 4v196.8z" fill="#257de0"/>
+<path d="M156.5 372v-246.7q0 -4 4 -4h12.8q4 0 4 4v246.7z" fill="#257de0"/>
+<text x="166.9" y="113.3" font-size="21" fill="#191919" text-anchor="middle" font-weight="700" stroke="#fff" stroke-width="6" stroke-linejoin="round" paint-order="stroke">148</text>
+<path d="M185.3 372v-109.6q0 -4 4 -4h12.8q4 0 4 4v109.6z" fill="#257de0"/>
+<text x="195.7" y="400.0" font-size="20" fill="#666666" text-anchor="middle" font-weight="400">10:00</text>
+<path d="M214.1 372v-121.1q0 -4 4 -4h12.8q4 0 4 4v121.1z" fill="#257de0"/>
+<path d="M242.9 372v-119.2q0 -4 4 -4h12.8q4 0 4 4v119.2z" fill="#257de0"/>
+<path d="M271.7 372v-37.7q0 -4 4 -4h12.8q4 0 4 4v37.7z" fill="#257de0"/>
+<path d="M300.5 372v-4.2q0 -4 4 -4h12.8q4 0 4 4v4.2z" fill="#257de0"/>
+<text x="311.0" y="400.0" font-size="20" fill="#666666" text-anchor="middle" font-weight="400">14:00</text>
+<path d="M387.0 372v-0.8q0 -0.75 0.75 -0.75h19.3q0.75 0 0.75 0.75v0.8z" fill="#257de0"/>
+<text x="426.2" y="400.0" font-size="20" fill="#666666" text-anchor="middle" font-weight="400">18:00</text>
+<path d="M473.5 372v-0.8q0 -0.75 0.75 -0.75h19.3q0.75 0 0.75 0.75v0.8z" fill="#257de0"/>
+<path d="M502.3 372v-5.0q0 -4 4 -4h12.8q4 0 4 4v5.0z" fill="#257de0"/>
+<path d="M531.1 372v-0.8q0 -0.75 0.75 -0.75h19.3q0.75 0 0.75 0.75v0.8z" fill="#257de0"/>
+<text x="541.5" y="400.0" font-size="20" fill="#666666" text-anchor="middle" font-weight="400">22:00</text>
+<path d="M559.9 372v-0.8q0 -0.75 0.75 -0.75h19.3q0.75 0 0.75 0.75v0.8z" fill="#257de0"/>
+<path d="M588.7 372v-0.8q0 -0.8422476122319438 0.8422476122319438 -0.8422476122319438h19.1q0.8422476122319438 0 0.8422476122319438 0.8422476122319438v0.8z" fill="#257de0"/>
+<path d="M617.5 372v-28.5q0 -4 4 -4h12.8q4 0 4 4v28.5z" fill="#257de0"/>
+<path d="M646.4 372v-238.7q0 -4 4 -4h12.8q4 0 4 4v238.7z" fill="#257de0"/>
+<text x="656.8" y="400.0" font-size="20" fill="#666666" text-anchor="middle" font-weight="400">02:00</text>
+<text x="656.8" y="121.3" font-size="21" fill="#191919" text-anchor="middle" font-weight="700" stroke="#fff" stroke-width="6" stroke-linejoin="round" paint-order="stroke">143</text>
+<path d="M675.2 372v-233.7q0 -4 4 -4h12.8q4 0 4 4v233.7z" fill="#257de0"/>
+<line x1="66.0" y1="202.7" x2="700.0" y2="202.7" stroke="#666666" stroke-width="1.5" stroke-dasharray="6 4"/>
+<text x="304.5" y="192.7" font-size="20" fill="#666666" text-anchor="start" font-weight="400">average hour before: 100</text>
+<text x="28.0" y="436.0" font-size="20" fill="#666666" text-anchor="start" font-weight="400">30 December 06:00 to 31 December 04:00, UTC</text>
+</svg>

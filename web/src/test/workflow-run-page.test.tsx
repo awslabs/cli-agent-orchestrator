@@ -496,6 +496,15 @@ describe('the run bar', () => {
     expect(screen.getByTestId('run-state')).toHaveTextContent(/^Cancelled/)
   })
 
+  it('shows a run at a gate as awaiting approval, with Cancel and Resume and nothing to follow', () => {
+    stubFetch()
+    render(<RunDetail run={inspection('awaiting_approval', [step('collect', 'completed')], { tier: 'script' })} allRuns={[]} />)
+    expect(screen.getByTestId('run-state')).toHaveTextContent(/^Awaiting approval/)
+    expect(screen.queryByTestId('run-connection')).toBeNull()
+    expect(screen.getByRole('button', { name: /^Cancel$/ })).toBeEnabled()
+    expect(screen.getByRole('button', { name: /Resume/ })).toBeEnabled()
+  })
+
   it('shows the running time and the connection hint while the run is live', async () => {
     vi.useFakeTimers()
     vi.setSystemTime(T0 + 76_000)

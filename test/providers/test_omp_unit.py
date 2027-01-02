@@ -559,6 +559,14 @@ def test_error_report_after_the_turn_ran_is_error_but_a_stale_one_is_not():
     assert provider.get_status(load_fixture("omp18_band_idle.txt")) == TerminalStatus.ERROR
 
 
+def test_error_report_after_a_bare_input_mark_is_error():
+    """Pins existing behavior: with no recorded text to attribute, the report is the verdict."""
+    provider = make_provider()
+    provider.mark_input_received()
+    provider.record_status_chunk(_osc7501("error"), epoch=1)
+    assert provider.get_status(load_fixture("omp18_band_idle.txt")) == TerminalStatus.ERROR
+
+
 def test_clear_report_falls_back_to_the_screen():
     provider = make_provider()
     provider.record_status_chunk(_osc7501("working") + _osc7501("clear"), epoch=0)

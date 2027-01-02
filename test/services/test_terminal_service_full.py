@@ -73,6 +73,7 @@ class TestCreateTerminal:
         registry_bound,
         description,
         caplog,
+        monkeypatch,
     ):
         """Test creating terminal with new session."""
         mock_gen_id.return_value = "test1234"
@@ -87,6 +88,12 @@ class TestCreateTerminal:
         mock_fifo_dir.__truediv__ = MagicMock(return_value="fake.fifo")
 
         mock_db_create.return_value = {"ephemeral": registry_bound}
+        noted = []  # That CAO takes no telemetry from it: with a row, and beside the event loop.
+
+        def note(*facts):
+            noted.append((facts, mock_db_create.called, threading.current_thread()))
+
+        monkeypatch.setattr(terminal_service.telemetry_launch, "note_unsupported", note)
         with caplog.at_level(logging.INFO, logger=terminal_service.__name__):
             result = await create_terminal(
                 "kiro_cli",
@@ -117,6 +124,10 @@ class TestCreateTerminal:
         assert result.description == expected_description
         assert mock_db_create.call_args.kwargs["description"] == expected_description
         assert result.ephemeral is registry_bound
+        await asyncio.get_running_loop().shutdown_default_executor()
+        ((facts, has_row, thread),) = noted
+        assert facts == ("test1234", "kiro_cli", "developer") and has_row
+        assert thread is not threading.main_thread()
 
         assert result.id == "test1234"
         assert result.session_incarnation_id
@@ -260,6 +271,7 @@ class TestCreateTerminal:
             initial_caller_id=None,
             delete_on_failure=False,
             provider="codex",
+            launch_uid=mock_db_create.call_args.kwargs["launch"].launch_uid,
         )
         # The scheduler is mocked in this test, so create_terminal releases the
         # process-local fences instead of leaking them into later tests.
@@ -479,6 +491,7 @@ class TestCreateTerminal:
             delegate_tools=["fs_read"],
             # Every Kiro row is written unverified (#1074).
             identity_verified=False,
+            launch=ANY,  # the launch record, in the same transaction (test_launch_uid.py)
         )
         assert mock_provider_manager.create_provider.call_args.args[5] == ["fs_read"]
 

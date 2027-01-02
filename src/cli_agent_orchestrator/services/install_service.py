@@ -40,10 +40,15 @@ from cli_agent_orchestrator.models.kiro_engine import KiroEngine, resolve_kiro_e
 from cli_agent_orchestrator.models.opencode_agent import OpenCodeAgentConfig
 from cli_agent_orchestrator.models.provider import ProviderType
 from cli_agent_orchestrator.providers.kiro_identity import (
+    KIRO_FALLBACK_AGENTS,
     kiro_agent_dirs,
     require_kiro_agent_defined,
 )
 from cli_agent_orchestrator.providers.kiro_v3_schema import pinned_kiro_v3_schemas
+from cli_agent_orchestrator.providers.kiro_workspace import (
+    check_kiro_workspace_agent,
+    kiro_launch_agent_dirs,
+)
 from cli_agent_orchestrator.services.kiro_v3_validate import require_valid_for_every_pinned_schema
 from cli_agent_orchestrator.services.profile_store import write_profile
 from cli_agent_orchestrator.utils import agent_profiles, opencode_config
@@ -1933,18 +1938,21 @@ def require_kiro_agent_resolves(
     working_directory: str,
     env_vars: Optional[Dict[str, str]] = None,
 ) -> None:
-    """Refuse a Kiro launch from ``working_directory`` whose agent kiro-cli would not load.
+    """Refuse a Kiro launch from ``working_directory`` that would not run the installed agent.
 
     kiro-cli starts its built-in ``kiro_default`` agent for an ``--agent`` it
     cannot find (#1074), so the launch path calls this before any window exists.
     The directories searched include ``KIRO_AGENTS_DIR``, the one this module
-    installs into; see ``providers.kiro_identity`` for the rest.
+    installs into; see ``providers.kiro_identity`` for the rest. An agent of the
+    same name in the launch folder or a parent refuses too (#1130).
 
-    Raises ``KiroAgentIdentityError`` when no directory defines the name.
+    Raises ``KiroAgentIdentityError`` when no directory defines the name, or a
+    workspace does.
     """
-    require_kiro_agent_defined(
-        profile_name, kiro_agent_dirs(working_directory, KIRO_AGENTS_DIR, env_vars)
-    )
+    if profile_name not in KIRO_FALLBACK_AGENTS:  # refused below whatever defines it
+        installed = kiro_launch_agent_dirs(KIRO_AGENTS_DIR, env_vars)
+        check_kiro_workspace_agent(profile_name, working_directory, installed)
+    require_kiro_agent_defined(profile_name, kiro_agent_dirs(KIRO_AGENTS_DIR, env_vars))
 
 
 def installed_opencode_permission(

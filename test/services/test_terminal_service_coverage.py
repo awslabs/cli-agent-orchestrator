@@ -4,7 +4,7 @@ Covers: create_terminal error cleanup, delete_terminal internals,
 and the SESSION_PREFIX branch.
 """
 
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import ANY, AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -80,7 +80,7 @@ class TestCreateTerminalCleanup:
         mock_pm.cleanup_provider.assert_called_once_with("tid1")
         mock_tmux.kill_session.assert_called_once()
         assert lifecycle == ["kill", "cleanup"]
-        mock_db_delete.assert_called_once_with("tid1", end_reason="launch_failed")
+        mock_db_delete.assert_called_once_with("tid1", end_reason="launch_failed", launch_uid=ANY)
 
     @pytest.mark.asyncio
     @patch(
@@ -150,7 +150,7 @@ class TestCreateTerminalCleanup:
             )
 
         mock_pm.cleanup_provider.assert_called_once()
-        mock_db_delete.assert_called_once_with("tid1", end_reason="launch_failed")
+        mock_db_delete.assert_called_once_with("tid1", end_reason="launch_failed", launch_uid=ANY)
         mock_tmux.kill_session.assert_not_called()
         mock_tmux.kill_window.assert_called_once_with("cao-existing", "w1")
 
@@ -327,7 +327,7 @@ class TestCreateTerminalCleanup:
             )
 
         # DB rollback runs even though cleanup_provider raised first.
-        mock_db_delete.assert_called_once_with("tid1", end_reason="launch_failed")
+        mock_db_delete.assert_called_once_with("tid1", end_reason="launch_failed", launch_uid=ANY)
 
     @pytest.mark.asyncio
     @patch("cli_agent_orchestrator.services.terminal_service.delete_terminals_by_session")

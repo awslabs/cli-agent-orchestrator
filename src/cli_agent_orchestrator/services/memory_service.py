@@ -8296,7 +8296,7 @@ class MemoryService:
                     output_before = output_before.get("output", "")
                 if not isinstance(output_before, str):
                     output_before = ""
-                send_input(cm["id"], task_description or "")
+                send_input(cm["id"], task_description or "", is_task=True)
 
                 # Poll up to ~15s for the curator to finish responding. Without
                 # the sleep this loop spins in microseconds and we always read

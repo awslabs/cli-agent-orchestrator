@@ -71,8 +71,9 @@ BUMPS = ("patch", "minor", "major")
 MAIN_REF = "refs/heads/main"
 EVENTS = ("schedule", "workflow_dispatch")
 
-#: The commit ``repin-agent-plugin.yml``'s ``regenerate-agent-plugin`` job pushes to ``main``
-#: after a PyPI publish. ``test_release_preflight.py`` pins these to that job's own
+#: The commit ``repin-agent-plugin.yml``'s ``regenerate-agent-plugin`` job makes after
+#: a PyPI publish, and ``push-repin`` pushes to ``main``. ``verify_release_bundle.py`` holds
+#: that push to these three. ``test_release_preflight.py`` pins these to that job's own
 #: ``git config``, commit message and ``git add`` line, so the two cannot drift apart.
 REPIN_SUBJECT = "chore(agent-plugin): repin packages to {tag}"
 REPIN_AUTHOR = ("github-actions[bot]", "41898282+github-actions[bot]@users.noreply.github.com")
