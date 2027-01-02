@@ -1990,8 +1990,8 @@ def import_cmd(path, fmt, scope, conflict, dry_run):
         history_not_imported = getattr(report, "history_not_imported", 0)
         if history_not_imported:
             click.echo(f"  history files not imported: {history_not_imported}")
-        for rel, warning in sorted(getattr(report, "warnings", {}).items()):
-            click.echo(f"  warning '{_safe_report_name(rel)}': {warning}")
+    for rel, warning in sorted(getattr(report, "warnings", {}).items()):
+        click.echo(f"  warning '{_safe_report_name(rel)}': {warning}")
 
 
 def _resolve_profile_path(agent_name: str) -> Path:

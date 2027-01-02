@@ -282,6 +282,29 @@ def test_store_oserror_reports_class_without_content(svc, source, monkeypatch, e
     assert "synthetic secret" not in report.errors["failed.md"]
 
 
+@pytest.mark.parametrize("step", ["_update_index", "_upsert_metadata"])
+def test_partly_saved_note_counts_as_imported_and_import_continues(svc, source, monkeypatch, step):
+    bodies = {"a": "Use tabs in Go", "half-saved": "Release on Mondays", "z": "Ask about keys"}
+    for key, body in bodies.items():
+        note(source, key, body, "type: reference")
+    real_step = getattr(svc, step)
+
+    def failing_step(*args, **kwargs):
+        if "half-saved" in (kwargs.get("key"), *args):
+            raise OSError("synthetic secret")
+        return real_step(*args, **kwargs)
+
+    monkeypatch.setattr(svc, step, failing_step)
+    report = import_notes(svc, source)
+
+    assert (report.imported, report.rejected) == (3, 0)
+    assert list(report.warnings) == ["half-saved.md"]
+    assert "cao memory repair --apply" in report.warnings["half-saved.md"]
+    assert "synthetic secret" not in report.warnings["half-saved.md"]
+    for key, body in bodies.items():
+        assert body in svc.get_wiki_path("global", None, key).read_text(encoding="utf-8")
+
+
 def test_unreadable_provider_file_keeps_read_error_label(svc, source, monkeypatch):
     note(source, "unreadable", "Synthetic useful content")
     real_open = os.open
