@@ -29,6 +29,8 @@
     "cao-picomatch-guard": "file:../vendor/cao-picomatch-guard-4.0.7-cao.3.tgz",
     "clsx": "^2.0.0",
     "domutils": "file:../vendor/cao-domutils-compat-4.1.2-cao.2.tgz",
+    "html-minifier": "5.8.9",
+    "html-minifier-terser": "file:html-minifier-compat",
     "patch-package": "8.0.1",
     "picomatch": "file:picomatch-compat",
     "prism-react-renderer": "^2.3.0",
@@ -55,7 +57,7 @@
     ]
   },
   "engines": {
-    "node": "^20.19.0 || >=22.12.0"
+    "node": ">=22.13.0"
   },
   "overrides": {
     "fast-uri": "^3.1.9",
@@ -79,6 +81,7 @@
     "shell-quote": "^1.11.0",
     "tinypool": "2.1.2",
     "uuid": "^11.1.1",
-    "websocket-driver": "^0.8.1"
+    "websocket-driver": "^0.8.1",
+    "html-minifier-terser": "$html-minifier-terser"
   }
 }

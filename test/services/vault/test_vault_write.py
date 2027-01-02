@@ -520,15 +520,24 @@ def test_write_detects_modification_after_lock_acquisition(tmp_path, monkeypatch
     assert target.read_text(encoding="utf-8") == "---\ntitle: concurrent\n---\nbody\n"
 
 
-def test_reject_secret_gate_refuses_without_creating_note(tmp_path) -> None:
+def test_reject_secret_gate_refuses_without_creating_note(tmp_path, caplog) -> None:
     fixture = build_vault_fixture(tmp_path)
     secret_body = "Authorization: Bearer " + "a" * 16
     from cli_agent_orchestrator.services.vault import binding
 
     binding._reset_unmapped_project_write_count()
 
-    with pytest.raises(writer.VaultSecretWriteError) as caught:
-        _write(fixture, body=secret_body)
+    with caplog.at_level(logging.WARNING, logger=writer.__name__):
+        with pytest.raises(writer.VaultSecretWriteError) as caught:
+            _write(fixture, body=secret_body)
+
+    rejected = [
+        record.getMessage()
+        for record in caplog.records
+        if record.getMessage().startswith("vault_write_secret_rejected")
+    ]
+    assert rejected == [f"vault_write_secret_rejected vault={fixture.vault.id}"]
+    assert all("bearer_token" not in record.getMessage() for record in caplog.records)
 
     assert (
         str(caught.value) == "vault write rejected: note matched credential pattern 'bearer_token'"
@@ -607,7 +616,12 @@ def test_warn_secret_gate_logs_final_note_scan(tmp_path, caplog) -> None:
         for record in caplog.records
         if record.getMessage().startswith("vault_write_secret_warn")
     ]
-    assert secret_messages == ["vault_write_secret_warn pattern=bearer_token"]
+    assert secret_messages == [f"vault_write_secret_warn vault={warn_binding.vault_id}"]
+    # No log line names the matched pattern or carries the matched text.
+    for record in caplog.records:
+        assert "bearer_token" not in record.getMessage()
+        assert "a" * 16 not in record.getMessage()
+        assert "hunter2sixteen" not in record.getMessage()
 
 
 def test_write_refuses_read_only_mapping(tmp_path) -> None:

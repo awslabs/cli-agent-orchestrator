@@ -56,7 +56,8 @@ Relevant dependency security controls include:
   `cheerio` and `svgo`), `renderkid`'s own `css-select` 4.3.0,
   `cheerio-select`, and `svgo` 3.3.5 directly. css-what 8 is ESM-only, and they
   load it with `require()`, which is unflagged only on Node 20.19+ in the 20.x
-  line and 22.12+ after it, so `engines` is `^20.19.0 || >=22.12.0`. Checks
+  line and 22.12+ after it. `html-minifier` 5.8.9 needs Node 22.13+, so
+  `engines` is `>=22.13.0`. Checks
   cover the re-escaped delimiters, `css-select` 5 and renderkid's `css-select` 4
   matching, and svgo's `inlineStyles` selector pass. Keep this override until
   `css-select`, `cheerio-select`, `renderkid` and `svgo` allow css-what 8.1.0 or

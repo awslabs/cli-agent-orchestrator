@@ -1,0 +1,10 @@
+{
+  "name": "cao-html-minifier-compat",
+  "version": "0.0.0",
+  "private": true,
+  "main": "index.cjs",
+  "license": "Apache-2.0",
+  "peerDependencies": {
+    "html-minifier": "5.8.9"
+  }
+}

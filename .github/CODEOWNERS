@@ -11,6 +11,7 @@
 /docusaurus/braces-compat/ @awslabs/multiq
 /web/braces-compat/ @awslabs/multiq
 /cao_mcp_apps/braces-compat/ @awslabs/multiq
+/docusaurus/html-minifier-compat/ @awslabs/multiq
 
 # Gate policy, release scripts, and trust-boundary code (#1350)
 /.github/zizmor.yml @awslabs/multiq
