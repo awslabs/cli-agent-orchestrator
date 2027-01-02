@@ -704,6 +704,7 @@ fn route(id: CommandId) -> Option<Route> {
         CommandId::BacklogCloseAttempt => None,
         CommandId::BacklogWakes => None,
         CommandId::BacklogNeedsYou => None,
+        CommandId::BacklogAnswer => None,
         CommandId::ConductorBacklogSet => None,
         CommandId::ConductorBacklogClear => None,
         CommandId::WorkplaceInit => None,
@@ -837,6 +838,12 @@ fn route(id: CommandId) -> Option<Route> {
         // for the same reason every other HIDE row is, and `no HANDOFF or HIDE command may carry a
         // route` is asserted below.
         CommandId::WorkflowStep => None,
+
+        // ── `cao worktrees *` — HIDE ────────────────────────────────────────────────────
+        // Local git/filesystem sweep with a destructive `--yes`; no server route exists
+        // and none should be invented for it. The arm exists because this `match` is
+        // exhaustive (issue #1741).
+        CommandId::WorktreesClean => None,
     }
 }
 

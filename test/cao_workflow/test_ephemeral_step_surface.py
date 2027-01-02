@@ -48,7 +48,7 @@ def test_sdk_spec_is_accepted_by_server_validation(options):
 def test_ephemeral_step_posts_spec_not_generated_name(script_environment, monkeypatch, surface):
     bodies = []
 
-    def fake_post(url, body, timeout=None):
+    def fake_post(url, body, timeout=None, bearer=None):
         bodies.append(body)
         return _Response(
             status=200,

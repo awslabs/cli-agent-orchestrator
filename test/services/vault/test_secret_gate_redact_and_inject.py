@@ -85,6 +85,10 @@ _SAMPLES: dict[str, tuple[str, str]] = {
     ),
     "github_pat": ("ghp_" + "a" * 36, "ghp_" + "a" * 36),
     "gitlab_pat": ("glpat-" + "x" * 20, "glpat-" + "x" * 20),
+    "cao_run_token": (
+        "left in a log: cao-run-" + "aB3_" * 10 + "x-9",
+        "cao-run-" + "aB3_" * 10 + "x-9",
+    ),
     "slack_token": (
         "xox" + "b-1234567890-1234567890-AbCdEfGhIjKlMnOp",
         "AbCdEfGhIjKlMnOp",
@@ -285,7 +289,7 @@ def _note_status(session_factory) -> str:
 def test_sample_table_covers_every_pattern():
     """A new pattern in secret_gate must get a redaction sample here."""
     assert set(_SAMPLES) == set(pattern_names())
-    assert len(pattern_names()) == 12
+    assert len(pattern_names()) == 13
 
 
 @pytest.mark.parametrize("pattern", sorted(_SAMPLES))
@@ -770,11 +774,30 @@ def test_nested_credential_with_only_the_inner_acceptance_is_redacted_and_report
     findings = _findings(session_factory)
     assert "secret_accepted" not in findings
     assert findings["secret_acceptance_unmatched"] == [
-        "github_pat: span is inside an unaccepted bearer_token match; accept that fingerprint too"
+        "github_pat: span overlaps or is inside an unaccepted bearer_token match; "
+        "accept that fingerprint too"
     ]
     counters = _counter_values(session_factory)
     assert "secret_acceptance.spans_passed" not in counters
     assert counters["secret_redaction.memories_redacted"] == 2
+
+
+def test_an_accepted_match_that_only_overlaps_an_unaccepted_one_is_reported(tmp_path, monkeypatch):
+    """Two names of a list share a keyword. Status names no match as served that is cut."""
+    _service, session_factory, vault_root, _config, vault = _warn_renderer(tmp_path, monkeypatch)
+    lines = [f"prod/payments-svc-{i}/api_token\n" for i in range(3)]
+    body = "".join(lines) + "x7Q2" * 8 + "\n"
+    pairs = fingerprint_secrets(body).fingerprints
+    assert len(pairs) == 3
+    # The last one is of the middle match, which overlaps the other two.
+    _write_note(vault_root, body, cao_extra=_acceptances_yaml([pairs[-1]]))
+    _reconcile(vault, "warn-overlap")
+    findings = _findings(session_factory)
+    assert "secret_accepted" not in findings
+    assert findings["secret_acceptance_unmatched"] == [
+        "bearer_token: span overlaps or is inside an unaccepted bearer_token match; "
+        "accept that fingerprint too"
+    ]
 
 
 @pytest.mark.parametrize(

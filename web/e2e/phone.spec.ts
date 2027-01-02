@@ -193,7 +193,7 @@ test('reply: open an agent from Home, read its latest output, and send a message
   await field.fill('Please fix issue 2 first')
   await page.getByRole('button', { name: 'Send' }).tap()
   await expect(field).toHaveValue('')
-  expect(api.writes).toContain(`POST /terminals/alpha001/input?message=${encodeURIComponent('Please fix issue 2 first')}&refuse_if_waiting=true`)
+  expect(api.writes).toContain(`POST /terminals/alpha001/input?message=${encodeURIComponent('Please fix issue 2 first')}&refuse_if_waiting=true&allow_failed_turn=true`)
 })
 
 test('answer: a waiting agent gets an answer bar with quick replies', async ({ page }) => {

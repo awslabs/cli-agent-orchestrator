@@ -199,6 +199,7 @@ class DelegationAdapter(EngineAdapter):
                 "deferred_init_external_owner": False,
                 "deferred_init_runtime_reclaimed": False,
                 "session_incarnation_id": None,
+                "launch_uid": None,
                 # The fake Kiro initialization accepts the identity before it
                 # dispatches the initial message.
                 "identity_verified": True if self.provider == "kiro_cli" else None,
