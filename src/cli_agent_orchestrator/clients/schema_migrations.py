@@ -1300,12 +1300,18 @@ def _verify_manifest(connection: sqlite3.Connection) -> None:
 
 def _baseline_retry_advice(backup_path: str | None) -> str:
     if backup_path is None:
-        return "retry first"
+        return "retry first; if it fails again, report this"
+    if not Path(backup_path).is_file():
+        return f"retry first; if it fails again, report this; the recorded backup {backup_path} is missing"
+    next_step = f"if it fails again, restore {backup_path} to return to the previous release"
     try:
         stamp = datetime.strptime(Path(backup_path).stem.rsplit(".", 1)[-1], _BACKUP_TIMESTAMP)
     except ValueError:
-        return "retry first; the backup lacks everything written after it"
-    return f"retry first; the backup is from {stamp:%Y-%m-%d %H:%M:%S} UTC and lacks everything written after it"
+        return f"retry first; the backup lacks everything written after it; {next_step}"
+    return (
+        f"retry first; the backup is from {stamp:%Y-%m-%d %H:%M:%S} UTC "
+        f"and lacks everything written after it; {next_step}"
+    )
 
 
 def _backup(source: sqlite3.Connection, path: Path, from_version: int) -> Path:
@@ -1702,8 +1708,8 @@ def migrate(*, caller: str = "cli") -> None:
                     )
                     if retry_refusal is not None:
                         raise retry_refusal from failure
-                    advice = f"restore {backup_path or 'a known-good backup'}"
-                    if step.version == 1:
+                    advice = f"restore {backup_path}"
+                    if step.version == 1 or backup_path is None:
                         advice = _baseline_retry_advice(backup_path)
                     raise MigrationFailedError(
                         f"Migration {step.version} ({step.name}) failed: {detail}; {advice} "
