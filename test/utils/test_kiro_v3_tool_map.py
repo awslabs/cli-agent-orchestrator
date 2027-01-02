@@ -22,7 +22,10 @@ from cli_agent_orchestrator.utils.tool_mapping import (
     kiro_v3_exact_tools,
     kiro_v3_excluded_tools,
     kiro_v3_granted_mcp_servers,
+    kiro_v3_mcp_patterns,
     kiro_v3_rules,
+    mcp_reference_covers,
+    split_mcp_reference,
 )
 
 ATOMS = ("fs_read", "fs_list", "fs_write", "execute_bash", "web_fetch")
@@ -271,3 +274,12 @@ def test_a_per_tool_grant_keeps_its_per_tool_allow_and_the_deny():
             "effect": "deny",
         },
     ]
+
+
+def test_empty_tool_mcp_reference_is_rejected_and_emits_no_allow_rule():
+    assert split_mcp_reference("@b/") is None
+    assert split_mcp_reference("@plugin-*/") is None
+    assert mcp_reference_covers("@b", "@b/") is False
+    assert kiro_v3_mcp_patterns(["@b/", "@plugin-*/"], ["b", "plugin-a"]) == []
+    mcp = [rule for rule in kiro_v3_rules(["@b/"], ["b"]) if rule["capability"] == "mcp"]
+    assert mcp == [{"capability": "mcp", "effect": "deny"}]
