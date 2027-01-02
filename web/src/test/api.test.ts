@@ -183,7 +183,7 @@ describe('API wrapper', () => {
     mockResponse({ success: true })
     await api.sendInput('t1', 'hello')
     expect(mockFetch).toHaveBeenCalledWith(
-      expect.stringContaining('/terminals/t1/input?message=hello'),
+      expect.stringMatching(/\/terminals\/t1\/input\?message=hello&allow_failed_turn=true$/),
       expect.objectContaining({ method: 'POST' })
     )
   })
@@ -209,7 +209,7 @@ describe('API wrapper', () => {
     mockResponse({ success: true })
     await api.sendInput('t1', 'hello', true)
     expect(mockFetch).toHaveBeenCalledWith(
-      expect.stringContaining('/terminals/t1/input?message=hello&refuse_if_waiting=true'),
+      expect.stringContaining('/terminals/t1/input?message=hello&refuse_if_waiting=true&allow_failed_turn=true'),
       expect.objectContaining({ method: 'POST' }),
     )
   })

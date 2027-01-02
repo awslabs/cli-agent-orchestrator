@@ -16,6 +16,8 @@ session-store retention facts, which were checked against commits
 `5ef8121a8cf0640c7e8969c29945c21326fda41a` (a store with an unreadable
 subdirectory is kept), and the dispatch-status, `mode=full` and `mode=last` facts,
 which were checked against commit `c3e0a7ece847e46e948aa577f8c950b0cfa96b61`.
+The failed-turn entries under `omp` and `vibe` were checked against the change that
+added them (pull request #2171).
 
 ## What exists
 
@@ -278,11 +280,25 @@ including when the terminal omits the column (for example, `ESC [ H`).
   test/providers/test_grok_cli_unit.py test/mcp_server/test_terminal_cleanup.py`.
 
 - **A Kiro terminal can show a status but refuse input.** CAO types into a `kiro_cli`
-  terminal only after its identity check passes (`identity_verified: true`). Until then,
+  terminal only after its identity check passes (`identity_verified: true`). A terminal
+  from before CAO kept that record shows `null` and still takes input. While it is `false`,
   input is refused whatever `status` says: transiently while it's still starting, and
-  permanently if the start failed (`services/terminal_service.py:4083-4128`;
-  `providers/kiro_cli.py:588`, `821`, `888`). Check `identity_verified` on
-  `GET /sessions/{name}/terminals`. Other providers show `null`.
+  permanently if the start failed (`terminal_input_refusal` in
+  `services/terminal_service.py`). Check `identity_verified` on
+  `GET /sessions/{name}/terminals`. Other providers show `null` too.
+- **A verified Kiro terminal can still refuse a message.** Before each send to a terminal
+  with `identity_verified: true`, CAO reads the header again
+  (`KiroCliProvider.check_running_agent`). If it names another agent, for
+  example plan mode, the send fails with `agent_changed`. If the header is hidden, the
+  send is refused for now with `identity_pending`, and an inbox message stays queued.
+  Once the start check has passed, keys, `/exit` and answers to an open dialog are not stopped by a hidden header
+  ([kiro-cli.md](../kiro-cli.md#troubleshooting), item 7).
+- **A Kiro launch can be refused in one folder and work in another.** An agent of the
+  launched name in `.kiro/agents/` of the launch folder, or of a parent up to the home
+  folder, refuses the launch before any window exists, on v2 as well
+  (`check_kiro_workspace_agent` in `providers/kiro_workspace.py`;
+  [kiro-cli.md](../kiro-cli.md#common-issues), 8). When you test a launch, use a folder
+  without such an agent.
 - **Kiro v3 runs only on listed kiro-cli versions.** 2.35.1 is measured. The listed
   versions from 2.36.0 through 3.1.0 are pending and refused unless the operator
   opts in with `kiro.v3_allow_unverified_versions`. Any other version is refused with
@@ -324,6 +340,12 @@ including when the terminal omits the column (for example, `ESC [ H`).
   [inbox recovery](../omp-cli.md#inbox-recovery) checks the current band or
   box and retries Enter only for a matching, complete draft. Replay the
   captures with `uv run pytest test/providers/test_omp_composer.py`.
+- **`error` can mean a failed turn while OMP still runs.** CAO then types a person's
+  direct send from the web dashboard, and refuses other text. The rule is the same as
+  for Vibe: see "`error` does not always mean that the CLI is gone" under
+  [vibe](#vibe). For OMP, the foreground process must be named exactly `omp`. If OMP
+  reports no turn within 15 seconds of that send, the status reads `error` again and
+  CAO refuses the next message ([omp-cli.md](../omp-cli.md)).
 
 ## cursor_cli
 
@@ -363,10 +385,23 @@ including when the terminal omits the column (for example, `ESC [ H`).
   `blocked` or `error` within 15 seconds (a swallowed Enter), the status reads
   `error`, also on a silent pane (`status_recheck_on_empty_buffer`), so the previous
   turn's answer is never read as this message's. CAO sends no input to a terminal in
-  `error`: submit the message or start a turn in the tmux pane
+  this `error`: submit the message or start a turn in the tmux pane
   ([tmux.md](../tmux.md)); that turn reads `error` until Vibe reports `blocked`,
   `error` or `done` (next entry). A message sent during a running turn keeps that
   turn's status ([vibe-cli.md](../vibe-cli.md#status)).
+- **`error` does not always mean that the CLI is gone.** `dispatch_input` refuses text in
+  `error`, with one exception: `POST /terminals/<terminal-id>/input` with
+  `allow_failed_turn=true` and neither an `orchestration_type` nor a `sender_id`, when
+  OMP or Vibe itself reported a failed turn
+  (`BaseProvider.error_is_failed_turn`) and the foreground process is in the provider's
+  `foreground_commands`. Only the web dashboard sets the parameter; it is for a
+  person's direct send, and an agent-side caller must not set it. Any client
+  with write scope can. The log names the foreground process that was refused.
+  `assign`, `handoff`, the inbox and `/exit` stay refused, and `cao session send`
+  refuses in the client. Special keys are still sent in `error`, and refused only when
+  the pane is back at its launch shell. An inbox message waits, but it is marked
+  `FAILED` if the turn fails between the inbox's status read and the send. Details:
+  [omp-cli.md](../omp-cli.md), [vibe-cli.md](../vibe-cli.md#status).
 - **A Vibe turn that CAO did not send keeps the status before it.** Until CAO sends a
   message, `StatusMonitor._apply_detection_locked` does not let a `working` report
   replace a sticky `idle`, `completed`, `waiting_user_answer` or `error`

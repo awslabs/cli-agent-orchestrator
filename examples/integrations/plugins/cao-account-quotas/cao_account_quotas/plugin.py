@@ -6,7 +6,7 @@ from typing import Annotated, Any
 
 import anyio
 from cao_account_quotas.ranking import RankedProfile, rank_profiles
-from cao_account_quotas.readers import READERS, Account, read_accounts
+from cao_account_quotas.readers import READERS, UNLIMITED_NOTICE, Account, read_accounts
 from pydantic import Field
 
 from cli_agent_orchestrator.plugins.base import CaoPlugin
@@ -14,6 +14,7 @@ from cli_agent_orchestrator.utils.agent_profiles import resolve_provider
 
 # Claude Code refuses requests after a few calls in a short time, so cache failed readings too.
 MAX_AGE = timedelta(minutes=5)
+ERROR_MAX_AGE = timedelta(minutes=1)
 
 
 class AccountQuotasPlugin(CaoPlugin):
@@ -22,7 +23,20 @@ class AccountQuotasPlugin(CaoPlugin):
     def on_mcp_server(self, mcp: Any) -> None:
         """Register both tools without starting any programs."""
         cache: dict[str, Account] = {}
-        lock = anyio.Lock()
+        locks = {provider: anyio.Lock() for provider in READERS}
+
+        async def refresh(provider: str) -> None:
+            """Refresh a missing or stale reading under its provider's lock.
+
+            :param provider: The account to check.
+            """
+            async with locks[provider]:
+                cached = cache.get(provider)
+                max_age = MAX_AGE
+                if cached and cached.error and cached.error != UNLIMITED_NOTICE:
+                    max_age = ERROR_MAX_AGE
+                if cached is None or cached.read_at < datetime.now(timezone.utc) - max_age:
+                    cache[provider] = (await read_accounts((provider,)))[provider]
 
         async def readings(providers: Collection[str]) -> dict[str, Account]:
             """Share one reading across concurrent calls to both tools.
@@ -31,15 +45,10 @@ class AccountQuotasPlugin(CaoPlugin):
             :returns: Supported accounts in reader order.
             """
             needed = [provider for provider in READERS if provider in providers]
-            async with lock:
-                oldest = datetime.now(timezone.utc) - MAX_AGE
-                missing = [
-                    provider
-                    for provider in needed
-                    if provider not in cache or cache[provider].read_at < oldest
-                ]
-                cache.update(await read_accounts(missing))
-                return {provider: cache[provider] for provider in needed}
+            async with anyio.create_task_group() as group:
+                for provider in needed:
+                    group.start_soon(refresh, provider)
+            return {provider: cache[provider] for provider in needed}
 
         @mcp.tool(annotations={"readOnlyHint": True})
         async def get_account_quotas() -> list[Account]:
@@ -53,9 +62,9 @@ class AccountQuotasPlugin(CaoPlugin):
             can still apply. Any other `error` means the reading failed.
             `held_resets` counts the resets the user can still redeem, only for Codex.
 
-            Readings, including errors, can be 5 minutes old. Percentages of two accounts are
-            not comparable as amounts, because plans differ in size. This tool changes nothing
-            in the accounts.
+            Readings can be 5 minutes old. Failed readings can be 1 minute old.
+            Percentages of two accounts are not comparable as amounts, because plans differ
+            in size. This tool changes nothing in the accounts.
             """
             return list((await readings(READERS)).values())
 
@@ -80,7 +89,8 @@ class AccountQuotasPlugin(CaoPlugin):
             Ties and other profiles keep your order. Check the reason for limits on the
             worker's model. The tool does not know that model or assign a task.
 
-            Readings, including errors, can be 5 minutes old. The order describes expiring quota.
+            Readings can be 5 minutes old. Failed readings can be 1 minute old.
+            The order describes expiring quota.
             Percentages of different accounts cannot tell you which one can do more work.
             """
             resolved = []

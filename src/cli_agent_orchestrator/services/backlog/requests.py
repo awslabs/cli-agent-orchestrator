@@ -239,6 +239,7 @@ class Plan:
     cancelled: set[str]
     # Bind and clear requests apply in the write transaction, from rows read after the fence.
     bindings: list[Pending] = field(default_factory=list)
+    operator_user_holds: bool = False
 
 
 def _final(plan: Plan, item: Item) -> bool:
@@ -502,7 +503,10 @@ def _apply(plan: Plan, request: Pending, now: int) -> Applied:
         hold = snapshot.holds.get(intent.hold_id)
         if hold is None or hold.item_id != item_id or hold.closed_at is not None:
             return Applied(request, item_id, "unknown_hold")
-        if request.principal.identity != hold.created_by and request.principal != LOCAL_OPERATOR:
+        if request.principal != LOCAL_OPERATOR and (
+            request.principal.identity != hold.created_by
+            or (plan.operator_user_holds and hold.who == "user")
+        ):
             return Applied(request, item_id, "hold_refused")
         snapshot.holds[hold.hold_id] = replace(hold, closed_at=now)
     return Applied(request, item_id)
@@ -601,8 +605,8 @@ def _apply_attempt(
     return Applied(request, item_id)
 
 
-def plan_requests(snapshot: Snapshot, now: int) -> Plan:
-    plan = Plan(deepcopy(snapshot), [], set())
+def plan_requests(snapshot: Snapshot, now: int, *, operator_user_holds: bool = False) -> Plan:
+    plan = Plan(deepcopy(snapshot), [], set(), operator_user_holds=operator_user_holds)
     for request in snapshot.pending:
         if isinstance(request.intent, (BindConductor, ClearConductor)):
             plan.bindings.append(request)
