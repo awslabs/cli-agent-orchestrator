@@ -13,6 +13,7 @@ from sqlalchemy import inspect, text
 from sqlalchemy.exc import SQLAlchemyError
 
 from cli_agent_orchestrator.constants import MCP_REQUEST_TIMEOUT
+from cli_agent_orchestrator.utils.schema_version import refuse_newer_schema
 
 KINDS = frozenset({"host", "repo", "tool", "pr", "issue", "person", "role", "episode"})
 _NAME = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}(?:/[a-z0-9][a-z0-9._-]{0,63})?")
@@ -151,6 +152,7 @@ def extract_mentions(topic: str, aliases: dict[str, str]) -> dict[str, str]:
 
 
 def ensure_tables(connection: Any) -> None:
+    refuse_newer_schema(lambda sql: connection.execute(text(sql)))
     connection.execute(
         text(
             "CREATE TABLE IF NOT EXISTS memory_mentions ("

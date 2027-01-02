@@ -67,3 +67,19 @@ cao update
 # then restart your server, e.g.
 cao-server
 ```
+
+### Go back after upgrading to version 2
+
+CAO 3.0 upgrades the local database to schema version 2. CAO 2.x can't use that
+file, so `cao-server`, `cao init`, `cao schedule`, `cao task`, `cao decisions list` and
+`cao decisions purge` stop and don't change its data. Other commands don't check
+this: `cao memory store`, for example, still saves to the file. Install CAO 3.0
+again, or restore the backup from before the upgrade:
+
+1. Stop the server and all CAO processes that use the database.
+2. Find the backup in `CAO_HOME_DIR/db/backups/` (by default
+   `~/.aws/cli-agent-orchestrator/db/backups/`). Its name contains `v0-to-v2` or
+   `v1-to-v2` and the time of the upgrade. It lacks everything written after that time.
+3. Move `CAO_HOME_DIR/db/cli-agent-orchestrator.db` and any matching `-journal`,
+   `-wal` and `-shm` files to a safe place.
+4. Copy the backup to `CAO_HOME_DIR/db/cli-agent-orchestrator.db` and start CAO 2.x.
