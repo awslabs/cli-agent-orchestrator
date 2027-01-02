@@ -106,17 +106,18 @@ function waitingText(item: BacklogOpenItem, titles: Map<string, string>): string
 }
 
 function approvalText(need: BacklogNeed): string {
-  const { group, approves = 1, without_check, invalid_check, not_checked, unprintable_group } = need
+  const { group, approves = 1, without_check, invalid_check, not_checked, no_group_command } = need
   const many = approves > 1
-  const named = group != null && !unprintable_group
-  const start = `New${!named && (not_checked || unprintable_group) ? ` (${need.key})` : ''}${many ? `, and ${approves - 1} more` : ''}${named ? ` in the group “${group}”` : ''}`
+  // As `cao backlog needs-you` prints it: a hidden character shows as `?`.
+  const name = group?.replace(/(?! )[\p{C}\p{Z}]/gu, '?')
+  const start = `New${no_group_command || (name == null && not_checked) ? ` (${need.key})` : ''}${many ? `, and ${approves - 1} more` : ''}${name != null ? ` in the group “${name}”` : ''}`
   const unseen = not_checked ? `. CAO has not looked at ${without_check ? 'the other checks' : many ? 'their checks' : 'its check'} yet, because too many wait` : ''
   // The server refuses to approve a task that has no valid check, and with it the whole group.
   if (without_check) return `${start}, but “${without_check}” (${need.without_check_key}) has no check that says when it is done. Add one with cao backlog set-check, then you can say yes${unseen}`
   if (invalid_check) return `${start}, but the check of “${invalid_check}” (${need.invalid_check_key}) is no longer valid. Set a new one with cao backlog set-check, then you can say yes`
-  if (unprintable_group) return `${start}. The name of ${many ? 'their' : 'its'} group has hidden characters, so there is no command to copy. In a terminal, approve each task by its key${unseen}`
+  if (no_group_command) return `${start}. CAO gives no command for a group name with special characters. In a terminal, approve ${many ? 'each task by its key' : 'the task by its key'} with cao backlog approve${unseen}`
   if (unseen) return `${start}${unseen}`
-  if (!named) return `${start}. It can start after your yes`
+  if (name == null) return `${start}. It can start after your yes`
   return `${start}. Your yes approves ${many ? 'them, and their checks stay as they are' : 'it, and its check stays as it is'} now. A task that waits for something else still waits`
 }
 

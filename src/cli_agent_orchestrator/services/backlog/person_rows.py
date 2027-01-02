@@ -7,6 +7,7 @@ item is listed once, under its first reason. The rows go to the backlog's own ro
 
 import hashlib
 import json
+import re
 import shlex
 import sqlite3
 from datetime import datetime, timezone
@@ -29,22 +30,28 @@ REASONS = (
 )
 
 
-def command(leaf: str, slug: str, *arguments: str) -> str:
-    """A `cao backlog` line that works when pasted unchanged into a POSIX shell.
+# The only group names that go into a command. Plain or in single quotes, sh, bash, zsh, fish and
+# tcsh all read these characters the same. They differ on others, such as a backslash or `!`.
+_COMMAND_GROUP = re.compile(r"[A-Za-z0-9 ._:/-]+")
 
-    It is built from validated ids. A key may start with `-`, so it never reads as an option.
+
+def command(leaf: str, slug: str, *arguments: str) -> str:
+    """A `cao backlog` line that works when pasted unchanged into a shell.
+
+    It is built from validated ids, which no shell reads differently. A key may start with `-`, so
+    it never reads as an option.
     """
     end = ["--"] if any(argument.startswith("-") for argument in arguments) else []
     return shlex.join(["cao", "backlog", leaf, "--workplace", slug, *end, *arguments])
 
 
 def approve_group(slug: str, group: str) -> str | None:
-    """The command that approves the group, or None when its name can't be pasted.
+    """The command that approves the group, or None when its name doesn't fit in one.
 
-    A group may be any text, and `shlex` quotes it. But a terminal can act on a control character
-    before the shell sees the quotes, and an invisible one would hide what is approved.
+    An agent may have written the name, and no quoting of free text is safe in every shell. A name
+    may start with `-`, so it is joined to its option.
     """
-    if not group.isprintable():
+    if not _COMMAND_GROUP.fullmatch(group):
         return None
     return shlex.join(["cao", "backlog", "approve", "--workplace", slug, f"--group={group}"])
 

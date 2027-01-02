@@ -292,11 +292,11 @@ only a wake pass finds. A row for an item also has its `title`, and:
 | `without_check`, `without_check_key` | For `approval_required`, the title and key of a covered item that has no check, or null. The server refuses the approval until it has one |
 | `invalid_check`, `invalid_check_key` | For `approval_required`, the title and key of a covered item whose check is no longer valid, for example because its path now leads out of the workplace, or null. The server refuses the approval until it has a valid one |
 | `not_checked` | For `approval_required`, true when this answer did not look at the row's checks, so `invalid_check` is null. One answer looks at up to 200 conditions, and a row that needs more than are left is skipped. The server looks at them when the approval runs, and refuses it if one is not valid |
-| `unprintable_group` | For `approval_required`, true when the group's name has characters that can't be printed, so there is no command to paste |
+| `no_group_command` | For `approval_required`, true when the group's name has a character that CAO [puts in no command](backlog.md#what-needs-you). Approve its items by key |
 
 A row has an `action` only if the server takes that command from this reader. The local
 operator gets every command, except an approval that `without_check`, `invalid_check` or
-`unprintable_group` blocks. An approval with `not_checked` can still be refused.
+`no_group_command` blocks. An approval with `not_checked` can still be refused.
 With an identity provider, a login gets only the `release` of a hold that it filed itself, and only
 with write or admin scope. All its other rows come without `action`: the server takes a release from
 the filer or the local operator, and the other commands from the local operator only.

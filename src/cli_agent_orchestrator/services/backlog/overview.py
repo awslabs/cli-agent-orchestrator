@@ -158,7 +158,7 @@ def _approval(
         "invalid_check": invalid["title"] if invalid else None,
         "invalid_check_key": invalid["item_key"] if invalid else None,
         "not_checked": not looks,
-        "unprintable_group": group is not None and not group.isprintable(),
+        "no_group_command": group is not None and person_rows.approve_group(slug, group) is None,
     }, (conditions if looks else 0)
 
 

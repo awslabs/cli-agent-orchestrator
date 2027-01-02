@@ -638,7 +638,7 @@ def test_an_acceptance_shows_every_question_it_answers(isolated, tmp_path):
     assert (row["ask"], row["asks"]) == (asks[0], asks)
 
 
-def test_the_page_can_tell_that_a_group_name_cannot_be_pasted(isolated, tmp_path):
+def test_the_page_can_tell_that_a_group_name_gets_no_command(isolated, tmp_path):
     _, settings = isolated
     configure(settings)
     with client() as api:
@@ -646,15 +646,18 @@ def test_the_page_can_tell_that_a_group_name_cannot_be_pasted(isolated, tmp_path
         add(api, "a", group="my group")
         add(api, "b", group="hidden\x03name")
         add(api, "c")
+        add(api, "d", group="a\\'; touch PWNED; #")
         refresh(api)
         found = {row["key"]: row for row in overview(api)["needs_you"]}
-    assert {key: row["unprintable_group"] for key, row in found.items()} == {
+    assert {key: row["no_group_command"] for key, row in found.items()} == {
         "a": False,
         "b": True,
         "c": False,
+        "d": True,
     }
     assert found["a"]["action"] == "cao backlog approve --workplace demo '--group=my group'"
-    assert "action" not in found["b"]
+    assert "action" not in found["b"] and "action" not in found["d"]
+    assert found["d"]["group"] == "a\\'; touch PWNED; #"
 
 
 def login(monkeypatch, subject, scope="cao:write"):

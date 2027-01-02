@@ -1195,8 +1195,8 @@ export interface BacklogNeed {
   invalid_check_key?: string | null
   /** The server did not look at the checks, because the list is long. They are looked at when the approval runs. */
   not_checked?: boolean
-  /** The group's name has characters that can't be pasted. */
-  unprintable_group?: boolean
+  /** The group's name has characters that CAO puts in no command, so there is no `action`. */
+  no_group_command?: boolean
   action?: string
 }
 

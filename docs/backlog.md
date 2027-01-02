@@ -111,10 +111,13 @@ the list has a place for your answer. So tell the answer to your agent first, us
 conductor, in its terminal or with a message.
 
 A new item with no check, or with a check that is no longer valid, can't be approved. So its row
-says what is wrong, names the item with its key, and has no command. On each refresh the page looks
-at up to 200 conditions of the checks that wait for approval. A row past that limit stays, says that
-its checks were not looked at, and keeps its command: the server looks at them when you run it, and
-approves nothing if one is not valid.
+says what is wrong, names the item with its key, and has no command. A group whose name has special
+characters has [no command](#what-needs-you) either: its row names the group and says to approve
+each task by its key.
+
+On each refresh the page looks at up to 200 conditions of the checks that wait for approval. A row
+past that limit stays and says that its checks were not looked at. It keeps the command that it
+has: the server looks at the checks when you run it, and approves nothing if one is not valid.
 
 If one acceptance answers several questions, the row shows them all and says so. A task that waits
 for you and is late says both.
@@ -1395,15 +1398,21 @@ with `invalid_check`, for its whole group too. Give it a check first with
 `cao backlog set-check`.
 
 Each row has `kind` (`backlog_item` or `backlog_workplace`), `id`,
-`waiting_since` (ISO 8601, UTC), `workplace`, `reason`, `who` and `action`, and
-an item's row also has `item_id` and `key`. In a dry run a `late` row has
-`"simulated": true`. `action` is a command that works when you paste it unchanged
-into a POSIX shell. It is built from checked ids and, for a group, from the group's
-real name, quoted as one `--group=<name>` argument. A hold's `ask` is never in it: the
-row has it in its own field, as a group's approval row has its `group`. If a group's
-name has characters that can't be printed, such as a line break, its row has no
-`action`: approve its items by key. The text output prints `group` and `ask` on their own line and
-shows control characters as `?`. The shared [`GET /needs-you`](api.md#events-and-ag-ui)
+`waiting_since` (ISO 8601, UTC), `workplace`, `reason` and `who`, and an item's row
+also has `item_id` and `key`. Every row has `action` too, except the approval row of
+some groups, as described below. In a dry run a `late` row has `"simulated": true`.
+
+`action` is a command to paste unchanged into your shell. It is built from checked
+ids and, for a group, from the group's real name, as one `--group=<name>` argument.
+Shells such as bash, fish and tcsh don't all read quoted text the same way. So a
+group gets a command only if its name has nothing but ASCII letters, digits, spaces
+and `.`, `_`, `:`, `/` or `-`. The row of any other group has no `action`: approve
+its items by key, with `cao backlog approve --workplace SLUG KEY`. Its `group` still has
+the name, and its `key` is the oldest item that waits.
+
+A hold's `ask` is never in `action`: the row has it in its own field, as a group's
+approval row has its `group`. The text output prints `group` and `ask` on their own
+line and shows control characters as `?`. The shared [`GET /needs-you`](api.md#events-and-ag-ui)
 lists the rows too, as `kind`, `id` and `waiting_since` only, when
 `backlog.wake.needs_you_feed` is `true`. It is off by default.
 
