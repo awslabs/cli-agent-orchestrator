@@ -18,11 +18,14 @@
 - Ephemeral terminals show a small marker beside the profile in Home, the agent
   panel, Workspace agent tabs and switcher, and the phone agent detail view;
   ordinary terminals have no marker.
+- On the agent detail page, Identity shows the recorded owner, parent,
+  placement, configured tools and dated launch confirmation. It stays above both
+  the Output and the Team tab. The status badge still describes the terminal.
 - The phone agent screen shows recent plain-text output, not full scrollback.
   Its rolling buffer can reset on input or truncate older bytes; the live terminal
   remains available separately (`src/cli_agent_orchestrator/services/terminal_service.py:7188`,
   `src/cli_agent_orchestrator/services/terminal_service.py:7420`,
-  `web/src/components/mobile/AgentDetail.tsx:110`).
+  `web/src/components/mobile/AgentDetail.tsx:186`).
 - The agent screen has an **Output** tab and a **Team** tab. Team draws the agent's
   lineage from `GET /terminals/{terminal_id}/lineage` (issue #1667) as a graph: who
   started it above, whom it started below, each edge labeled with how the child was

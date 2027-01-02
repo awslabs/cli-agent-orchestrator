@@ -217,6 +217,136 @@ describe('AgentDetail', () => {
   })
 })
 
+const confirmedAt = '2026-12-31T22:20:59Z'
+const ownerName = 'release_validation_and_infrastructure_review_operator'
+const ownerLabel = `${ownerName} (local account)`
+const identity: NonNullable<Terminal['identity']> = {
+  not_recorded: [],
+  owner: { name: ownerName }, parent: 'launch', parent_launch_uid: 'example-parent',
+  parent_launch_name: 'release-review-supervisor',
+  host: 'example-box', backend: 'tmux', configured_tools: ['file_read'],
+  delegation_ceiling: [], provider_rule: 'advisory', execution_state: 'unknown',
+  last_confirmed_state: 'started', last_confirmed_at: confirmedAt, cao_enforcement: 'off',
+}
+
+it('starts collapsed with the owner visible and shows details in local time', async () => {
+  vi.spyOn(api, 'getTerminal').mockResolvedValue(terminal({ launch_uid: 'example-launch', identity }))
+  render(<AgentDetail terminalId="review01" onBack={() => {}} />)
+  await settle()
+  const summary = screen.getByText(`· Owner: ${ownerLabel}`).closest('summary')!
+  expect(summary.parentElement).not.toHaveAttribute('open')
+  fireEvent.click(summary)
+  for (const value of ['example-launch', 'release-review-supervisor', 'example-box / tmux',
+    'Tools requested at launch', 'file_read', 'none', 'Told to follow the list, not forced',
+    "CAO doesn't check each tool call", 'Awaiting Input']) {
+    expect(screen.getByText(value)).toBeInTheDocument()
+  }
+  expect(screen.getByText(ownerLabel)).toBeVisible()
+  expect(screen.getByText('example-parent')).toBeVisible()
+  expect(screen.getByText('Agent process').nextElementSibling).toHaveTextContent('not checked')
+  expect(screen.getByText(new Date(confirmedAt).toLocaleString([], { dateStyle: 'medium', timeStyle: 'medium' })))
+    .toHaveAttribute('datetime', confirmedAt)
+})
+
+it('keeps the same facts above both tabs', async () => {
+  vi.spyOn(api, 'getTerminal').mockResolvedValue(terminal({ launch_uid: 'example-launch', identity }))
+  render(<AgentDetail terminalId="review01" onBack={() => {}} />)
+  await settle()
+  const facts = screen.getByText(`· Owner: ${ownerLabel}`).closest('details')!
+  const before = facts.textContent
+  expect(facts.compareDocumentPosition(screen.getByRole('tablist')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  fireEvent.click(screen.getByRole('tab', { name: 'Team · 5' }))
+  await settle()
+  expect(screen.getByRole('group', { name: 'Team graph' })).toBeInTheDocument()
+  expect(facts).toBeInTheDocument()
+  expect(facts.textContent).toBe(before)
+})
+
+it.each([
+  ['flow', 'none', 'a flow'],
+  ['workflow_run', 'none', 'a workflow'],
+  ['none', 'none', 'no agent recorded'],
+  ['launch', 'unnamed-parent-uuid', 'unnamed-parent-uuid'],
+] as const)('shows %s as the source and spells out the wildcard', async (parent, parentLaunch, label) => {
+  vi.spyOn(api, 'getTerminal').mockResolvedValue(terminal({
+    identity: {
+      ...identity, parent, parent_launch_uid: parentLaunch,
+      parent_launch_name: parentLaunch === 'none' ? 'none' : 'unknown',
+      not_recorded: parentLaunch === 'none' ? [] : ['parent_launch_name'],
+      configured_tools: ['*'], delegation_ceiling: ['*'], provider_rule: 'unlimited',
+    },
+  }))
+  render(<AgentDetail terminalId="review01" onBack={() => {}} />)
+  await settle()
+  fireEvent.click(screen.getByText(`· Owner: ${ownerLabel}`).closest('summary')!)
+  expect(screen.getByText('Started by').nextElementSibling).toHaveTextContent(label)
+  expect(screen.getByText('Tools requested at launch').nextElementSibling).toHaveTextContent('all tools')
+  expect(screen.getByText('Tools it may pass on to other agents').nextElementSibling).toHaveTextContent('all tools')
+  expect(screen.getByText('No tool limits requested')).toBeVisible()
+  expect(screen.queryByText('Parent launch')).toBeNull()
+})
+
+it('shows a parent profile and a host that are really called unknown', async () => {
+  vi.spyOn(api, 'getTerminal').mockResolvedValue(terminal({
+    identity: { ...identity, parent_launch_name: 'unknown', host: 'unknown' },
+  }))
+  render(<AgentDetail terminalId="review01" onBack={() => {}} />)
+  await settle()
+  expect(screen.getByText('Started by').nextElementSibling?.textContent).toBe('unknown')
+  expect(screen.getByText('Parent launch').nextElementSibling?.textContent).toBe('example-parent')
+  expect(screen.getByText('Placement').nextElementSibling?.textContent).toBe('unknown / tmux')
+})
+
+it('says that the time of a start failure is unknown', async () => {
+  vi.spyOn(api, 'getTerminal').mockResolvedValue(terminal({
+    identity: {
+      ...identity, last_confirmed_state: 'launch_failed', last_confirmed_at: 'unknown',
+      not_recorded: ['last_confirmed_at'],
+    },
+  }))
+  render(<AgentDetail terminalId="review01" onBack={() => {}} />)
+  await settle()
+  expect(screen.getByText('Last confirmed').nextElementSibling?.textContent).toBe('Startup failed · time unknown')
+})
+
+it('says Unknown for every fact without a record, also when the whole object is missing', async () => {
+  const unknown: NonNullable<Terminal['identity']> = {
+    not_recorded: ['owner', 'parent', 'parent_launch_uid', 'parent_launch_name', 'host', 'backend',
+      'configured_tools', 'delegation_ceiling', 'provider_rule', 'last_confirmed_state', 'last_confirmed_at'],
+    owner: 'unknown', parent: 'unknown', parent_launch_uid: 'unknown', parent_launch_name: 'unknown',
+    host: 'unknown', backend: 'unknown', configured_tools: 'unknown', delegation_ceiling: 'unknown',
+    provider_rule: 'unknown', execution_state: 'unknown', last_confirmed_state: 'unknown',
+    last_confirmed_at: 'unknown', cao_enforcement: 'off',
+  }
+  for (const facts of [unknown, undefined]) {
+    vi.spyOn(api, 'getTerminal').mockResolvedValue(terminal({ identity: facts }))
+    const { container, unmount } = render(<AgentDetail terminalId="review01" onBack={() => {}} />)
+    await settle()
+    fireEvent.click(screen.getByText('· Owner: Unknown').closest('summary')!)
+    for (const [label, value] of [
+      ['Owner', 'Unknown'], ['Started by', 'Unknown'], ['Placement', 'Unknown / Unknown'],
+      ['Tools requested at launch', 'Unknown'], ['Tools it may pass on to other agents', 'Unknown'],
+      ['Provider tool rules', 'Unknown'], ['Last confirmed', 'Unknown'],
+    ]) {
+      expect(screen.getByText(label).nextElementSibling?.textContent).toBe(value)
+    }
+    expect(container.querySelector('dl time')).toBeNull()
+    unmount()
+  }
+})
+
+it.each([401, 403])('clears the previous owner and facts after HTTP %s', async status => {
+  vi.spyOn(api, 'getTerminal').mockResolvedValueOnce(terminal({ identity }))
+    .mockRejectedValue(Object.assign(new Error('Access denied'), { status }))
+  render(<AgentDetail terminalId="review01" onBack={() => {}} />)
+  await settle()
+  expect(screen.getByText(`· Owner: ${ownerLabel}`)).toBeInTheDocument()
+  fireEvent.click(screen.getByRole('button', { name: 'pretend sent' }))
+  await settle()
+  expect(screen.queryByText(`· Owner: ${ownerLabel}`)).toBeNull()
+  expect(screen.queryByText('release-review-supervisor')).toBeNull()
+})
+
 describe('AgentDetail Team tab', () => {
   it('names the team size on its tab once the lineage is read', async () => {
     vi.spyOn(api, 'getTerminal').mockResolvedValue(terminal())

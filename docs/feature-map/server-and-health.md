@@ -265,8 +265,7 @@ port 9889 at the socket boundary;
   pinned by `test/services/test_needs_you_herdr.py`.
 - **`waiting_since` is `null`.** The newest recorded status is not `waiting_user_answer`, so the
   current wait is not recorded yet; the terminal is still listed (`database.get_waiting_since`).
-  It fills in once the row is written. It is also `null` on tmux when the only waiting row was
-  lost with the launch window (see "later than the prompt appeared" below).
+  It fills in once the row is written.
 - **`waiting_since` is earlier than the prompt appeared.** It is approximate: a lost status write,
   or an answer followed at once by a new question
   can make a new question inherit an older time. The wait is computed from that

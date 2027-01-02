@@ -197,6 +197,7 @@ from cli_agent_orchestrator.services.kiro_v3_launch import (
     require_kiro_v3_admissible,
     require_kiro_v3_launchable,
 )
+from cli_agent_orchestrator.services.launch_identity import capture_launch_identity
 from cli_agent_orchestrator.services.memory_gateway import (
     memory_context_for_terminal,
     remote_memory_url,
@@ -4155,6 +4156,19 @@ async def _create_terminal_unguarded(
                     # the launch policy already resolved above (allowed_tools,
                     # engine), so API reads and snapshots report what was actually
                     # launched.
+                    try:
+                        identity_at_launch, identity_collection_failed = capture_launch_identity(
+                            get_backend(),
+                            provider,
+                            allowed_tools,
+                            delegate_tools,
+                            spawn_edge.root_reason == "operator"
+                            and launched_from_terminal_id is None,
+                            kiro_launch_policy=kiro_launch is not None,
+                            started_by_flow=spawn_primitive == "scheduled_flow",
+                        )
+                    except Exception:
+                        identity_at_launch, identity_collection_failed = None, True
                     created_terminal_facts = db_create_terminal(
                         terminal_id,
                         session_name,
@@ -4198,7 +4212,10 @@ async def _create_terminal_unguarded(
                         # The launch record is part of the same INSERT transaction, so
                         # no agent CLI ever runs without one: if it cannot be written,
                         # the launch stops here.
-                        launch=launch_input,
+                        launch=launch_input._replace(
+                            identity_at_launch=identity_at_launch,
+                            identity_collection_failed=identity_collection_failed,
+                        ),
                     )
                 except BaseException as exc:
                     _clear_deferred_init_external_owner_active(terminal_id)
@@ -4544,7 +4561,14 @@ async def _create_terminal_unguarded(
             ),
         )
         if not isinstance(e, ephemeral_service.EphemeralPolicyError):
-            logger.error(f"Failed to create terminal {terminal_id} (launch {launch_uid}): {e}")
+            if created_terminal_facts is None:
+                logger.error(
+                    "Failed to create terminal %s before saving its launch: %s", terminal_id, e
+                )
+            else:
+                logger.error(
+                    "Failed to create terminal %s (launch %s): %s", terminal_id, launch_uid, e
+                )
         # Everything this call built is torn down by ONE owned operation
         # (``_roll_back_failed_create``) on ONE worker thread, and the await
         # is not cancellable: if the create request is cancelled while the

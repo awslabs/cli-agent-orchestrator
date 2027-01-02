@@ -804,7 +804,7 @@ async def get_terminal_status(
     if error:
         return {"success": False, "message": error}
     if isinstance(data, dict):
-        return data
+        return {key: value for key, value in data.items() if key != "identity"}
     return {"success": False, "message": "Get terminal status failed: invalid response payload"}
 
 

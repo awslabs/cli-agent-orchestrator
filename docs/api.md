@@ -495,6 +495,26 @@ See [Skills](skills.md) for discovery, installation, and catalog behavior.
   if you need a different order.
 - `/terminals/{terminal_id}*` inspects terminals, sends input or keys, reads
   output and working-directory state, exits providers, and deletes terminals.
+- The terminal detail GET includes `identity`. It shows the launch's recorded owner,
+  parent and placement. A personal root launch records the local server account.
+  The owner is unknown for a server with a login provider or an unknown launching shell.
+  A worker inherits its recorded parent's owner. A flow is shown as the source of
+  its launch and its owner is unknown.
+- No field of `identity` is ever `null`. A fact that CAO has no record of says
+  `"unknown"`, also where a known value is an object, a list or a time.
+  `not_recorded` lists the names of these fields and is empty when CAO knows them all, so
+  decide by that list: a profile or a host can really be called “unknown”.
+  `execution_state` is not in the list, because CAO does not check it.
+  `parent_launch_uid` and `parent_launch_name` are `"none"` when `parent` is `"none"`,
+  `"flow"` or `"workflow_run"`, because then the parent is not an agent launch. Read
+  `parent` first: the two fields name a launch only when it is `"launch"`.
+- `identity.configured_tools` and `delegation_ceiling` are launch settings: a list, or
+  `"unknown"`. `[]` means none, and `["*"]` displays as “all tools.”
+  With a wildcard, Kiro, OpenCode and Hermes keep their provider rule labels.
+  Other providers use `"unlimited"` (“No tool limits requested”) for that request.
+  `cao_enforcement: "off"` refers to CAO's per-launch checks. CAO has no process
+  check for these details. `last_confirmed_at` gives the recorded time in UTC to
+  the second. `status` still describes the terminal.
 - `GET /terminals/{terminal_id}` returns 404 only when the terminal has no stored
   row. A row that exists but cannot be read is a 500 whose `detail` names the
   terminal and the column, so do not treat it as a deleted terminal. That covers a
@@ -801,12 +821,12 @@ it started. It reads the `spawn_edges` lineage that every launch records (see
 | `down` | `true` | Include the launches this one started, their children, and so on. |
 | `depth` | `10` | Levels to walk in each direction, from `1` to `25`. Anything else is a `422`. |
 
-The root is the launch that the terminal's record names (its `launch_uid`),
-also when that launch has ended: an older open launch of the same terminal id
-is not used instead. When there is no terminal record, or it has no
-`launch_uid`, the root is the terminal id's newest open launch, or its newest
-launch when none is open. So an agent that has ended still shows its team. A
-terminal id with no launch record is a `404`.
+The root is the open launch that the terminal row names by `launch_uid`.
+If the named launch has ended, the root is the newest recorded launch for the
+terminal id, regardless of any older open launches. A row without a launch UID,
+or an absent row, uses the newest open launch. If the lookup yields no launch,
+CAO uses the newest recorded launch. A terminal id with no launch record returns
+`404`.
 
 The response is `{"root", "nodes", "truncated"}`. `root` is the root node's
 `id`. `nodes` is a flat list, ordered by `level` and then by launch. Siblings
@@ -851,9 +871,11 @@ walk down still reaches a live descendant of an ended launch.
 
 Nodes are keyed on the launch, never on the terminal id, because a later agent
 can reuse a terminal id. A child is matched on its parent's launch. `alive` is
-`true` only for a launch that has not ended, whose terminal row exists, and
-that is the newest open launch of its terminal id. The terminal id of an ended
-node may belong to a newer agent now.
+`true` only for the current launch of its terminal id, while that launch is
+open and the terminal row exists.
+The current launch is the one the row names by `launch_uid`. A row without a
+launch UID uses its newest open launch. The terminal id of an ended node may
+belong to a newer agent now.
 
 `truncated` is `true` when `depth`, or the cap of 1000 nodes, left out a node
 that exists. A client that acts on a whole branch should refuse a truncated

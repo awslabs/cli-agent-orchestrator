@@ -201,12 +201,12 @@ def test_an_unfinalized_earlier_launch_does_not_count_either(world, herdr, launc
     assert _items() == []
 
 
-def test_a_row_written_while_the_new_launch_starts_counts(world, herdr, launches):
-    """The launch record is written before the agent starts, so the window already covers it."""
+def test_a_blocked_event_in_the_current_launch_window_counts(world, herdr, launches):
+    """A blocked event inside the current launch window sets the wait time."""
     _terminal(world)
     launches.start("aaaa0001", 0)  # an earlier launch, never finalized
-    launches.start("aaaa0001", 80)  # the record: the agent CLI is not up yet
-    herdr.event("aaaa0001", "blocked", 90)  # written during initialization
+    launches.start("aaaa0001", 80)  # lower bound of the current launch window
+    herdr.event("aaaa0001", "blocked", 90)
 
     assert _by_id(_items())["aaaa0001"]["waiting_since"] == _iso(90)
 

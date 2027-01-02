@@ -21,6 +21,7 @@ from typing import (
     cast,
 )
 
+from pydantic import ValidationError
 from sqlalchemy import (
     Boolean,
     CheckConstraint,
@@ -40,7 +41,7 @@ from sqlalchemy import (
     or_,
     text,
 )
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import SQLAlchemyError, StatementError
 from sqlalchemy.orm import Session, aliased, declarative_base, sessionmaker
 from sqlalchemy.sql.expression import cast as sql_cast
 from sqlalchemy.types import TypeDecorator
@@ -78,6 +79,7 @@ from cli_agent_orchestrator.models.delegation import (
 from cli_agent_orchestrator.models.flow import Flow
 from cli_agent_orchestrator.models.inbox import InboxMessage, MessageStatus
 from cli_agent_orchestrator.models.kiro_engine import canonical_kiro_engine
+from cli_agent_orchestrator.models.terminal import LaunchSnapshot
 from cli_agent_orchestrator.utils.sqlite_connection import (
     RollbackOnFailedCommitConnection,
     closing_transaction,
@@ -651,6 +653,7 @@ class LaunchRecordModel(Base):
     # When CAO saw the agent CLI ready for the first time. NULL while the launch is
     # still starting, when it never started, and for a launch without a launch_uid.
     start_confirmed_at = Column(UTCDateTime, nullable=True)
+    identity_at_launch = Column(Text, nullable=True)
     __table_args__ = (
         Index("ux_launch_records_launch_uid", "launch_uid", unique=True),
         Index("ix_launch_records_terminal_id", "terminal_id"),
@@ -758,6 +761,8 @@ class LaunchInput(NamedTuple):
     provider_session_id: Optional[str] = None
     record_ids: Tuple[int, ...] = ()
     spawn_edge: Optional[SpawnEdgeInput] = None
+    identity_at_launch: LaunchSnapshot | None = None
+    identity_collection_failed: bool = False
 
 
 class SpawnParentInfo(NamedTuple):
@@ -961,8 +966,52 @@ def prune_spawn_edges(cutoff: datetime) -> int:
     return deleted_total
 
 
+def _decode_launch_snapshot(raw: str | None) -> LaunchSnapshot:
+    if raw is not None:
+        try:
+            return LaunchSnapshot.model_validate_json(raw)
+        except ValidationError:
+            pass  # The input can contain the account name.
+    return LaunchSnapshot()
+
+
+def _snapshot_with_parent(
+    db: Session, snapshot: LaunchSnapshot, edge: SpawnEdgeInput | None
+) -> LaunchSnapshot:
+    if edge is None or snapshot.parent == "flow":
+        return snapshot
+    if edge.parent_launch_id is not None:
+        row = (
+            db.query(
+                LaunchRecordModel.launch_uid,
+                LaunchRecordModel.identity_at_launch,
+                LaunchRecordModel.target_name,
+            )
+            .filter(LaunchRecordModel.id == edge.parent_launch_id)
+            .first()
+        )
+        if row is not None and row.launch_uid:
+            return snapshot.model_copy(
+                update={
+                    "owner": _decode_launch_snapshot(row.identity_at_launch).owner,
+                    "parent": "launch",
+                    "parent_launch_uid": row.launch_uid,
+                    "parent_launch_name": row.target_name,
+                }
+            )
+    if edge.parent_source == "workflow_run":
+        return snapshot.model_copy(update={"parent": "workflow_run"})
+    return snapshot
+
+
 def _add_launch_record(
-    db: Session, spawn_edge: Optional[SpawnEdgeInput], record_ids: Tuple[int, ...], **values: Any
+    db: Session,
+    spawn_edge: Optional[SpawnEdgeInput],
+    record_ids: Tuple[int, ...],
+    *,
+    identity_at_launch: LaunchSnapshot | None = None,
+    identity_collection_failed: bool = False,
+    **values: Any,
 ) -> int:
     """Add one launch row, and its lineage edge, to the caller's transaction. May raise.
 
@@ -971,13 +1020,35 @@ def _add_launch_record(
     is logged: the launch record still commits. An edge never exists without its
     launch record.
     """
+    snapshot = None
+    if identity_at_launch is not None:
+        try:
+            with db.no_autoflush:
+                snapshot = _snapshot_with_parent(
+                    db, identity_at_launch, spawn_edge
+                ).model_dump_json()
+        except Exception:
+            identity_collection_failed = True
     record = LaunchRecordModel(
+        identity_at_launch=snapshot,
         record_ids=_json.dumps(list(record_ids)) if record_ids else None,
         created_at=_utcnow(),
         **values,
     )
     db.add(record)
-    db.flush()
+    try:
+        db.flush()
+    except StatementError as exc:
+        if snapshot is not None:
+            exc.hide_parameters = True
+            identity_collection_failed = True
+        raise
+    finally:
+        if identity_collection_failed:
+            logger.warning(
+                "Some identity details could not be recorded for launch %s.",
+                values.get("launch_uid"),
+            )
     record_id = cast(int, record.id)
     if spawn_edge is not None:
         try:
@@ -1054,7 +1125,9 @@ def confirm_launch_started(launch_uid: Optional[str]) -> None:
     try:
         with SessionLocal() as db:
             db.query(LaunchRecordModel).filter(
-                LaunchRecordModel.launch_uid == launch_uid, LaunchRecordModel.ended_at.is_(None)
+                LaunchRecordModel.launch_uid == launch_uid,
+                LaunchRecordModel.ended_at.is_(None),
+                LaunchRecordModel.start_confirmed_at.is_(None),
             ).update({"start_confirmed_at": _utcnow()}, synchronize_session=False)
             db.commit()
     except Exception as e:
@@ -1347,11 +1420,40 @@ def link_launch_outcome(record_id: int, success: bool, reporter_id: str) -> bool
 
 def _launch_record_dict(row: LaunchRecordModel) -> Dict[str, Any]:
     result = {
-        column.name: getattr(row, column.name) for column in LaunchRecordModel.__table__.columns
+        column.name: getattr(row, column.name)
+        for column in LaunchRecordModel.__table__.columns
+        if column.name != "identity_at_launch"
     }
     if result["record_ids"]:
         result["record_ids"] = _json.loads(result["record_ids"])
     return result
+
+
+def read_launch_identity(
+    terminal_id: str, launch_uid: str
+) -> tuple[LaunchSnapshot, datetime | None, datetime | None] | None:
+    """Read private launch details only for the exact terminal/launch pair."""
+    with SessionLocal() as db:
+        row = (
+            db.query(
+                LaunchRecordModel.identity_at_launch,
+                LaunchRecordModel.start_confirmed_at,
+                LaunchRecordModel.ended_at,
+                LaunchRecordModel.end_reason,
+            )
+            .filter(
+                LaunchRecordModel.launch_uid == launch_uid,
+                LaunchRecordModel.terminal_id == terminal_id,
+            )
+            .first()
+        )
+        if row is not None:
+            return (
+                _decode_launch_snapshot(row[0]),
+                row[1],
+                row[2] if row[3] == "launch_failed" else None,
+            )
+    return None
 
 
 def get_launch_record(terminal_id: str) -> Optional[Dict[str, Any]]:
@@ -1999,6 +2101,7 @@ def _missing_launch_uid_ddl(connection: Any) -> List[str]:
     for table, column, kind in (
         ("launch_records", "launch_uid", "TEXT"),
         ("launch_records", "start_confirmed_at", "DATETIME"),
+        ("launch_records", "identity_at_launch", "TEXT"),
         ("terminals", "launch_uid", "TEXT"),
     ):
         if column not in {row[1] for row in run(f"PRAGMA table_info({table})")}:
@@ -3919,6 +4022,8 @@ def create_terminal(
                 db,
                 launch.spawn_edge,
                 launch.record_ids,
+                identity_at_launch=launch.identity_at_launch,
+                identity_collection_failed=launch.identity_collection_failed,
                 launch_uid=launch.launch_uid,
                 terminal_id=terminal_id,
                 session_name=tmux_session,

@@ -11,8 +11,12 @@ Code citations in this entry were checked against commit
 
 - **`cao launch`** (`cli/commands/launch.py:239`): starts a new session and its first
   terminal, then attaches interactively unless `--headless` is passed.
-- **`cao session`** (`cli/commands/session.py:76`): `list`, `status`, and `send`
+- **`cao session`** (`cli/commands/session.py:142`): `list`, `status`, and `send`
   subcommands for inspecting sessions and sending follow-up messages.
+- **Launch identity** on `cao session status` and the terminal detail GET shows
+  the recorded owner, parent, placement and configured tools. The launch
+  confirmation has its own time. Current execution is unknown, and the
+  terminal status still describes the terminal.
 - **`cao terminal`** (`cli/commands/terminal.py:15`): `restore <terminal_id>` recreates
   a plain shell window with saved scrollback inside an existing session.
 - **`cao shutdown`** (`cli/commands/shutdown.py:47`): tears down one session
@@ -161,14 +165,14 @@ follow up
   Repair those two columns first.
 - **Symptom:** `cao session status --json` scripts break when `--terminal <id>` is added.
   **Cause:** Without `--terminal`, the JSON payload nests the target under `"conductor"`;
-  with `--terminal`, it nests it under `"terminal"` (`cli/commands/session.py:181-190`).
+  with `--terminal`, it nests it under `"terminal"` (`cli/commands/session.py:265-273`).
   **Fix:** Key off `"terminal"` when passing `--terminal`, or read
   `GET /terminals/{terminal_id}` directly.
 - **Symptom:** After the conductor terminal is deleted, `cao session status` reports a
   worker as the conductor.
   **Cause:** `GET /sessions/{session_name}/terminals` orders terminals oldest-first and
   `cao session status` / `cao session list` treat index 0 as the conductor
-  (`api/main.py:6255-6265`, `cli/commands/session.py:45-56`).
+  (`api/main.py:6255-6265`, `cli/commands/session.py:46-57`).
   **Fix:** Pass `--terminal <id>` when targeting a specific surviving terminal.
 - **Symptom:** `GET /sessions` shows `"status": "detached"` even while an agent is
   running or completed.

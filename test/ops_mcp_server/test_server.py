@@ -1066,6 +1066,14 @@ class TestTerminalMonitoringTools:
             headers=None,
         )
 
+    async def test_get_terminal_status_leaves_launch_identity_out(self) -> None:
+        payload = {"status": "idle", "identity": {"owner": {"name": "example-owner"}}}
+        with patch(
+            "cli_agent_orchestrator.ops_mcp_server.server.requests.request",
+            return_value=_response(json_data=payload),
+        ):
+            assert await get_terminal_status(terminal_id="term-123") == {"status": "idle"}
+
     async def test_get_terminal_status_returns_failure_for_not_found(self) -> None:
         """A 404 surfaces as a failure dict, not an exception."""
         with patch(

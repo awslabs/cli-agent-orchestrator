@@ -11,8 +11,8 @@ The rules are the ones agreed on #1667:
 - A node is a launch (``launch_records.id``), never a terminal id. A later agent
   can reuse a terminal id, so a child is matched on its parent's launch and is
   never attached to another launch of the same terminal id.
-- ``alive`` is true only for a launch that has not ended, whose terminal row
-  exists, and that is the newest open launch of its terminal id.
+- ``alive`` is true only for an open launch whose terminal row names it by
+  ``launch_uid``. A terminal row without a launch UID uses its newest open launch.
 - A launch with no edge of its own (pruned by retention, or recorded before
   ``spawn_edges`` existed) is still that launch, with ``has_edge`` false, so one
   launch has one id from every starting point. Its own parent is not known, so
@@ -81,8 +81,10 @@ def walk_lineage(
 ) -> Dict[str, Any]:
     """Walk one agent's lineage. Returns ``{"root", "nodes", "truncated"}``. May raise.
 
-    The root is the terminal id's newest open launch, or its newest launch when
-    none is open, so an agent that has ended still shows its team.
+    The root is the open launch named by the terminal row. If the named launch
+    has ended, use the newest recorded launch for that terminal id, regardless
+    of any older open launches. With no row or no launch UID, use the newest
+    open launch. If the lookup yields no launch, use the newest recorded launch.
 
     ``up`` adds the parent, its parent and so on. ``down`` adds the children,
     their children and so on. Each goes at most ``depth`` levels. Siblings are

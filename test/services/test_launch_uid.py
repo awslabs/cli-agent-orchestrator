@@ -8,8 +8,10 @@ from __future__ import annotations
 
 import asyncio
 import sqlite3
+import threading
 from datetime import datetime, timezone
 from test.fixtures.terminal_launch import install_launch_stubs
+from types import SimpleNamespace
 from typing import Any, Dict, Optional
 from uuid import UUID
 
@@ -18,7 +20,15 @@ from sqlalchemy import event
 from sqlalchemy.exc import OperationalError
 
 from cli_agent_orchestrator.clients import database
-from cli_agent_orchestrator.services import lineage_service, terminal_service
+from cli_agent_orchestrator.models.agent_profile import AgentProfile
+from cli_agent_orchestrator.models.terminal import LaunchOwner, LaunchSnapshot, TerminalStatus
+from cli_agent_orchestrator.services import (
+    launch_identity,
+    lineage_service,
+    settings_service,
+    terminal_service,
+)
+from cli_agent_orchestrator.utils import agent_profiles
 
 REAL_CREATE_ROW = database.create_terminal
 REAL_DELETE_ROW = database.delete_terminal
@@ -44,6 +54,182 @@ def launcher(monkeypatch, tmp_path) -> _Launcher:
     monkeypatch.setattr(terminal_service, "db_create_terminal", REAL_CREATE_ROW)
     monkeypatch.setattr(terminal_service, "db_delete_terminal", REAL_DELETE_ROW)
     return _Launcher(*stubs)
+
+
+@pytest.mark.asyncio
+async def test_facts_are_saved_before_start_and_survive_retry(
+    launcher, monkeypatch, caplog, tmp_path
+):
+    monkeypatch.setattr(
+        launch_identity.pwd, "getpwuid", lambda _: SimpleNamespace(pw_name="case-owner")
+    )
+    actual_settings = tmp_path / "operator.json"
+    actual_settings.write_text("{}")
+    settings = tmp_path / "settings.json"
+    settings.symlink_to(actual_settings)
+    monkeypatch.setattr(settings_service, "SETTINGS_FILE", settings)
+    monkeypatch.setattr(launch_identity.socket, "gethostname", lambda: "case-host")
+    terminal_service.status_monitor.status_observation.return_value = SimpleNamespace(
+        status=TerminalStatus.IDLE, output_generation=None
+    )
+    seen = {}
+
+    async def initialize():
+        row = database.get_terminal_metadata(TERMINAL)
+        seen["facts"] = launch_identity.terminal_launch_identity(row)
+
+    launcher.provider.initialize.side_effect = initialize
+    launch = await launcher.start(idempotency_key="case-key")
+    retry = await launcher.start(idempotency_key="case-key")
+    assert retry.launch_uid == launch.launch_uid
+    assert launcher.provider.initialize.await_count == 1
+    facts = seen["facts"]
+    assert facts.owner.name == "case-owner"
+    assert facts.host == "case-host"
+    assert facts.parent == "none"
+    assert facts.last_confirmed_state == "unknown"
+    assert "identity" not in launch.model_dump()
+    assert "identity" not in retry.model_dump()
+    assert "case-owner" not in caplog.text
+    assert settings.is_symlink() and actual_settings.read_text() == "{}"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("primitive", "origin", "parent", "owner", "bound"),
+    [
+        ("operator_launch", "operator", "none", "machine-owner", "wide"),
+        ("operator_add", "operator", "none", "machine-owner", "wide"),
+        ("assign", "caller", "launch", "parent-owner", "local"),
+        ("handoff", "caller", "launch", "parent-owner", "local"),
+        ("sidecar", "sidecar", "launch", "parent-owner", "local"),
+        ("operator_launch", "known_shell", "launch", "parent-owner", "wide"),
+        ("workflow_step", "workflow", "workflow_run", None, "wide"),
+        ("scheduled_flow", "operator", "flow", None, "wide"),
+        ("scheduled_flow", "caller", "flow", None, "local"),
+        ("assign", "remote", "unknown", None, "remote"),
+        ("operator_launch", "unknown_shell", "unknown", None, "wide"),
+        ("operator_launch", "idp", "unknown", None, "wide"),
+        ("operator_launch", "local_token", "none", "machine-owner", "wide"),
+    ],
+)
+async def test_facts_through_each_real_create(
+    launcher, monkeypatch, primitive, origin, parent, owner, bound
+):
+    args = {
+        "caller": {"caller_id": "parent-one"},
+        "sidecar": {"delegating_terminal_id": "parent-one"},
+        "known_shell": {"launched_from_terminal_id": "parent-one"},
+        "unknown_shell": {"launched_from_terminal_id": "unknown-shell"},
+        "workflow": {"lineage_run_id": "example-run"},
+        "remote": {"caller_ceiling": ["fs_read"]},
+    }.get(origin, {})
+    if origin == "idp":
+        monkeypatch.setenv("CAO_AUTH_JWKS_URI", "https://login.example.invalid/jwks")
+    elif origin == "local_token":
+        monkeypatch.setenv("CAO_AUTH_LOCAL_TOKEN", "fixture-token")
+    monkeypatch.setattr(
+        launch_identity.pwd, "getpwuid", lambda _: SimpleNamespace(pw_name="machine-owner")
+    )
+    monkeypatch.setattr(
+        agent_profiles,
+        "load_launch_profile",
+        lambda *a, **k: (
+            AgentProfile(
+                name="developer", description="Fixture", delegateTools=["fs_write", "fs_list"]
+            ),
+            agent_profiles.ProfileSource.INSTALLED,
+        ),
+    )
+    database.create_terminal(
+        "parent-one",
+        "cao-existing",
+        "supervisor",
+        "claude_code",
+        agent_profile="review-supervisor",
+        delegate_tools=["fs_read", "fs_list"],
+        launch=database.LaunchInput(
+            launch_uid="parent-uuid",
+            identity_at_launch=LaunchSnapshot(owner=LaunchOwner(name="parent-owner", uid=101)),
+        ),
+    )
+    joining = primitive in {"operator_add", "assign", "sidecar"} and origin != "remote"
+    launcher.backend.session_exists.return_value = joining
+    terminal = await terminal_service.create_terminal(
+        "claude_code",
+        "developer",
+        session_name="cao-existing" if joining else None,
+        new_session=not joining,
+        spawn_primitive=primitive,
+        allowed_tools=["fs_read"],
+        **args,
+    )
+    facts = launch_identity.terminal_launch_identity(database.get_terminal_metadata(terminal.id))
+    assert getattr(facts.owner, "name", None) == owner
+    assert facts.parent == parent
+    no_launch = "unknown" if parent == "unknown" else "none"
+    assert facts.parent_launch_uid == ("parent-uuid" if parent == "launch" else no_launch)
+    assert facts.parent_launch_name == ("review-supervisor" if parent == "launch" else no_launch)
+    assert owner is not None or facts.owner == "unknown"
+    assert facts.configured_tools == ["fs_read"]
+    assert (
+        facts.delegation_ceiling
+        == {
+            "wide": ["fs_read", "fs_write", "fs_list"],
+            "local": ["fs_read", "fs_list"],
+            "remote": ["fs_read"],
+        }[bound]
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "fault", ["account_bytes", "host_bytes", "collector_error", "snapshot_error"]
+)
+async def test_missing_display_facts_do_not_stop_the_launch(launcher, monkeypatch, fault, caplog):
+    monkeypatch.setattr(
+        launch_identity.pwd,
+        "getpwuid",
+        lambda _: SimpleNamespace(
+            pw_name="bad\udcff" if fault == "account_bytes" else "machine-owner"
+        ),
+    )
+    monkeypatch.setattr(launch_identity.socket, "gethostname", lambda: "bad\udcff")
+
+    def fail(*args, **kwargs):
+        raise RuntimeError("fixture collection error: machine-owner")
+
+    if fault == "collector_error":
+        monkeypatch.setattr(launch_identity, "enforcement_for", fail)
+    if fault == "snapshot_error":
+        monkeypatch.setattr(database, "_snapshot_with_parent", fail)
+    terminal = await launcher.start()
+    facts = launch_identity.terminal_launch_identity(database.get_terminal_metadata(terminal.id))
+    assert facts.last_confirmed_state == "started"
+    assert launcher.provider.initialize.await_count == 1
+    warnings = [record for record in caplog.records if record.name == database.__name__]
+    assert [record.getMessage() for record in warnings] == [
+        f"Some identity details could not be recorded for launch {terminal.launch_uid}."
+    ]
+    assert warnings[0].levelname == "WARNING" and warnings[0].exc_info is None
+    assert facts.host == "unknown"
+    assert getattr(facts.owner, "name", None) == (
+        "machine-owner" if fault == "host_bytes" else None
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("provider", ["codex", "claude_code"])
+async def test_wildcard_launch_requests_no_tool_limits(launcher, provider):
+    terminal = await terminal_service.create_terminal(
+        provider,
+        "developer",
+        new_session=True,
+        allowed_tools=["*"],
+    )
+    facts = launch_identity.terminal_launch_identity(database.get_terminal_metadata(terminal.id))
+    assert facts.provider_rule == "unlimited"
+    assert facts.configured_tools == facts.delegation_ceiling == ["*"]
 
 
 def _record(terminal_id: str = TERMINAL) -> Optional[Dict[str, Any]]:
@@ -142,6 +328,10 @@ async def test_a_failed_start_is_closed_also_when_its_row_is_kept(launcher):
 
     assert database.get_terminal_metadata(TERMINAL) is not None
     assert _record()["end_reason"] == "launch_failed"
+    row = database.get_terminal_metadata(TERMINAL)
+    facts = launch_identity.terminal_launch_identity(row)
+    assert facts.last_confirmed_state == "launch_failed"
+    assert facts.last_confirmed_at == _record()["ended_at"].replace(microsecond=0)
 
 
 @pytest.mark.asyncio
@@ -161,7 +351,7 @@ async def test_a_failed_start_never_closes_an_older_launch_of_the_same_id(launch
 
 
 @pytest.mark.asyncio
-async def test_a_failed_write_stops_the_launch_with_a_clear_message(launcher, monkeypatch):
+async def test_a_failed_write_stops_the_launch_with_a_clear_message(launcher, monkeypatch, caplog):
     def locked(*_args, **_kwargs):
         raise OperationalError(
             "INSERT INTO launch_records ...", {}, Exception("database is locked")
@@ -171,6 +361,9 @@ async def test_a_failed_write_stops_the_launch_with_a_clear_message(launcher, mo
 
     with pytest.raises(terminal_service.LaunchNotSavedError) as failure:
         await launcher.start()
+    (message,) = [message for message in caplog.messages if "Failed to create terminal" in message]
+    assert "before saving its launch" in message
+    assert "(launch " not in message
 
     assert str(failure.value) == (
         "CAO could not save this launch in its database, so it did not start the agent: "
@@ -252,6 +445,38 @@ def test_a_row_without_an_id_keeps_the_rule_of_the_newest_open_launch(isolated_m
 
 
 # --- A create that is cancelled ------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_cancelled_create_ends_only_its_launch_when_cleanup_keeps_the_row(
+    launcher, monkeypatch
+):
+    database.create_launch_record(TERMINAL, "older-session", "claude_code", None, None, None, None)
+    launcher.providers.cleanup_provider.return_value = False
+    saved = threading.Event()
+    release = threading.Event()
+
+    def save_and_wait(*args, **kwargs):
+        result = REAL_CREATE_ROW(*args, **kwargs)
+        saved.set()
+        assert release.wait(10), "create worker was not released"
+        return result
+
+    monkeypatch.setattr(terminal_service, "db_create_terminal", save_and_wait)
+    create = asyncio.create_task(launcher.start())
+    try:
+        assert await asyncio.to_thread(saved.wait, 10), "create worker did not save the launch"
+        launch_uid = database.get_terminal_metadata(TERMINAL)["launch_uid"]
+        create.cancel()
+    finally:
+        release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(create, timeout=10)
+
+    launcher.provider.initialize.assert_not_awaited()
+    launcher.providers.cleanup_provider.assert_called_once_with(TERMINAL)
+    assert database.get_terminal_metadata(TERMINAL)["launch_uid"] == launch_uid
+    assert _launches() == [(None, None), (launch_uid, "launch_failed")]
 
 
 @pytest.mark.asyncio
