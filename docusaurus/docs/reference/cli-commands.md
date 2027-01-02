@@ -545,14 +545,17 @@ cao decisions off
 
 ## cao act
 
-Check what an outward action would make public, before anything is sent. Off by default: switch it
-on with `cao config set act.enabled true`. See
+Check what an outward action would make public, and save a pull request that an agent wants to open,
+so that a person can read it. Nothing is sent. Off by default: switch it on with `cao config set act.enabled true`. See
 [Outward actions](https://github.com/awslabs/cli-agent-orchestrator/blob/main/docs/act.md) for the
 output, the exit codes and the limits.
 
 | Subcommand | What it does |
 |------------|--------------|
 | `check KIND --workplace NAME --repo OWNER/NAME [OPTIONS]` | Measure `open_pr` or `push_branch` and send nothing |
+| `propose open_pr --workplace NAME --repo OWNER/NAME --base BRANCH --branch BRANCH --title-file FILE [OPTIONS]` | Save a pull request for a person to read |
+| `status [ID]` | List the proposals that wait, or show one in full |
+| `reject ID [--reason TEXT]` | End a proposal that waits |
 | `rules [confirm] --workplace NAME` | Show your rules for a workplace, or confirm them in a terminal |
 
 ```bash
@@ -560,6 +563,10 @@ cao act rules --workplace shop
 cao act check open_pr --workplace shop --repo acme/shop --base main --local-base origin/main \
   --branch fix/login --title-file title.txt --body-file body.txt
 cao act check push_branch --workplace shop --repo acme/shop --base main --branch fix/login --online
+cao act propose open_pr --workplace shop --repo acme/shop --base main --branch fix/login \
+  --title-file title.txt --body-file body.txt
+cao act status
+cao act reject 7b82b771 --reason "Too big"
 ```
 
 ---

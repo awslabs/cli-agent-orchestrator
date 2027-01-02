@@ -576,7 +576,7 @@ Default-off. See [../src/cli_agent_orchestrator/ext_apps/apps.py](../src/cli_age
 
 | Setting | Default | Description |
 |---------|---------|--------------|
-| `enabled` | `false` | Turns on [`cao act check`](act.md), which measures a push or a pull request and sends nothing. Only `true` or `false`. There is no environment variable for it. |
+| `enabled` | `false` | Turns on [`cao act`](act.md), which measures a push or a pull request and saves proposals for a person. It sends nothing. Only `true` or `false`. There is no environment variable for it. |
 
 ### Claude Code's own telemetry (`telemetry`)
 
