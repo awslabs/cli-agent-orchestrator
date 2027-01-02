@@ -27,6 +27,7 @@ import plugin_rpc  # noqa: E402
 METHODS = {
     "shelf",
     "profiles",
+    "profiles.start_timeout",
     "history",
     "history.rows",
     "history.all",
@@ -34,6 +35,7 @@ METHODS = {
     "ask",
     "answer",
     "start",
+    "start.result",
     "stop.plan",
     "stop.execute",
 }
@@ -119,6 +121,21 @@ def in_time(seconds=60.0):
     return int((time.time() + seconds) * 1000)
 
 
+def start_deadline_ms():
+    """The page's deadline of an RPC Start (``rpc.ts`` ``startRpcTimeoutMs``) on these fake CAOs:
+    their /health says no ``start_allowance_seconds``, so the Start waits the fallback allowance
+    plus the setup margin (#2048, ``start_wait_from_cao``); the page adds the connect and 15 s."""
+    from cao_shelf import actions, cao
+
+    wait = actions.FALLBACK_START_ALLOWANCE + actions.START_SETUP_MARGIN
+    return int((cao.CONNECT_TIMEOUT + wait) * 1000 + 15000)
+
+
+def write_time(name):
+    """A write's ``expires_at`` a minute from now; a Start's, its page deadline from now."""
+    return in_time(start_deadline_ms() / 1000 if name == "start" else 60.0)
+
+
 @pytest.fixture
 def rpc(raw):
     """The handlers as the page calls them on a route of the profile the gateway serves (the
@@ -133,7 +150,7 @@ def rpc(raw):
             if isinstance(params, dict):
                 sent = {"expect_profile": "default", **params}
                 if name in WRITES:
-                    sent = {"expires_at": in_time(), **sent}
+                    sent = {"expires_at": write_time(name), **sent}
             before = int(time.time() * 1000)
             result = handler(sent, **kwargs)
             assert result.pop("served_profile") == "default"
@@ -269,6 +286,17 @@ def test_a_hermes_without_plugin_rpc_gets_no_methods():
         ("shelf", {"since": 7}, ("poller", "shelf", (7,))),
         ("shelf", {"since": "7"}, ("poller", "shelf", (7,))),
         ("profiles", {}, ("actions", "profiles", ())),
+        (
+            # the Start wait of this machine's CAO, for the Start the page sends to this machine
+            "profiles.start_timeout",
+            {"name": "developer", "idempotency_key": "k" * 16},
+            ("actions", "profile_start_timeout", ("developer", "k" * 16)),
+        ),
+        (
+            "profiles.start_timeout",
+            {"name": "developer"},
+            ("actions", "profile_start_timeout", ("developer", None)),
+        ),
         ("history", {"name": "payments-fix"}, ("poller", "history", ("payments-fix",))),
         (
             "history.rows",
@@ -289,6 +317,23 @@ def test_a_hermes_without_plugin_rpc_gets_no_methods():
             ("actions", "answer", (TID, {"k": "v"}), {"within": 24.0, "expiry": DEADLINE}),
         ),
         ("start", {"body": {"k": "v"}}, ("actions", "start", ({"k": "v"},), {"expiry": DEADLINE})),
+        (
+            # pr-review F1 on 24d821ff: off the gateway's serial lane, answered at once
+            "start",
+            {"body": {"k": "v"}, "background": True},
+            ("actions", "start_begin", ({"k": "v"},), {"expiry": DEADLINE}),
+        ),
+        (
+            # only a JSON true asks for the background: anything else is the Start as before
+            "start",
+            {"body": {"k": "v"}, "background": "yes"},
+            ("actions", "start", ({"k": "v"},), {"expiry": DEADLINE}),
+        ),
+        (
+            "start.result",
+            {"idempotency_key": "k" * 16},
+            ("actions", "start_result", ("k" * 16,)),
+        ),
         (
             "stop.plan",
             {"body": {"k": "v"}},
@@ -349,6 +394,39 @@ def test_a_bad_terminal_id_is_refused_before_the_runtime(rpc, no_runtime, method
     assert result["status"] == 400
     assert result["error"]["code"] == "invalid_request"
     assert result["error"]["message"] == "invalid terminal id"
+
+
+@pytest.mark.parametrize(
+    ("params", "message"),
+    [
+        ({}, "agent_profile must be 1 to 200 characters"),
+        ({"name": ""}, "agent_profile must be 1 to 200 characters"),
+        ({"name": "x" * 201}, "agent_profile must be 1 to 200 characters"),
+        ({"name": 5}, "agent_profile must be 1 to 200 characters"),
+        ({"name": "dev\x07"}, "control characters are not allowed"),
+        ({"name": "developer", "idempotency_key": "x"}, "idempotency_key is not valid"),
+        ({"name": "developer", "idempotency_key": 7}, "idempotency_key is not valid"),
+    ],
+)
+def test_a_bad_start_wait_lookup_is_refused_before_the_runtime(rpc, no_runtime, params, message):
+    """pr-review F3 on ac663a69: ``profiles.start_timeout`` checks its name and key first, as the
+    other methods do (``shelf-core/api-contract.md``, "Hermes plugin RPC methods")."""
+    result = rpc["profiles.start_timeout"](params, session_id=None)
+    assert result["status"] == 400
+    assert result["error"]["code"] == "invalid_request"
+    assert result["error"]["message"] == message
+
+
+def test_the_start_wait_route_refuses_a_bad_key_before_the_runtime(no_runtime):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    app = FastAPI()
+    app.include_router(plugin_api.router)
+    with TestClient(app) as client:
+        rest = client.get("/profiles/developer/start-timeout?idempotency_key=x")
+    assert rest.status_code == 400
+    assert rest.json()["error"]["message"] == "idempotency_key is not valid"
 
 
 @pytest.mark.parametrize("since", [True, -1, 1.5, "no", "\u00b2", "1" * 13, [], {}])
@@ -707,6 +785,48 @@ def test_both_doors_make_the_same_history_call(rpc, recorded, path, method, para
 
 
 @pytest.mark.parametrize(
+    ("path", "params"),
+    [
+        (
+            "/profiles/developer/start-timeout?idempotency_key=" + "k" * 16,
+            {"name": "developer", "idempotency_key": "k" * 16},
+        ),
+        ("/profiles/developer/start-timeout", {"name": "developer"}),
+    ],
+)
+def test_both_doors_make_the_same_start_wait_lookup(rpc, recorded, path, params):
+    """#2048 on #2040's door: the page asks the machine it starts on for that machine's Start wait,
+    over RPC as over REST. Each asks the runtime's actions the same thing and answers the same."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    app = FastAPI()
+    app.include_router(plugin_api.router)
+    with TestClient(app) as client:
+        rest = client.get(path)
+    via_rest = list(recorded)
+    recorded.clear()
+    sent = rpc["profiles.start_timeout"](params, session_id=None)
+    assert rest.status_code == 200
+    assert via_rest == recorded and len(recorded) == 1
+    assert sent == rest.json()
+
+
+def test_a_bad_start_wait_lookup_is_refused_the_same_way_by_both_doors(rpc, closed_cao_url):
+    """A bad key is refused before CAO is asked, over RPC as over REST."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    app = FastAPI()
+    app.include_router(plugin_api.router)
+    with TestClient(app) as client:
+        rest = client.get("/profiles/developer/start-timeout?idempotency_key=x")
+    sent = rpc["profiles.start_timeout"]({"name": "developer", "idempotency_key": "x"})
+    assert rest.status_code == 400 and rest.json()["error"]["code"] == "invalid_request"
+    assert {"status": sent.pop("status"), **sent} == {"status": rest.status_code, **rest.json()}
+
+
+@pytest.mark.parametrize(
     ("path", "method", "params"),
     [
         ("/sessions/a%20b/history", "history", {"name": "a b"}),
@@ -803,6 +923,7 @@ def test_every_answer_names_the_profile_it_was_served_in(raw, recorded, hermes, 
     hermes.home = WORK
     params = {"name": "payments-fix", "terminal_id": TID, "body": {}, "expect_profile": "work"}
     params["expires_at"] = in_time()
+    params["idempotency_key"] = "k" * 16
     result = raw[method](params, session_id=None)
     assert result["served_profile"] == "work"
     assert len(recorded) == 1, "a write for the served profile runs"
@@ -895,6 +1016,7 @@ def other_owner(watched):
 CALLS = {
     "shelf": {},
     "profiles": {},
+    "profiles.start_timeout": {"name": "developer", "idempotency_key": "k" * 16},
     "history": {"name": "payments-fix"},
     "history.rows": {"name": "payments-fix", "terminal_id": TID},
     "history.all": {},
@@ -902,6 +1024,7 @@ CALLS = {
     "ask": {"name": "payments-fix", "body": {"message": "hi"}},
     "answer": {"terminal_id": TID, "body": {"answer": "1"}},
     "start": {"body": {}},
+    "start.result": {"idempotency_key": "k" * 16},
     "stop.plan": {"body": {"scope": "stale"}},
     "stop.execute": {"body": {"plan_id": "p"}},
 }
@@ -1004,6 +1127,9 @@ class _Cao:
                     self._send({"id": TID, "status": "idle", "caller_id": None})
                 elif self.path.startswith("/sessions"):
                     self._send([])
+                elif self.path.endswith("/start-allowance"):
+                    # a CAO of 2.8.0 or earlier (its /health has no allowance): no such route
+                    self.send_error(404)
                 else:
                     self._send({})
 
@@ -1076,7 +1202,7 @@ def test_a_backend_clock_minutes_off_the_pages_runs_a_write_in_time(raw, cao, mo
     monkeypatch.setattr(served, "wall", lambda: real() + skew_s)
     page = _Page(raw, lambda: time.time() * 1000)
     page.call("shelf", {})
-    got = page.call("start", {"body": START_BODY}, deadline_ms=47000)
+    got = page.call("start", {"body": START_BODY}, deadline_ms=start_deadline_ms())
     assert "error" not in got, got
     assert cao.writes() == [("POST", "/sessions")]
 
@@ -1085,7 +1211,7 @@ def test_a_backend_clock_minutes_off_the_pages_runs_a_write_in_time(raw, cao, mo
 @pytest.mark.parametrize(
     ("method", "params", "deadline_ms"),
     [
-        ("start", {"body": START_BODY}, 47000),
+        ("start", {"body": START_BODY}, None),
         ("ask", {"name": "payments-fix", "body": ASK_BODY}, 63000),
     ],
 )
@@ -1098,6 +1224,7 @@ def test_a_write_queued_past_its_expiry_sends_nothing_to_cao(
     from cao_shelf import served
     from cao_shelf.errors import REQUEST_EXPIRED_MESSAGE
 
+    deadline_ms = start_deadline_ms() if deadline_ms is None else deadline_ms
     waited = {"s": 0.0}
     real = served.wall
     monkeypatch.setattr(served, "wall", lambda: real() + skew_s + waited["s"])
@@ -1178,7 +1305,7 @@ def test_a_write_whose_deadline_passed_in_a_system_suspend_sends_nothing(
 
     suspend = _Suspend(monkeypatch)
     suspend.at = at
-    sent = {"expect_profile": "default", "expires_at": in_time(), **params}
+    sent = {"expect_profile": "default", "expires_at": write_time(method), **params}
     got = raw[method](sent, session_id=None)
     assert suspend.done, "no suspend happened"
     assert "error" in got, f"the write ran after the suspend: {got}"
@@ -1204,7 +1331,8 @@ def test_a_write_in_time_runs_on_a_machine_that_slept_before(raw, cao, monkeypat
     suspend = _Suspend(monkeypatch)
     suspend.slept = 3600.0
     # the page sends the time in this backend's clock (``served_at``)
-    expires_at = int((served.wall() + 60) * 1000)
+    left = start_deadline_ms() / 1000 if method == "start" else 60
+    expires_at = int((served.wall() + left) * 1000)
     sent = {"expect_profile": "default", "expires_at": expires_at, **params}
     got = raw[method](sent, session_id=None)
     assert "error" not in got, got
@@ -1239,7 +1367,8 @@ def test_a_write_without_its_time_is_refused_before_the_runtime(raw, no_runtime,
 
 @pytest.mark.parametrize("method", sorted(METHODS - WRITES))
 def test_a_read_needs_no_time(rpc, recorded, method):
-    rpc[method]({"name": "payments-fix", "terminal_id": TID}, session_id=None)
+    params = {"name": "payments-fix", "terminal_id": TID, "idempotency_key": "k" * 16}
+    rpc[method](params, session_id=None)
     assert len(recorded) == 1 and len(recorded[0]) == 3, "a read got an expiry"
 
 
@@ -1257,3 +1386,144 @@ def test_the_runtime_unknown_refusal_says_which_side_to_update() -> None:
     # the page shows it whole as the status line: the schema's 300 at most
     assert len(message) <= 300
     assert shared.ShelfError("runtime_elsewhere", message).envelope()["error"]["message"] == message
+
+
+# ------------------------------------- a Start off the gateway's serial lane (pr-review F1, 24d821ff)
+@pytest.mark.parametrize("key", [None, "", "short", "k" * 65, "k" * 15 + "!", 7])
+def test_a_bad_start_result_key_is_refused_before_the_runtime(rpc, no_runtime, key):
+    params = {} if key is None else {"idempotency_key": key}
+    got = rpc["start.result"](params, session_id=None)
+    assert got["status"] == 400
+    assert got["error"]["code"] == "invalid_request"
+
+
+class _SlowCao(_Cao):
+    """``_Cao`` whose ``POST /sessions`` answers only once the test opens ``gate``."""
+
+    def __init__(self):
+        import threading
+
+        self.gate = threading.Event()
+        self.creating = threading.Event()
+        super().__init__()
+        handler = self.server.RequestHandlerClass
+        post = handler.do_POST
+        gate, creating = self.gate, self.creating
+
+        def do_POST(handler_self):
+            if handler_self.path.startswith("/sessions"):
+                creating.set()
+                gate.wait(30)
+            post(handler_self)
+
+        handler.do_POST = do_POST
+
+
+@pytest.fixture
+def slow_cao(raw, monkeypatch):
+    server = _SlowCao()
+    monkeypatch.setenv("CAO_SHELF_CAO_URL", server.url)
+    plugin_api.reset_runtime_for_tests()
+    yield server
+    server.gate.set()
+    plugin_api.reset_runtime_for_tests()
+    server.server.shutdown()
+
+
+def _lane(page, method, params, deadline_ms=None):
+    """One call on the gateway's serial lane (this test's one thread), and how long it took."""
+    began = time.monotonic()
+    got = page.call(method, params, deadline_ms)
+    return got, time.monotonic() - began
+
+
+def _final(page, key):
+    deadline = time.monotonic() + 10
+    while (result := page.call("start.result", key))["state"] == "running":
+        assert time.monotonic() < deadline
+        time.sleep(0.02)
+    return result
+
+
+def test_a_start_in_progress_does_not_hold_the_machines_other_calls(raw, slow_cao):
+    """pr-review F1 on 24d821ff: the gateway runs one connection's calls one after another. An RPC
+    Start sent with ``background`` answers at once while CAO is still creating the session, so the
+    shelf read, the prompt read and an Ask after it on the same lane answer promptly; the page then
+    reads the Start's result by its key."""
+    page = _Page(raw, lambda: time.time() * 1000)
+    page.call("shelf", {})
+    got, took = _lane(page, "start", {"body": START_BODY, "background": True}, start_deadline_ms())
+    assert took < 2.0
+    assert {k: got[k] for k in ("state", "idempotency_key")} == {
+        "state": "running",
+        "idempotency_key": START_BODY["idempotency_key"],
+    }
+    assert slow_cao.creating.wait(10), "the worker never sent the create call"
+    for method, params, deadline in (
+        ("shelf", {}, None),
+        ("prompt", {"terminal_id": TID}, None),
+        ("ask", {"name": "payments-fix", "body": ASK_BODY}, 63000),
+    ):
+        answer, took = _lane(page, method, params, deadline)
+        assert took < 5.0, (method, took)
+        if method == "ask":
+            assert "error" not in answer, answer
+    key = {"idempotency_key": START_BODY["idempotency_key"]}
+    # the same Start again, while it runs, joins it: no second create call
+    again, _ = _lane(page, "start", {"body": START_BODY, "background": True}, start_deadline_ms())
+    assert again["state"] == "running"
+    assert page.call("start.result", key)["state"] == "running"
+    slow_cao.gate.set()
+    result = _final(page, key)
+    assert result["state"] == "done"
+    assert result["result"] == {"session": "new-one", "conductor_id": "feed0001"}
+    assert [c for c in slow_cao.writes() if c[1] == "/sessions"] == [("POST", "/sessions")]
+
+
+def test_a_start_result_for_a_key_this_backend_does_not_hold_is_result_unknown(rpc):
+    """A backend that restarted, or forgot the key: CAO may have the Start, so the page holds Start
+    and reads the shelf as for any Start whose result is not known."""
+    from cao_shelf.errors import START_UNKNOWN_MESSAGE
+
+    got = rpc["start.result"]({"idempotency_key": "u" * 16}, session_id=None)
+    assert got == {
+        "state": "failed",
+        "failure": {
+            "status": 502,
+            "error": {
+                "code": "result_unknown",
+                "message": START_UNKNOWN_MESSAGE,
+                "retryable": False,
+            },
+        },
+    }
+
+
+def test_a_background_start_cao_refuses_is_failed_with_the_routes_envelope(raw):
+    """CAO is down: the worker's Start is refused as the route refuses it, and the result says so."""
+    page = _Page(raw, lambda: time.time() * 1000)
+    page.call("shelf", {})
+    got = page.call("start", {"body": START_BODY, "background": True}, start_deadline_ms())
+    assert got["state"] == "running"
+    result = _final(page, {"idempotency_key": START_BODY["idempotency_key"]})
+    assert result["state"] == "failed"
+    assert result["failure"]["status"] == 502
+    assert result["failure"]["error"]["code"] == "cao_unreachable"
+
+
+def test_a_bad_background_start_is_refused_at_once_with_no_worker(rpc):
+    got = rpc["start"]({"body": {"agent_profile": "dev"}, "background": True}, session_id=None)
+    assert got["status"] == 400 and got["error"]["code"] == "invalid_request"
+    got = rpc["start.result"]({"idempotency_key": START_BODY["idempotency_key"]}, session_id=None)
+    assert got["failure"]["error"]["code"] == "result_unknown"
+
+
+def test_the_runtime_going_away_forgets_the_background_starts(raw, slow_cao):
+    """Stopping the runtime cancels nothing in CAO, but the backend no longer holds the key."""
+    page = _Page(raw, lambda: time.time() * 1000)
+    page.call("shelf", {})
+    page.call("start", {"body": START_BODY, "background": True}, start_deadline_ms())
+    assert slow_cao.creating.wait(10)
+    plugin_api.reset_runtime_for_tests()
+    got = page.call("start.result", {"idempotency_key": START_BODY["idempotency_key"]})
+    assert got["failure"]["error"]["code"] == "result_unknown"

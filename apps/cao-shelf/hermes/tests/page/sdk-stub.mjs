@@ -7,7 +7,18 @@ const plain = tag => ({ children, variant, size, tone, ...rest }) => jsx(tag, { 
 
 export const Badge = plain('span')
 export const Button = plain('button')
-export const Dialog = ({ open, children }) => (open ? jsx('div', { role: 'dialog', children }) : null)
+// Escape asks the page to close the dialog through onOpenChange(false), as the host dialog does for
+// Escape, a click outside and its X; the page decides whether it closes.
+export const Dialog = ({ open, onOpenChange, children }) =>
+  open
+    ? jsx('div', {
+        role: 'dialog',
+        onKeyDown: e => {
+          if (e.key === 'Escape' && onOpenChange) onOpenChange(false)
+        },
+        children
+      })
+    : null
 export const DialogContent = plain('div')
 export const DialogDescription = plain('p')
 export const DialogFooter = plain('div')

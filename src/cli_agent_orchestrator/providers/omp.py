@@ -32,6 +32,10 @@ from cli_agent_orchestrator.utils.mcp_resolution import (
     forward_terminal_identity,
     resolve_mcp_server_config,
 )
+from cli_agent_orchestrator.utils.start_failure import (
+    provider_not_ready_error,
+    shell_not_ready_error,
+)
 from cli_agent_orchestrator.utils.terminal import wait_for_shell, wait_until_status
 from cli_agent_orchestrator.utils.text import strip_terminal_escapes
 
@@ -203,7 +207,9 @@ class OmpProvider(BaseProvider):
         """Start OMP and wait for its first ready state."""
         init_timeout = get_server_settings()["provider_init_timeout"]
         if not await wait_for_shell(self.terminal_id, timeout=init_timeout):
-            raise TimeoutError(f"Shell initialization timed out after {init_timeout}s")
+            raise shell_not_ready_error(
+                f"Shell initialization timed out after {init_timeout}s", provider="omp"
+            )
 
         self.shell_baseline = get_backend().get_pane_current_command(
             self.session_name, self.window_name
@@ -216,7 +222,14 @@ class OmpProvider(BaseProvider):
             {TerminalStatus.IDLE, TerminalStatus.COMPLETED},
             timeout=float(init_timeout),
         ):
-            raise TimeoutError(f"OMP initialization timed out after {init_timeout}s")
+            raise provider_not_ready_error(
+                f"OMP initialization timed out after {init_timeout}s",
+                provider="omp",
+                follows_init_timeout=True,
+                # the server's setting: omp does not read a profile's override (F4)
+                init_timeout=init_timeout,
+                init_timeout_setting="server",
+            )
 
         self._initialized = True
         return True

@@ -2127,3 +2127,39 @@ class TestRealTmuxClientInput:
             os.close(tty)
             client.kill_web_views(session)
             tmux("kill-session", "-t", session)
+
+    def test_the_screen_is_refused_once_input_reaches_another_pane(self, _isolated_tmux):
+        """Copilot 5097499090: a window is read in its first pane and typed into in its active
+        one. After a person splits it (the new pane is active) the screen read raises, and once
+        the first pane is selected again it is served."""
+        if _isolated_tmux is None or not shutil.which("tmux"):
+            pytest.skip("needs tmux, and the suite's tmux isolation")
+        from cli_agent_orchestrator.backends.base import TerminalBackendError
+        from cli_agent_orchestrator.backends.tmux_backend import TmuxBackend
+        from cli_agent_orchestrator.clients.tmux import TmuxClient
+
+        client = TmuxClient()
+        backend = TmuxBackend(client=client)
+        session = f"cao-screen-{uuid.uuid4().hex[:8]}"
+
+        def tmux(*command):
+            result = client.server.cmd(*command)
+            assert result.returncode == 0, result.stderr
+            return result.stdout
+
+        client._set_server_exit_empty_off()
+        tmux("new-session", "-d", "-s", session, "-n", "shown", "cat")
+        try:
+            first = tmux("display-message", "-p", "-t", f"{session}:shown", "#{pane_id}")[0]
+            client.send_keys(session, "shown", "first pane")
+            deadline = time.monotonic() + 10
+            while "first pane" not in backend.get_screen(session, "shown"):
+                assert time.monotonic() < deadline, "the first pane never showed its text"
+                time.sleep(0.05)
+            tmux("split-window", "-t", f"{session}:shown", "cat")
+            with pytest.raises(TerminalBackendError, match="not the pane input reaches"):
+                backend.get_screen(session, "shown")
+            tmux("select-pane", "-t", first)
+            assert "first pane" in backend.get_screen(session, "shown")
+        finally:
+            tmux("kill-session", "-t", session)

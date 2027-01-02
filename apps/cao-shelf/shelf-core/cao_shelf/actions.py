@@ -14,6 +14,7 @@ import contextlib
 import hashlib
 import json
 import logging
+import re
 import secrets
 import threading
 import time
@@ -37,6 +38,7 @@ from typing import (
 from . import prompts, tiering
 from .cao import (
     CONNECT_TIMEOUT,
+    MAX_START_ALLOWANCE,
     READ_TIMEOUT,
     CaoClient,
     RequestExpired,
@@ -45,6 +47,7 @@ from .cao import (
     check_terminal_id,
 )
 from .errors import (
+    ANSWER_IN_TERMINAL_MESSAGE,
     ANSWER_UNKNOWN_MESSAGE,
     ASK_UNKNOWN_MESSAGE,
     START_UNKNOWN_MESSAGE,
@@ -52,7 +55,8 @@ from .errors import (
     ShelfError,
 )
 from .options import DEFAULTS, HostOptions
-from .poller import Poller
+from .poller import HEALTH_INTERVAL, Poller
+from .start_jobs import StartJobs
 from .validation import (
     NAME_PATTERN,
     TERMINAL_ID_PATTERN,
@@ -64,6 +68,25 @@ from .validation import (
 )
 
 MODEL_ID_PATTERN = r"[A-Za-z0-9._:/-]+"
+_KNOWN_PROVIDERS = frozenset(
+    {
+        "kiro_cli",
+        "claude_code",
+        "codex",
+        "kimi_cli",
+        "qwen_cli",
+        "copilot_cli",
+        "opencode_cli",
+        "hermes",
+        "cursor_cli",
+        "antigravity_cli",
+        "omp",
+        "grok_cli",
+        "mcode",
+        "vibe",
+        "mock_cli",
+    }
+)
 
 log = logging.getLogger("cao_shelf.actions")
 
@@ -113,9 +136,10 @@ def _readable(tail: List[str]) -> bool:
     return any(line.strip() for line in tail)
 
 
-# A write that CAO certainly did not type: the connection was refused before anything was sent, or
-# CAO answered 4xx. Anything else (a timeout, a reset or disconnect after the request went out, a
-# 5xx, an unreadable answer) may have typed it, so the prompt counts as answered.
+# A write that CAO certainly did not type: the connection was refused or not made in time, before
+# anything was sent, or CAO answered 4xx. Anything else (a read timeout, a reset or disconnect after
+# the request went out, a 5xx, an unreadable answer) may have typed it, so the prompt counts as
+# answered.
 _REFUSED_4XX_CODES = frozenset({"cao_auth_required", "not_found"})
 
 
@@ -171,7 +195,8 @@ PROFILE_CACHE_SECONDS = 60.0
 START_RESULT_SECONDS = 600.0  # a retry inside this time gets the first launch's answer
 MAX_START_RESULTS = 100
 ASK_DELIVERY_ROWS = 20
-START_READ_TIMEOUT = 30.0
+START_READ_TIMEOUT = 30.0  # a Start's read wait when the host leaves ``start_wait_from_cao`` off
+START_ALLOWANCE_READ_TIMEOUT = 5.0  # reading CAO's start allowance for one profile
 # With the ``write_bounds`` option (Hermes): the reads an ask makes before its inbox post (the
 # session, and each helper the poller has not read yet, up to 200) end within this time, or nothing
 # is sent. So a host's deadline for an ask is an
@@ -199,12 +224,138 @@ ANSWER_LATE_MESSAGE = (
 STOP_LOCK_WAIT_SECONDS = 30.0
 # The longest one CAO call can take (its connect, and its read), and the create call's: with an
 # expiry (a host door's write: ``served.expiry_of``), a call is made only when it can end by then,
-# and it is given the time left (``within``), so all of a write is done when it expires.
+# and it is given the time left (``within``), so all of a write is done when it expires. With
+# ``start_wait_from_cao`` the create call's read is the Start wait instead (``Actions.start``), and
+# its room is ``CONNECT_TIMEOUT`` plus that wait.
 CALL_SECONDS = CONNECT_TIMEOUT + READ_TIMEOUT
 START_CALL_SECONDS = CONNECT_TIMEOUT + START_READ_TIMEOUT
 STOP_EXPIRED_MESSAGE = "not stopped: this stop ran out of its time before this session. Try again."
 MAX_ENCODED_QUERY = 12000
 WORKING_STATUSES = ("processing", "waiting_user_answer")
+
+# How long the Shelf waits for CAO to answer a Start (host option ``start_wait_from_cao``). CAO
+# owns the bound: it reports the allowance its own clients wait for ``POST /sessions``
+# (src/cli_agent_orchestrator/utils/init_allowance.py) as ``start_allowance_seconds``, on
+# ``GET /health`` for no profile and on ``GET /agents/profiles/{name}/start-allowance`` for one
+# (CAO releases after 2.8.0). The Shelf adds only ``START_SETUP_MARGIN``.
+FALLBACK_START_ALLOWANCE = 430  # a CAO that does not report it (2.8.0 or earlier); fixed
+START_SETUP_MARGIN = 15  # this app's own margin for the request on its way to CAO and back
+START_WAIT_SECONDS = 600.0  # how long the wait reported for a dialog's key stays its Start's
+MAX_START_WAITS = 100
+
+
+_STILL_STARTING_MESSAGE = (
+    "CAO is still starting the session. It appears on the shelf if it starts; check the shelf "
+    "before you start it again."
+)
+
+_GENERIC_START_MESSAGE = (
+    "CAO refused to start the session. Check that the name is not already used, the "
+    "working directory exists and the profile is installed."
+)
+
+# Why a Start failed is CAO's to say: ``POST /sessions`` answers a 400, 424 (a keyed replay of a
+# failed Start, with the first try's reason) or 500 with a code in its ``X-CAO-Start-Reason``
+# header, its body unchanged (CAO's ``utils/start_failure.py``; CAO releases after 2.8.0). This
+# app only chooses the message for each code; CAO's body is never read. A code this app does not
+# know, or no header (an older CAO), is ``unknown`` with the generic message.
+_START_REASON_MESSAGES: Dict[str, str] = {
+    "name_taken": "A session with that name already exists.",
+    "directory_missing": "The working directory does not exist or is not allowed.",
+    "provider_invalid": "The chosen provider is not available in this CAO version.",
+    "profile_refused": (
+        "That profile is a Kiro fallback agent, which CAO does not launch. Choose a CAO "
+        "profile that is not a Kiro fallback agent."
+    ),
+    "profile_missing": "The agent profile is not installed for the provider.",
+    "profile_not_loaded": (
+        "kiro-cli did not load the agent profile (it may need upgrading, have an invalid "
+        "config, or be in plan mode)."
+    ),
+    "identity_unconfirmed": (
+        "The CLI started, but CAO could not confirm which agent is running. Check the "
+        "agent profile, the kiro-cli version and the pane width, then retry."
+    ),
+}
+
+# CAO's ``shell_not_ready`` (the terminal's shell, before the CLI) is this app's
+# ``provider_not_ready`` with its own message: the reasons this app reports stay as they were.
+_SHELL_NOT_READY_MESSAGE = (
+    "The terminal's shell did not become ready, so CAO did not start the CLI. Check "
+    "that a new terminal opens a working shell, then start again."
+)
+
+
+def _not_ready_message(
+    provider: Optional[str],
+    follows_limit: Optional[bool],
+    init_timeout: Optional[int],
+    setting: Optional[str],
+) -> str:
+    cli = f"The {provider} CLI" if provider else "The agent CLI"
+    if follows_limit is None:
+        return (
+            f"{cli} started but did not become ready in time. Check that the CLI works, or "
+            "choose another provider."
+        )
+    if not follows_limit:
+        return (
+            f"{cli} started but did not become ready within its own start limit, which "
+            "CAO's provider_init_timeout does not change. Check that the CLI works, or choose "
+            "another provider."
+        )
+    now = f" (now {init_timeout} s)" if init_timeout else ""
+    # the profile's own only when CAO said the wait read it (pr-review F4 on c2aa71df: some
+    # providers read only the server's value, whatever the profile sets)
+    whose = "the profile's" if setting == "profile" else "CAO's"
+    return (
+        f"{cli} started but did not become ready within CAO's start limit. Raise {whose} "
+        f"provider_init_timeout{now}, or choose another provider."
+    )
+
+
+def _start_error(failure: Dict[str, Any], request_provider: Optional[str]) -> Tuple[str, str]:
+    """A refused Start's ``(reason, fixed_message)`` from the reason CAO declared (``failure``,
+    what ``extract_cao_start_failure`` read from CAO's ``X-CAO-Start-*`` headers).
+
+    A ``provider_not_ready`` whose wait follows ``provider_init_timeout`` names the value that
+    wait read and the setting it came from (the server's, or the profile's own) as CAO's failure
+    says them; none when CAO did not say them. Only that number, that setting, and a provider
+    name this app knows, enter a message.
+    """
+    reason = failure.get("reason")
+    if isinstance(reason, str) and reason in _START_REASON_MESSAGES:
+        return reason, _START_REASON_MESSAGES[reason]
+    said = failure.get("provider")
+    provider = (
+        said
+        if said in _KNOWN_PROVIDERS
+        else request_provider if request_provider in _KNOWN_PROVIDERS else None
+    )
+    if reason == "provider_failed":
+        if provider:
+            return (
+                "provider_failed",
+                f"The {provider} CLI did not start. Check that the CLI is installed and working.",
+            )
+        return (
+            "provider_failed",
+            "The agent CLI did not start. With no provider chosen, CAO uses the profile's "
+            "provider or kiro_cli.",
+        )
+    if reason == "provider_not_ready":
+        follows = failure.get("init_timeout_follows_setting")
+        seconds = failure.get("init_timeout_seconds")
+        setting = failure.get("init_timeout_setting")
+        return "provider_not_ready", _not_ready_message(
+            provider,
+            follows if isinstance(follows, bool) else None,
+            seconds if isinstance(seconds, int) and not isinstance(seconds, bool) else None,
+            setting if setting in ("server", "profile") else None,
+        )
+    if reason == "shell_not_ready":
+        return "provider_not_ready", _SHELL_NOT_READY_MESSAGE
+    return "unknown", _GENERIC_START_MESSAGE
 
 
 # ------------------------------------------------------------------------------- the write client
@@ -253,6 +404,7 @@ class CaoWriter(CaoClient):
         idempotency_key: str,
         model: Optional[str] = None,
         within: Optional[float] = None,
+        read_timeout: float = START_READ_TIMEOUT,
     ) -> Dict[str, Any]:
         for text in (agent_profile, working_directory, initial_message or ""):
             self._fits(text)
@@ -268,7 +420,7 @@ class CaoWriter(CaoClient):
         }
         body = {"initial_message": initial_message} if initial_message else None
         data = self._request(
-            "POST", "/sessions", query, body=body, read_timeout=START_READ_TIMEOUT, within=within
+            "POST", "/sessions", query, body=body, read_timeout=read_timeout, within=within
         )
         if not isinstance(data, dict) or not isinstance(data.get("id"), str):
             raise ShelfError("cao_incompatible", "CAO did not describe the new session")
@@ -361,6 +513,42 @@ def _text_ok(*values: Optional[str]) -> None:
             raise ShelfError("invalid_request", "control characters are not allowed")
 
 
+def check_start_key(idempotency_key: Any) -> str:
+    """The idempotency key of a background Start's result read (``Actions.start_result``), with
+    no runtime: a host's RPC method checks it first, so a bad key never builds a runtime."""
+    if not (
+        isinstance(idempotency_key, str) and re.fullmatch(IDEMPOTENCY_KEY_PATTERN, idempotency_key)
+    ):
+        raise ShelfError("invalid_request", "idempotency_key is not valid")
+    return idempotency_key
+
+
+def check_start_timeout_request(agent_profile: Any, idempotency_key: Any) -> None:
+    """The checks of a Start wait lookup (``Actions.profile_start_timeout``), with no runtime: a
+    host's route and RPC method run them first, so a bad name or key never builds a runtime."""
+    if not isinstance(agent_profile, str) or not 1 <= len(agent_profile) <= 200:
+        raise ShelfError("invalid_request", "agent_profile must be 1 to 200 characters")
+    _text_ok(agent_profile)
+    if idempotency_key is not None and not (
+        isinstance(idempotency_key, str) and re.fullmatch(IDEMPOTENCY_KEY_PATTERN, idempotency_key)
+    ):
+        raise ShelfError("invalid_request", "idempotency_key is not valid")
+
+
+def check_told_wait(raw: Any) -> Optional[int]:
+    """The Start wait a page sends with its REST Start (``start_timeout_seconds``, the number its
+    wait lookup answered), or None when it sends none. A whole number of seconds up to CAO's
+    largest allowance plus ``START_SETUP_MARGIN``; anything else is ``invalid_request``."""
+    if raw is None:
+        return None
+    text = str(raw)
+    if not re.fullmatch(r"[1-9][0-9]{0,6}", text) or int(text) > (
+        MAX_START_ALLOWANCE + START_SETUP_MARGIN
+    ):
+        raise ShelfError("invalid_request", "start_timeout_seconds is not valid")
+    return int(text)
+
+
 class Actions:
     def __init__(
         self,
@@ -373,8 +561,9 @@ class Actions:
         options: HostOptions = DEFAULTS,
     ) -> None:
         self._poller = poller
-        # the host's options (``options.HostOptions``): ``result_unknown`` and ``write_bounds`` are
-        # read here; all off, the writes are Kiro Crew's as they always were
+        # the host's options (``options.HostOptions``): ``result_unknown``, ``write_bounds``,
+        # ``start_wait_from_cao``, ``start_error_reasons`` and ``screen_prompts`` are read here;
+        # all off, the writes are Kiro Crew's as they always were
         self._options = options
         self._settings = settings
         self._factory = writer_factory
@@ -382,12 +571,17 @@ class Actions:
         self._clock = clock
         self._monotonic = monotonic
         self._started: Dict[Tuple[str, str], Tuple[float, Dict[str, Any]]] = {}
+        # (idempotency key, profile) -> (when, the Start wait reported for it): a Start with that
+        # key waits exactly what its page was told, so the page never gives up first
+        self._start_waits: Dict[Tuple[str, str], Tuple[float, int]] = {}
+        # host option ``start_jobs``: the Starts that run on a worker thread, by key
+        self._start_jobs = StartJobs(monotonic) if options.start_jobs else None
         self._lock = threading.Lock()
         self._stop_lock = threading.Lock()
         self._plans: Dict[str, _Plan] = {}
-        # terminal id -> (read at, generations it was read at, tail, output digest)
+        # terminal id -> (read at, generations, tail, output digest, is_screen)
         self._tails: Dict[
-            str, Tuple[float, Tuple[Optional[int], Optional[int]], List[str], str]
+            str, Tuple[float, Tuple[Optional[int], Optional[int]], List[str], str, bool]
         ] = {}
         # (terminal id, token) -> answered at: each answered prompt, kept ANSWERED_SECONDS
         self._answered: Dict[Tuple[str, str], float] = {}
@@ -395,6 +589,10 @@ class Actions:
         # An entry goes only when no caller uses it, so two callers always share one lock.
         self._answer_locks: Dict[str, Tuple[threading.Lock, int]] = {}
         self._profiles: Optional[Tuple[float, List[Dict[str, Any]]]] = None
+        # screen mode availability: None = unknown, False = CAO returned 422
+        self._screen_avail: Optional[bool] = None
+        self._screen_avail_at: float = 0.0
+        self._screen_avail_identity: Optional[Tuple[Optional[str], Optional[str]]] = None
 
     def _writer(self) -> CaoWriter:
         return self._factory(self._settings()["cao_url"], self._poller.observe)
@@ -578,6 +776,27 @@ class Actions:
                 return status if status in ("pending", "delivered", "failed") else "unknown"
         return "unknown"
 
+    # ------------------------------------------------------------------- screen mode
+    def _should_try_screen(self) -> bool:
+        """Whether to attempt ``mode=screen`` on the next output read."""
+        with self._lock:
+            if self._screen_avail is None:
+                return True
+            if self._screen_avail:
+                return True
+            now = self._clock()
+            if now - self._screen_avail_at > HEALTH_INTERVAL:
+                return True
+            if self._poller.cao_identity() != self._screen_avail_identity:
+                return True
+            return False
+
+    def _mark_screen(self, available: bool) -> None:
+        with self._lock:
+            self._screen_avail = available
+            self._screen_avail_at = self._clock()
+            self._screen_avail_identity = self._poller.cao_identity()
+
     # --------------------------------------------------------------------------------- prompt
     def prompt(self, terminal_id: str) -> Dict[str, Any]:
         tid = check_terminal_id(terminal_id)
@@ -589,48 +808,79 @@ class Actions:
         gens = _generations(term)
         tail: List[str] = []
         digest = ""
+        is_screen = False
         if status in ("waiting_user_answer", "error"):
-            tail, digest = self._tail(writer, tid, gens)
+            tail, digest, is_screen = self._tail(writer, tid, gens)
         waiting = status == "waiting_user_answer"
-        suggested = prompts.suggest(tail, provider) if waiting else []
-        # no token for a prompt with no readable text: the page cannot show what it would answer
+        # ``screen_prompts`` only (``is_screen`` is never true without it): the question of a
+        # recognised Claude Code dialog, and the forms a typed answer answers wrongly
+        seen: Dict[str, Any] = {"suggested": [], "question": None, "answer_in_terminal": None}
+        if waiting:
+            seen = (
+                prompts.read_screen(tail, provider)
+                if is_screen
+                else {**seen, "suggested": prompts.suggest(tail, provider)}
+            )
         answerable = waiting and _readable(tail)
-        return {
+        reply: Dict[str, Any] = {
             "terminal_id": tid,
             "status": status,
             "provider": provider,
             "tail": tail,
-            "suggested": suggested,
+            "suggested": seen["suggested"],
             "prompt_token": _prompt_token(gens[0], digest) if answerable else None,
         }
+        for key in ("question", "answer_in_terminal"):
+            if seen[key] is not None:
+                reply[key] = seen[key]
+        return reply
 
     def _tail(
         self, writer: CaoWriter, tid: str, gens: Tuple[Optional[int], Optional[int]]
-    ) -> Tuple[List[str], str]:
+    ) -> Tuple[List[str], str, bool]:
         """The cleaned tail and the output digest, cached 10 s and never past a change of
         either generation (without generations, only the 10 s hold)."""
         now = self._clock()
         with self._lock:
             for key in [
-                k for k, (at, _, _, _) in self._tails.items() if now - at > PROMPT_CACHE_SECONDS
+                k for k, (at, _, _, _, _) in self._tails.items() if now - at > PROMPT_CACHE_SECONDS
             ]:
                 del self._tails[key]
             hit = self._tails.get(tid)
         if hit is not None and hit[1] == gens:
-            return list(hit[2]), hit[3]
-        tail, digest = self._fresh_tail(writer, tid)
+            return list(hit[2]), hit[3], hit[4]
+        tail, digest, is_screen = self._fresh_tail(writer, tid)
         with self._lock:
             if len(self._tails) >= 64:
                 self._tails.clear()
-            self._tails[tid] = (now, gens, tail, digest)
-        return list(tail), digest
+            self._tails[tid] = (now, gens, tail, digest, is_screen)
+        return list(tail), digest, is_screen
 
-    @staticmethod
     def _fresh_tail(
-        writer: CaoWriter, tid: str, within: Optional[float] = None
-    ) -> Tuple[List[str], str]:
-        output = writer.get_output(tid, "full", **_bound(within))
-        return prompts.clean_tail(output), _output_digest(output)
+        self,
+        writer: CaoWriter,
+        tid: str,
+        within: Optional[Callable[[], Optional[float]]] = None,
+    ) -> Tuple[List[str], str, bool]:
+        """The cleaned tail, the output digest and whether it was read with ``mode=screen``.
+        ``within`` gives the seconds each read may take (an answer's checks with a budget)."""
+
+        def bound() -> _Within:
+            return _bound(None if within is None else within())
+
+        if self._options.screen_prompts and self._should_try_screen():
+            try:
+                output = writer.get_output(tid, "screen", **bound())
+                self._mark_screen(True)
+                return prompts.clean_screen(output), _output_digest(output), True
+            except ShelfError as err:
+                detail = err.detail if isinstance(err.detail, dict) else {}
+                if err.code == "cao_error" and detail.get("cao_status") == 422:
+                    self._mark_screen(False)
+                else:
+                    raise
+        output = writer.get_output(tid, "full", **bound())
+        return prompts.clean_tail(output), _output_digest(output), False
 
     @contextlib.contextmanager
     def _answer_lock(
@@ -723,7 +973,7 @@ class Actions:
                 raise ShelfError(
                     "not_waiting", "that terminal is no longer waiting", detail={"status": status}
                 )
-            tail, digest = self._fresh_tail(writer, tid, left())
+            tail, digest, is_screen = self._fresh_tail(writer, tid, left)
             token = _prompt_token(_generations(term)[0], digest)
             now = self._clock()
             if req["prompt_token"] != token or not _readable(tail):
@@ -732,6 +982,18 @@ class Actions:
                 raise ShelfError(
                     "prompt_changed",
                     "the prompt changed since it was read; read it again before answering",
+                )
+            provider = term.get("provider")
+            form = (
+                prompts.read_screen(tail, provider)["answer_in_terminal"]
+                if is_screen and isinstance(provider, str)
+                else None
+            )
+            if form is not None:
+                # typing into these forms gives a wrong answer (recorded on 2.1.358): nothing is
+                # typed and the prompt is not counted as answered
+                raise ShelfError(
+                    "answer_in_terminal", ANSWER_IN_TERMINAL_MESSAGE, detail={"form": form}
                 )
             if self._recently_answered(tid, token, now):
                 raise ShelfError(
@@ -767,7 +1029,7 @@ class Actions:
         with self._lock:
             cached = self._profiles
         if cached is not None and now - cached[0] < PROFILE_CACHE_SECONDS:
-            return {"profiles": cached[1]}
+            return self._profiles_reply(cached[1])
         out = []
         for row in self._writer().list_profiles():
             desc = row.get("description")
@@ -781,12 +1043,84 @@ class Actions:
             )
         with self._lock:
             self._profiles = (now, out)
-        return {"profiles": out}
+        return self._profiles_reply(out)
+
+    def _profiles_reply(self, rows: List[Dict[str, Any]]) -> Dict[str, Any]:
+        if not self._options.start_wait_from_cao:
+            return {"profiles": rows}
+        return {"profiles": rows, "start_timeout_seconds": self.start_timeout()}
+
+    def profile_start_timeout(
+        self, agent_profile: str, idempotency_key: Optional[str] = None
+    ) -> Dict[str, Any]:
+        """``{"start_timeout_seconds": n}`` for a Start of ``agent_profile``: how long the Start
+        waits (CAO's allowance for that profile plus ``START_SETUP_MARGIN``). A page asks this
+        right before each Start and waits longer than ``n``. Given the dialog's
+        ``idempotency_key``, the Start with that key waits exactly ``n``. When CAO's allowance
+        cannot be read this raises (the page then does not send the Start); it never answers
+        the server-wide wait for a profile whose own could not be read."""
+        check_start_timeout_request(agent_profile, idempotency_key)
+        seconds = self._profile_start_timeout(agent_profile)
+        if idempotency_key is not None:
+            now = self._clock()
+            with self._lock:
+                for key in [
+                    k for k, (at, *_) in self._start_waits.items() if now - at > START_WAIT_SECONDS
+                ]:
+                    del self._start_waits[key]
+                if len(self._start_waits) >= MAX_START_WAITS:
+                    oldest = min(self._start_waits, key=lambda k: self._start_waits[k][0])
+                    del self._start_waits[oldest]
+                self._start_waits[(idempotency_key, agent_profile)] = (now, seconds)
+        return {"start_timeout_seconds": seconds}
+
+    def start_timeout(self) -> int:
+        """The server-wide Start wait (``/profiles``' ``start_timeout_seconds``): CAO's
+        ``start_allowance_seconds`` from the poller's last health read, or
+        ``FALLBACK_START_ALLOWANCE`` when no read has said it, plus ``START_SETUP_MARGIN``."""
+        allowance = self._poller.start_allowance()
+        return (allowance or FALLBACK_START_ALLOWANCE) + START_SETUP_MARGIN
+
+    def _profile_start_timeout(self, agent_profile: str, writer: Optional[CaoWriter] = None) -> int:
+        """The Start wait of ``agent_profile``.
+
+        Only a CAO known to be older gets the fixed fallback (Copilot 5097499237): one whose
+        answered /health has no ``start_allowance_seconds`` (2.8.0 or earlier, which has no
+        per-profile route either), or one whose per-profile route is not there (a 404) while no
+        /health read has said it (none answered yet, or only refused, say with an HTTP 500). A
+        current CAO's profile allowance is read whenever its /health was not read."""
+        if self._poller.health_lacks_start_allowance():
+            return FALLBACK_START_ALLOWANCE + START_SETUP_MARGIN
+        reader = writer if writer is not None else self._writer()
+        try:
+            allowance = reader.profile_allowance(agent_profile, START_ALLOWANCE_READ_TIMEOUT)
+        except ShelfError as err:
+            if err.code == "not_found" and self._poller.start_allowance() is None:
+                return FALLBACK_START_ALLOWANCE + START_SETUP_MARGIN  # an older CAO: no route
+            raise
+        return allowance + START_SETUP_MARGIN
+
+    def _start_wait(
+        self, idempotency_key: str, agent_profile: str, writer: Optional[CaoWriter] = None
+    ) -> int:
+        """The wait reported for this dialog's key and profile, or (a caller that did not ask)
+        CAO's allowance read now (with ``writer``: the Start's, so a write's expiry bounds it).
+        Raises, before anything is sent, when it cannot be read."""
+        now = self._clock()
+        with self._lock:
+            reported = self._start_waits.get((idempotency_key, agent_profile))
+        if reported is not None and now - reported[0] <= START_WAIT_SECONDS:
+            return reported[1]
+        return self._profile_start_timeout(agent_profile, writer)
 
     # ---------------------------------------------------------------------------------- start
-    def start(self, body: Any, *, expiry: Optional[float] = None) -> Dict[str, Any]:
+    def start(
+        self, body: Any, *, expiry: Optional[float] = None, told_wait: Optional[int] = None
+    ) -> Dict[str, Any]:
         """Create one session; the same key and request again get the first answer. ``expiry``:
-        see ``_room``."""
+        see ``_room``. ``told_wait`` (``check_told_wait``): the Start wait the page was told
+        and holds for; the Start waits exactly that, whatever this backend remembers or CAO
+        says now (Copilot 5097499269: a restart, eviction or expiry loses the memo)."""
         req = validate_object(body, START)
         _text_ok(req.get("name"), req["agent_profile"], req["working_directory"])
         provider = req.get("provider") or None
@@ -814,7 +1148,18 @@ class Actions:
             return dict(first[1])  # the browser retried: this is the first launch's answer
         # the writer first: building it resolves ``localhost``, and the room is what is left after
         writer = self._writer_until(expiry)
-        creating = self._room(expiry, START_CALL_SECONDS)
+        read_timeout = START_READ_TIMEOUT
+        if self._options.start_wait_from_cao and told_wait is not None:
+            read_timeout = float(told_wait)
+        elif self._options.start_wait_from_cao:
+            # outside the try below: a failed allowance read is an error of its own, and the
+            # Start was not sent
+            read_timeout = float(
+                self._start_wait(req["idempotency_key"], req["agent_profile"], writer)
+            )
+        # with an expiry (a host door's write), the create is made only when its connect and its
+        # whole read can end by then
+        creating = self._room(expiry, CONNECT_TIMEOUT + read_timeout)
         try:
             data = writer.create_session(
                 agent_profile=req["agent_profile"],
@@ -824,22 +1169,41 @@ class Actions:
                 initial_message=req.get("message") or None,
                 idempotency_key=req["idempotency_key"],
                 model=model,
+                read_timeout=read_timeout,
                 **_bound(creating),
             )
         except ShelfError as err:
             if self._options.result_unknown and _no_answer(err):
-                # not offered again with the same key: CAO's key does not outlive a deleted session
-                raise ShelfError("result_unknown", START_UNKNOWN_MESSAGE) from None
+                # not offered again with the same key: CAO's key does not outlive a deleted session.
+                # With ``start_wait_from_cao`` the wait was CAO's own allowance, so CAO may still be
+                # starting it: ``detail.reason`` says so.
+                still = {"reason": "still_starting"} if self._options.start_wait_from_cao else None
+                raise ShelfError("result_unknown", START_UNKNOWN_MESSAGE, detail=still) from None
+            if self._options.start_wait_from_cao and _no_answer(err):
+                # The request reached CAO, which may still be starting the session: this is not a
+                # failure, and a blind retry is not offered. A retry with the same key is still
+                # answered by CAO's idempotency, so it cannot start a second session.
+                raise ShelfError(
+                    "cao_timeout",
+                    _STILL_STARTING_MESSAGE,
+                    detail={"reason": "still_starting"},
+                    retryable=False,
+                ) from None
             if err.code != "cao_error":
                 raise
-            # CAO's own text is never copied into a message (it could echo the request); the code
-            # and the HTTP status stay in ``detail`` and the message names the usual causes.
-            raise ShelfError(
-                "cao_error",
-                "CAO refused to start the session. Check that the name is not already used, the "
-                "working directory exists and the profile is installed.",
-                detail=err.detail,
-            ) from None
+            if not self._options.start_error_reasons:
+                # CAO's own text is never copied into a message (it could echo the request); the
+                # code and the HTTP status stay in ``detail`` and the message names the usual
+                # causes.
+                raise ShelfError("cao_error", _GENERIC_START_MESSAGE, detail=err.detail) from None
+            # CAO's own text is never copied into a message (it could echo the request); the
+            # reason CAO declared and the HTTP status stay in ``detail``, and the message is a
+            # fixed string this app chooses for that reason.
+            failure = getattr(err, "_cao_start_failure", None)
+            reason, message = _start_error(failure if isinstance(failure, dict) else {}, provider)
+            start_detail = dict(err.detail) if isinstance(err.detail, dict) else {}
+            start_detail["reason"] = reason
+            raise ShelfError("cao_error", message, detail=start_detail) from None
         created = data.get("session_name")
         bare = (
             created[len("cao-") :]
@@ -855,8 +1219,35 @@ class Actions:
         with self._lock:
             if len(self._started) >= MAX_START_RESULTS:
                 del self._started[min(self._started, key=lambda k: self._started[k][0])]
-            self._started[memo] = (now, result)
+            # with CAO's wait, kept from when CAO answered: that Start may wait longer than
+            # START_RESULT_SECONDS (Copilot 5097499300); the fixed 30 s wait keeps its start time
+            at = self._clock() if self._options.start_wait_from_cao else now
+            self._started[memo] = (at, result)
         return dict(result)
+
+    def _jobs(self) -> StartJobs:
+        if self._start_jobs is None:
+            raise ShelfError("invalid_request", "this host answers a Start when it ends")
+        return self._start_jobs
+
+    def start_begin(self, body: Any, *, expiry: Optional[float] = None) -> Dict[str, Any]:
+        """``start`` on a worker thread (host option ``start_jobs``): answers at once with
+        ``{"state": "running", "idempotency_key": key}``, or joins the Start that runs with that
+        key; ``start_result`` gives its answer. A body ``start`` would refuse is refused here,
+        before any worker. ``expiry``: the Start's, as ``start`` takes it."""
+        jobs = self._jobs()
+        req = validate_object(body, START)
+        _text_ok(req.get("name"), req["agent_profile"], req["working_directory"])
+        return jobs.begin(req["idempotency_key"], body, lambda: self.start(body, expiry=expiry))
+
+    def start_result(self, idempotency_key: str) -> Dict[str, Any]:
+        """The answer of the background Start with this key (``start_jobs.StartJobs.result``)."""
+        return self._jobs().result(check_start_key(idempotency_key))
+
+    def forget_start_jobs(self) -> None:
+        """Forget every background Start (the runtime goes away); nothing in CAO is cancelled."""
+        if self._start_jobs is not None:
+            self._start_jobs.forget()
 
     # ----------------------------------------------------------------------------- stop: plan
     def stop_plan(self, body: Any, *, expiry: Optional[float] = None) -> Dict[str, Any]:

@@ -21,7 +21,7 @@ import type {
   StopPlanRequest,
   Unchanged,
 } from 'shelf-core-ui/types'
-import { apartFromClock, bareMessage, toShelfError } from './api'
+import { apartFromClock, bareMessage, startWaitOf, toShelfError } from './api'
 
 /** One gateway call to one machine: `host.requestProfile` bound to that machine's route.
  *  `foreground` marks a user action, so a backend that must be started first starts sooner.
@@ -36,7 +36,8 @@ export type RpcRequest = (
 // The backend's own limits, from shelf-core (test_hermes_rpc.py checks that they still match):
 // every CAO call connects in at most CAO_CONNECT_S and reads for at most CAO_READ_S (cao.py
 // CONNECT_TIMEOUT, READ_TIMEOUT); the create call reads for CAO_START_READ_S (actions.py
-// START_READ_TIMEOUT); a stop plan or a stop has at most MAX_STOP_TARGETS sessions; an ask's
+// START_READ_TIMEOUT) on a host without start_wait_from_cao, and on this one for the Start wait the
+// machine's backend gives right before it (`startRpcTimeoutMs`); a stop plan or a stop has at most MAX_STOP_TARGETS sessions; an ask's
 // checks before its inbox post end within CAO_ASK_CHECK_S, or nothing is sent (ASK_CHECK_SECONDS); an
 // answer's wait for another answer to that terminal and its checks before the input end within
 // CAO_ANSWER_CHECK_S, or nothing is typed (ANSWER_CHECK_SECONDS); a stop waits at most
@@ -51,6 +52,8 @@ export const STOP_LOCK_WAIT_S = 30
 const CALL_MS = (CAO_CONNECT_S + CAO_READ_S) * 1000
 /** Time for the dial and the gateway's own work around the handler. */
 const MARGIN_MS = 15000
+/** Hermes's default deadline of a call (a read): a read of a running Start's result gets at most it. */
+const RPC_READ_MS = 30000
 
 /** A stop plan's time for `n` sessions: one read per session. */
 const stopPlanMs = (n: number) => n * CALL_MS + MARGIN_MS
@@ -69,7 +72,8 @@ const stopExecuteMs = (n: number) => STOP_LOCK_WAIT_S * 1000 + n * 2 * CALL_MS +
  *  plugin method's time (gateway/session_plugin_rpc.py `call_plugin_rpc`): this deadline is the
  *  page's only one. The reads keep the default: they are short, and the poll reads again anyway. */
 export const RPC_TIMEOUT_MS: Readonly<Record<string, number>> = {
-  start: (CAO_CONNECT_S + CAO_START_READ_S) * 1000 + MARGIN_MS, // one create call
+  // one create call with the fixed read; the page's Start is longer: `startRpcTimeoutMs`
+  start: (CAO_CONNECT_S + CAO_START_READ_S) * 1000 + MARGIN_MS,
   // the wait for another answer and the checks (the terminal, its output: bounded), the input
   answer: CAO_ANSWER_CHECK_S * 1000 + CALL_MS + MARGIN_MS,
   // the checks (bounded), the inbox post and the delivery read
@@ -77,6 +81,25 @@ export const RPC_TIMEOUT_MS: Readonly<Record<string, number>> = {
   'stop.plan': stopPlanMs(MAX_STOP_TARGETS),
   'stop.execute': stopExecuteMs(MAX_STOP_TARGETS),
 }
+
+/** The deadline (ms) of an RPC Start whose backend waits `seconds` for CAO (the Start wait that
+ *  machine's backend gave for it, `profiles.start_timeout`: its CAO's allowance plus 15 s): its
+ *  create call, the connect and that read, and MARGIN_MS. The backend makes the create call only
+ *  when that whole call can end by the Start's `expires_at` (`Actions._room`), which this deadline
+ *  leaves room for. Never shorter than `RPC_TIMEOUT_MS.start`. */
+export function startRpcTimeoutMs(seconds: number): number {
+  return Math.max(RPC_TIMEOUT_MS.start, Math.round((CAO_CONNECT_S + seconds) * 1000) + MARGIN_MS)
+}
+
+/** How long the page waits before each read of a running RPC Start's result (ms): quick at first,
+ *  for a Start CAO answers at once, then every 2 s until the Start's deadline. */
+export const START_POLL_MS: readonly number[] = [250, 500, 1000, 2000]
+
+/** A backend's answer about an RPC Start it runs off the gateway's lane (`plugin_rpc.py`, shelf-core
+ *  `start_jobs.py`): `running`, `done` with the Start's answer, or `failed` with its refusal (the
+ *  status and the error envelope). Any other answer is a Start's own (a backend before #2048). */
+interface StartJob { state?: unknown; result?: unknown; failure?: unknown }
+const RUNNING: StartJob = { state: 'running' }
 
 /** How many sessions a stop call is for: the sessions it sends (a named plan's names, a stop's
  *  items), at most MAX_STOP_TARGETS; a stale plan, or one that sends none, counts as the most. */
@@ -277,12 +300,17 @@ const WRITES: ReadonlySet<string> = new Set(['ask', 'answer', 'start', 'stop.pla
  *  of it is sent after its `expires_at` (CAO may still finish a request it got in time). Only a
  *  jump of the backend's clock can move that. Before the first answer the adapter has no clock, so
  *  a write is refused with no call (`NoClock`: not sent); the page writes only after a read. */
-export function makeRpcApi(request: RpcRequest, profile: string, clock: () => number = () => performance.now()): ShelfApi {
+export function makeRpcApi(
+  request: RpcRequest,
+  profile: string,
+  clock: () => number = () => performance.now(),
+  sleep: (ms: number) => Promise<void> = ms => new Promise(resolve => setTimeout(resolve, ms)),
+): ShelfApi {
   // the backend's clock less the page's (ms), and the round trip it was read in
   let backend: { offset: number; rtt: number } | null = null
-  async function call<T>(name: string, given: Record<string, unknown>, foreground = true): Promise<T> {
+  async function call<T>(name: string, given: Record<string, unknown>, foreground = true, ms?: number): Promise<T> {
     const params: Record<string, unknown> = { expect_profile: profile, ...given }
-    const timeoutMs = rpcTimeoutMs(name, params)
+    const timeoutMs = ms ?? rpcTimeoutMs(name, params)
     const sent = clock()
     if (WRITES.has(name)) {
       if (backend === null) throw new NoClock()
@@ -321,6 +349,30 @@ export function makeRpcApi(request: RpcRequest, profile: string, clock: () => nu
   }
   const notOnMachine = <T>(): Promise<T> => Promise.reject(new Error(MACHINE_TEXT.notOnMachine))
 
+  /** The outcome of the RPC Start sent with `body`, from its first answer (pr-review F1 on
+   *  24d821ff). The backend runs it off the gateway's serial lane and answers `running` at once, so
+   *  the machine's other calls do not wait minutes behind it; the page then reads `start.result` by
+   *  the Start's key until it is final, up to the Start's own deadline (`rpcDeadline`). A read that
+   *  fails, or answers anything else, is asked again. At the deadline the outcome is not known, as
+   *  for a Start with no reply (`ResultUnknown`): the Start hold and its recovery are unchanged. */
+  async function startOutcome(first: unknown, body: StartRequest): Promise<StartResponse> {
+    // the deadline `call` gave this body as it sent the Start
+    const deadline = rpcDeadline(body) as number
+    const key = { idempotency_key: body.idempotency_key }
+    let job = first as StartJob | null
+    for (let n = 0; job?.state === 'running'; n += 1) {
+      const left = deadline - clock()
+      if (left <= 0) throw new ResultUnknown(MACHINE_TEXT.startUnknown)
+      await sleep(Math.min(START_POLL_MS[Math.min(n, START_POLL_MS.length - 1)], left))
+      job = await call<StartJob>('start.result', key, true, Math.min(RPC_READ_MS, Math.max(1, deadline - clock())))
+        .then(r => (r.state === 'done' || r.state === 'failed' ? r : RUNNING))
+        .catch(() => RUNNING) // no answer, or not one of a Start: ask again until the deadline
+    }
+    if (job?.state === 'done') return job.result as StartResponse
+    if (job?.state === 'failed') throw job.failure
+    return job as StartResponse
+  }
+
   return {
     // the poll is not a user action
     shelf: (since: number | null) => call<ShelfResponse | Unchanged>('shelf', since === null ? {} : { since }, false),
@@ -331,7 +383,28 @@ export function makeRpcApi(request: RpcRequest, profile: string, clock: () => nu
     ask: (name: string, body: AskRequest) => call<AskResponse>('ask', { name, body }),
     answer: (id: string, body: AnswerRequest) => call<AnswerResponse>('answer', { terminal_id: id, body }),
     profiles: () => call<Profiles>('profiles', {}),
-    start: (body: StartRequest) => call<StartResponse>('start', { body }),
+    // The Start wait is asked of the machine the Start goes to, right before it, with the dialog's
+    // key (#2048): that machine's backend then waits exactly that for its own CAO, and this call
+    // waits longer (`startRpcTimeoutMs`). A lookup that fails sends no Start, but for one the
+    // gateway does not serve (pr-review F1 on c2aa71df, Copilot 5097499200): a backend from before
+    // the lookup reads CAO for its fixed CAO_START_READ_S, so its Start gets the fixed
+    // `RPC_TIMEOUT_MS.start`, and the machine is not taken for one without the plugin (a Start
+    // that also finds no method is still that: `withRestFallback`). Before the first answer a Start
+    // is refused with no call at all, the lookup included (`NoClock`), as each write is.
+    start: async (body: StartRequest) => {
+      if (backend === null) throw new NoClock()
+      const ms = await call<{ start_timeout_seconds?: unknown }>('profiles.start_timeout', {
+        name: body.agent_profile,
+        idempotency_key: body.idempotency_key,
+      }).then(wait => startRpcTimeoutMs(startWaitOf(wait)), (e: unknown) => {
+        if (e instanceof BackendMissing) return RPC_TIMEOUT_MS.start // an older backend: no lookup to ask
+        throw e
+      })
+      // `background`: the backend answers at once and runs the Start off the lane (an older one
+      // ignores it and answers when the Start ends); its deadline stays the Start's own
+      const first = await call<unknown>('start', { body, background: true }, true, ms)
+      return startOutcome(first, body)
+    },
     stopPlan: (body: StopPlanRequest) => call<StopPlan>('stop.plan', { body }),
     stopExecute: (body: StopExecuteRequest) => call<StopExecuteResponse>('stop.execute', { body }),
     getConfig: notOnMachine,

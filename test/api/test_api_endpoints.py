@@ -115,6 +115,60 @@ class TestHealthCheck:
         assert response.status_code == 200
         assert response.json()["provider_init_timeout"] == 180
 
+    def test_health_reports_the_servers_start_allowance(self, client):
+        """PR #2048: the allowance CAO's own clients wait for a create, computed by
+        ``utils.init_allowance`` from the server's value, so the CAO Shelf does not
+        copy the formula."""
+        from cli_agent_orchestrator.utils.init_allowance import init_allowance
+
+        settings = {"provider_init_timeout": 180}
+        with patch(
+            "cli_agent_orchestrator.services.settings_service.get_server_settings",
+            return_value=settings,
+        ):
+            response = client.get("/health")
+        assert response.status_code == 200
+        assert response.json()["start_allowance_seconds"] == init_allowance(None, settings)
+        assert response.json()["start_allowance_seconds"] == 4 * 180 + 60
+
+    def test_profile_start_allowance_follows_the_profiles_own_timeout(self, client):
+        from types import SimpleNamespace
+
+        from cli_agent_orchestrator.utils.agent_profiles import ProfileSource
+
+        profile = SimpleNamespace(provider_init_timeout=300)
+        with (
+            patch(
+                "cli_agent_orchestrator.services.settings_service.get_server_settings",
+                return_value={"provider_init_timeout": 60},
+            ),
+            patch(
+                "cli_agent_orchestrator.utils.agent_profiles.load_launch_profile",
+                return_value=(profile, ProfileSource.INSTALLED),
+            ),
+        ):
+            response = client.get("/agents/profiles/slow-agent/start-allowance")
+        assert response.status_code == 200
+        assert response.json() == {"provider_init_timeout": 300, "start_allowance_seconds": 1260}
+
+    @pytest.mark.parametrize("error, code", [(ValueError("bad"), 400), (OSError("disk"), 500)])
+    def test_profile_start_allowance_of_an_unreadable_profile_is_an_error(
+        self, client, error, code
+    ):
+        """Never the server-only bound for a profile whose own override could not be read."""
+        with (
+            patch(
+                "cli_agent_orchestrator.services.settings_service.get_server_settings",
+                return_value={"provider_init_timeout": 60},
+            ),
+            patch(
+                "cli_agent_orchestrator.utils.agent_profiles.load_launch_profile",
+                side_effect=error,
+            ),
+        ):
+            response = client.get("/agents/profiles/broken/start-allowance")
+        assert response.status_code == code
+
     def test_health_reports_terminal_backend_herdr(self, client):
         """GET /health reports terminal_backend='herdr' when server uses HerdrBackend."""
         from cli_agent_orchestrator.backends.herdr_backend import HerdrBackend
@@ -2170,6 +2224,46 @@ class TestGetTerminalOutput:
         data = response.json()
         assert data["output"] == "Last response"
         assert data["mode"] == "last"
+
+    def test_get_output_screen_mode(self, client):
+        """GET /terminals/{id}/output?mode=screen returns rendered screen."""
+        with patch("cli_agent_orchestrator.api.main.terminal_service") as mock_svc:
+            mock_svc.get_output.return_value = "visible screen"
+
+            response = client.get("/terminals/abcd1234/output?mode=screen")
+
+        assert response.status_code == 200
+        data = response.json()
+        assert data["output"] == "visible screen"
+        assert data["mode"] == "screen"
+
+    def test_get_output_unknown_mode_is_422(self, client):
+        """An unrecognised mode is rejected by FastAPI's enum validation.
+
+        Pins existing behaviour (it held before mode=screen): the CAO Shelf
+        reads this 422 from an older server as "no mode=screen here"."""
+        response = client.get("/terminals/abcd1234/output?mode=bogus")
+        assert response.status_code == 422
+
+    def test_get_output_screen_failed_read_is_500(self, client):
+        """A screen the backend could not read is an error, never an empty 200."""
+        from cli_agent_orchestrator.backends.base import TerminalBackendError
+
+        with patch("cli_agent_orchestrator.api.main.terminal_service") as mock_svc:
+            mock_svc.get_output.side_effect = TerminalBackendError("herdr pane read failed")
+
+            response = client.get("/terminals/abcd1234/output?mode=screen")
+
+        assert response.status_code == 500
+
+    def test_get_output_screen_empty_screen_is_200(self, client):
+        with patch("cli_agent_orchestrator.api.main.terminal_service") as mock_svc:
+            mock_svc.get_output.return_value = ""
+
+            response = client.get("/terminals/abcd1234/output?mode=screen")
+
+        assert response.status_code == 200
+        assert response.json() == {"output": "", "mode": "screen"}
 
     def test_get_output_terminal_not_found(self, client):
         """GET /terminals/{id}/output returns 404 for nonexistent terminal."""

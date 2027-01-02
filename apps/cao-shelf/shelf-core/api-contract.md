@@ -31,10 +31,10 @@ test suites in one change.
 | `GET /api/sessions/{name}/history` | Closed helpers of one session, rebuilt from inbox rows. | `history.schema.json` | `GET /terminals/{conductor}/inbox/messages?limit=100&order=desc`: re-read on a request when the cache is older than 15 s (so a drawer shows a helper closed a moment ago); in the background at most once per 5 min per session and only when the conductor's `last_active` changed |
 | `GET /api/sessions/{name}/history/{terminal_id}/rows` | Up to 3 newest rows from one closed helper (bodies, live, never stored). | `history.schema.json#/$defs/HistoryRows` (`text` cut at 2000 chars) | same inbox read with a `sender_id` filter |
 | `GET /api/history` | Aggregate for "All history": every closed helper, newest first, with session name. | `history.schema.json#/$defs/AllHistory` | inbox reads for sessions whose cache is older than 15 s, oldest cache first, never more than 4 per call and none after 8 s of CAO time; a read that fails is skipped (and a transport failure ends the reads); `complete=false` while some session is unread or was not refreshed |
-| `GET /api/terminals/{id}/prompt` | What a waiting terminal is asking: last lines of output plus suggested answers. This is the only place the question text exists; the shelf has no `question` field. | `actions.schema.json#/$defs/PromptResponse` | `GET /terminals/{id}` then `GET /terminals/{id}/output?mode=full` (tail kept in memory 10 s, never logged) |
+| `GET /api/terminals/{id}/prompt` | What a waiting terminal is asking: last lines of output plus suggested answers. This is the only place the question text exists; the shelf has no `question` field. With the `screen_prompts` [host option](#host-options) (Hermes), suggested answers for `claude_code` terminals include numbered menu options parsed from the rendered screen, and the reply can add the dialog's `question` and `answer_in_terminal` ([Hermes only](#hermes-only)). | `actions.schema.json#/$defs/PromptResponse` | `GET /terminals/{id}` then `GET /terminals/{id}/output?mode=full`; with `screen_prompts`, `mode=screen` instead (falling back to `mode=full` on HTTP 422 from older CAO servers; the fallback is cached until the CAO version/backend changes or `HEALTH_INTERVAL` elapses). Tail kept in memory 10 s, never logged |
 | `POST /api/sessions/{name}/ask` | Send a message to the conductor. `409 conflict_changed` when the conductor id changed, or when the session has no conductor (`conductor_missing`). The answer's `delivery` is what CAO did with it: `delivered`, `pending` (queued until the conductor is idle), `failed`, or `unknown` when the row could not be read back. | `AskResponse` | `GET /sessions/cao-<name>` (re-check conductor id; the first terminal's `caller_id` is read when not cached), `POST /terminals/{c}/inbox/messages?sender_id=cao-shelf&message=...`, then `GET /terminals/{c}/inbox/messages?limit=20&order=desc` to read the row's status |
-| `POST /api/terminals/{id}/answer` | Answer a waiting helper. | `AnswerResponse` | `GET /terminals/{id}` (must be `waiting_user_answer` now), `GET /terminals/{id}/output?mode=full` (uncached, to check `prompt_token`), `POST /terminals/{id}/input?message=...` |
-| `GET /api/profiles` | Profiles for the Start dialog. | `actions.schema.json#/$defs/Profiles` (`provider` is null when CAO states none) | `GET /agents/profiles` (cached 60 s) |
+| `POST /api/terminals/{id}/answer` | Answer a waiting helper. | `AnswerResponse` | `GET /terminals/{id}` (must be `waiting_user_answer` now), `GET /terminals/{id}/output?mode=full` (uncached, to check `prompt_token`; with `screen_prompts`, the same screen/full mode rule as the prompt read), `POST /terminals/{id}/input?message=...` |
+| `GET /api/profiles` | Profiles for the Start dialog. With the `start_wait_from_cao` [host option](#host-options) (Hermes), also `start_timeout_seconds`: how long a Start may take (see [Start wait](#start-wait)). | `actions.schema.json#/$defs/Profiles` (`provider` is null when CAO states none) | `GET /agents/profiles` (cached 60 s); `start_timeout_seconds` is not cached |
 | `POST /api/sessions` | Start a session. The body must carry `idempotency_key` (16 to 64 of `[A-Za-z0-9_-]`), chosen by the page once per Start dialog and sent again on every retry. The backend passes it to CAO and answers a repeat of the same request (same key and fields) within 10 minutes with the first launch result without calling CAO again; a body without a key is `400`. An optional `model` (1 to 128 characters of `[A-Za-z0-9._:/-]`) selects the model for the session. The backend sends it as the `model` query parameter to CAO. Send `null` or leave the field out for no model override; an empty string is refused (`400 invalid_request`). CAO validates the value with the same character set. When the request includes a `model`, the response carries `model_honored` (`true`, `false`, or `null`): whether the provider applied the requested model. When no model was requested, the key is absent. The idempotency memo preserves the value. | `StartResponse` (HTTP 201) | `POST /sessions?agent_profile=..&provider=..&session_name=..&working_directory=..&model=..` with `initial_message` in the JSON body |
 | `POST /api/stop/plan` | Build the list a stop dialog shows. Writes nothing to CAO. | `StopPlan` | `GET /sessions/cao-<name>` per listed session |
 | `POST /api/stop/execute` | Stop exactly the listed sessions. | `StopExecuteResponse` | per session: `GET /sessions/cao-<name>`, then `DELETE /sessions/cao-<name>` |
@@ -57,13 +57,15 @@ the route's HTTP status in `status`. Tests: `hermes/tests/test_hermes_rpc.py`.
 |---|---|---|
 | `shelf` | `GET /api/shelf` | `since` |
 | `profiles` | `GET /api/profiles` | none |
+| `profiles.start_timeout` | `GET /api/profiles/{name}/start-timeout` | `name`, `idempotency_key` (optional; see [Start wait](#start-wait)). Both are checked before the runtime (`actions.check_start_timeout_request`), on both doors |
 | `history` | `GET /api/sessions/{name}/history` | `name` |
 | `history.rows` | `GET /api/sessions/{name}/history/{terminal_id}/rows` | `name`, `terminal_id` |
 | `history.all` | `GET /api/history` | none |
 | `prompt` | `GET /api/terminals/{id}/prompt` | `terminal_id` |
 | `ask` | `POST /api/sessions/{name}/ask` | `name`, `body` |
 | `answer` | `POST /api/terminals/{id}/answer` | `terminal_id`, `body` (its checks within 24 s, below) |
-| `start` | `POST /api/sessions` | `body` |
+| `start` | `POST /api/sessions` | `body`, `background` (optional: `true` runs the Start off the gateway's lane; [below](#a-start-off-the-gateways-lane)) |
+| `start.result` | none (RPC only) | `idempotency_key` (checked before the runtime, `actions.check_start_key`): the answer of the background Start with that key |
 | `stop.plan` | `POST /api/stop/plan` | `body` |
 | `stop.execute` | `POST /api/stop/execute` | `body` |
 
@@ -82,6 +84,34 @@ gateway launched as a named profile serves even the `default` route of a seconda
 connection in that profile, so this check is what keeps a write from going to the wrong
 profile's CAO Shelf. Tests: `shelf-core/tests/test_cao_shelf_served_profile.py`,
 `hermes/tests/test_hermes_rpc.py`.
+
+#### A Start off the gateway's lane
+
+The gateway runs one connection's calls one after another, and a Start waits for CAO for its
+whole Start wait (445 s at CAO's default `provider_init_timeout`). So the page sends `start` with
+`background: true` (host option `start_jobs`, `cao_shelf/start_jobs.py`): the backend checks the
+body and the write expiry as for any `start`, runs the Start on a worker thread with that expiry,
+and answers at once `{"state": "running", "idempotency_key": K}`. The page then reads
+`start.result` with K (a read: no `expires_at`) after 0.25 s, 0.5 s, 1 s, then every 2 s, until
+the answer is final or the Start's own deadline (`startRpcTimeoutMs`, below) passes, when it is a
+Start whose result is not known, held as before. Meanwhile the machine's shelf reads, prompt reads,
+Ask, Answer and Stop run. `start.result` answers:
+
+* `{"state": "running", "idempotency_key": K}` while the worker runs;
+* `{"state": "done", "result": StartResponse}`;
+* `{"state": "failed", "failure": {"status": n, "error": {...}}}`: the route's refusal, nested so a
+  refusal of the read itself is not taken for the Start's; `result_unknown` (502) for a key this
+  backend does not hold (never sent here, forgotten, or a backend that restarted since).
+
+A `start` sent again with the same key while its worker runs joins it (no second create call); the
+same key with other values is `400 invalid_request`. At most 100 entries, a finished one kept
+10 minutes; when full the oldest finished entry goes, and with all 100 running a new Start is
+`400 too_many`, nothing sent. When the runtime goes away the entries are forgotten and nothing in
+CAO is cancelled: a worker whose create call is out still ends by its expiry. A `start` without
+`background` (an older page) is answered when it ends; the REST route always is: Hermes runs REST
+calls in parallel, in the thread pool. Tests: `tests/test_cao_shelf_start_jobs.py`,
+`hermes/tests/test_hermes_rpc.py` (`test_a_start_in_progress_does_not_hold_the_machines_other_calls`),
+`hermes/ui/test/rpc.test.ts`, `hermes/tests/page/machines.test.mjs`.
 
 #### The write expiry (`served_at`, `expires_at`)
 
@@ -129,7 +159,8 @@ the 24 s check budgets below, counts the suspend. Kiro Crew's server keeps `time
 **The per-call bounds.**
 
 * A CAO call is made only when it can end by the deadline: 2 s connect plus 10 s read, 32 s for a
-  Start. Each call is given only the time left.
+  Start (with `start_wait_from_cao`, 2 s connect plus that profile's [Start wait](#start-wait)).
+  Each call is given only the time left.
 * The deadline goes with each call to its send. The monotonic clock is read before the wall clock,
   the writer is built before the time left is taken, and a call is not made once the deadline has
   passed.
@@ -220,6 +251,9 @@ sent (`hermes/ui/src/starts.ts`).
   alone never changes it (`generated_at`, `last_good_at`, `snapshot_age_seconds` and every
   `idle_seconds` are left out of the change signature); a threshold the clock crosses (stale, warm) shows up as a tier or
   `warm` change and does bump it. A quiet fleet therefore gets the 40-byte stub on every poll.
+  The first projection is revision 1. A host whose backend can restart under an open page (Hermes)
+  starts the count from the clock instead ([host options](#host-options)), so a revision the page
+  kept from the last run never equals a current one and `?since=` cannot answer "unchanged" to it.
 * **`asks[].since`** is the terminal's `last_active`; CAO exposes no "waiting since" time, so
   `since_is_approximate` is always `true` and the UI says "about".
 * **`in_flight`** is set when the conductor is `processing` and a helper whose `caller_id` is the
@@ -263,14 +297,34 @@ sent (`hermes/ui/src/starts.ts`).
 
 ### Answer and prompt semantics
 
-* `GET /api/terminals/{id}/prompt` returns `tail` (max 20 lines of 400 chars, control characters and
-  ANSI removed) and `suggested`. `suggested` is non-empty only when the tail matches one of the
-  recognised prompt shapes listed in `cao_shelf/prompts.py` **and** the terminal's
-  `provider` is one the shape was recorded on: today the `mock_cli` `APPROVAL_REQUIRED: ... ` line
-  (`y`/`n`) for provider `mock_cli` only. Any other provider, or any other text, gives `[]` and the
-  user types an answer; shapes of real providers are added only from recordings. `tail` lines have
-  bidi controls (U+202A to U+202E, U+2066 to U+2069), zero-width and other format characters (Unicode
-  category Cf) and C1 controls (U+0080 to U+009F) removed, like inbox row text.
+* `GET /api/terminals/{id}/prompt` returns `tail` (max 20 lines of 400 chars, control characters
+  and ANSI removed) and `suggested`. The output is read with `mode=full`. With the `screen_prompts`
+  [host option](#host-options) (Hermes; Kiro Crew leaves it off), it is read with `mode=screen` first
+  (rendered text, no ANSI stripping needed); on HTTP 422 from an older CAO, it falls back to
+  `mode=full` (ANSI stripped). The fallback is cached until the CAO version/backend changes or
+  `HEALTH_INTERVAL` (300 s) elapses.
+  `suggested` is non-empty only when the tail matches one of the recognised prompt shapes listed in
+  `cao_shelf/prompts.py` **and** the terminal's `provider` is one the shape was recorded on: the
+  `mock_cli` `APPROVAL_REQUIRED: ... ` line (`y`/`n`) for provider `mock_cli`, and, with
+  `screen_prompts` only, Claude Code numbered menus for provider `claude_code`, **only from screen
+  text** (never from the `mode=full` fallback, where letters can be missing). A menu is recognised only when the
+  `↑/↓ to navigate · enter to select · esc to cancel` footer is the last non-blank line of the
+  screen (a footer higher up can be agent text above a different dialog). Its options are the
+  `N. label` lines in one number column directly above the footer, numbered 1, 2, 3, ...; lines
+  indented deeper than that column are descriptions. The number column is the column of the `❯`
+  cursor row, which must be one of the options; a menu without a cursor row gives `[]` when more
+  than one column reads as a menu (a numbered description can read as an option 1). The recorded
+  free-text rows that open a text box or a chat instead of answering (`Chat about this`, then
+  `Type something else` or `Type something.`) are left out once each, by their full label; the
+  typed answer covers them (sending such a row's number submits the number as the answer). While
+  the cursor is on one of them, its text box may have the focus, where a number is typed as text,
+  so that screen gives `[]`. A menu with more than 4 options left gives `[]`, never a cut list. Any other provider, or any other text, gives `[]` and the user types an
+  answer; shapes of real providers are added only from recordings. `tail` lines have bidi controls
+  (U+202A to U+202E, U+2066 to U+2069), zero-width and other format characters (Unicode category Cf)
+  and C1 controls (U+0080 to U+009F) removed, like inbox row text.
+* With `screen_prompts` only (Hermes; see [Hermes only](#hermes-only)), a waiting `claude_code`
+  prompt read from the screen can also carry `question` and `answer_in_terminal`; without the
+  option (Kiro Crew) the reply never has them.
 * `GET /api/terminals/{id}/prompt` also returns `prompt_token` while the terminal is waiting and
   its tail has a readable line (`null` otherwise): `<status_generation>:<hash>`.
   `status_generation` is CAO's (`-` when CAO reports none). `<hash>` is the first 32 hex characters
@@ -332,7 +386,7 @@ answers then add the fields, codes and limits below, its RPC door adds `served_p
 (`hermes/ui/src/shared/`), and the backend tests check Hermes answers against the schemas widened
 by exactly these (`tests/cao_shelf_support.py`, `validate_hermes`). Tests:
 `tests/test_cao_shelf_result_unknown.py`, `test_cao_shelf_budgets.py`, `test_cao_shelf_expiry.py`,
-`test_cao_shelf_cao_client.py`, `hermes/tests/test_hermes_api.py`
+`test_cao_shelf_cao_client.py`, `test_cao_shelf_prompt_forms.py`, `hermes/tests/test_hermes_api.py`
 (the options are on there, and off in `http.App`).
 
 * **`result_unknown`** (option `result_unknown`). An ask, an answer or a Start that went out to
@@ -381,6 +435,39 @@ by exactly these (`tests/cao_shelf_support.py`, `validate_hermes`). Tests:
   request still sends `Host: localhost:<port>`. The settings reads check a `CAO_SHELF_CAO_URL`
   override the same way (`ConfigStore(once=...)`). Without it each check resolves the name, and the
   connect is made to the name.
+* **The question of a Claude Code dialog** (option `screen_prompts`). A prompt reply read with
+  `mode=screen` for provider `claude_code` adds `question` (a string of at most 400 characters)
+  when the screen ends with a recognised Claude Code dialog: the lines above its top option (at
+  most the 4 nearest, after blank lines, up to a blank line, a rule, or the dialog's `Ask · <topic>`
+  or tab header), joined by spaces. On the recorded 2.1.351 menu it is
+  `Which colour do you prefer?`, where the last line is the footer. The key is left out when there
+  is no such text, and never read from the `mode=full` fallback (`prompts.read_screen`).
+* **Forms only the terminal answers** (option `screen_prompts`). A reply read the same way adds
+  `answer_in_terminal` when the last line is a Claude Code dialog footer (it names `to navigate`
+  and ends with `esc to cancel`) and the dialog is an AskUserQuestion form that a number and Enter
+  answer wrongly: `multi_select` for a question with several choices (a `space to toggle` footer
+  part, or `[ ]` / `[✔]` checkbox option rows) and `multi_question` for a form of several
+  questions (a `←/→ to switch`, `Tab to switch questions` or `Tab/Arrow keys to navigate` footer
+  part, or a tab header with a `Submit` tab), its review screen (`1. Submit answers` /
+  `2. Cancel`) too. The last line is read as a dialog ends it: a named session's trailing
+  `──── name ─` rule is left out, and a footer a narrow pane wrapped after its last `·` is joined
+  into one line. The 2.1.330 review page has no footer: its `❯ 1. Submit answers` cursor in the
+  last three rows under the form's `←…→` tab row, or right over `2. Cancel` as the last row (a
+  long answer pushes the tab row out of the rows read), is `multi_question` too. Only the
+  dialog's own rows count: a checkbox row in its option block (from
+  the top option of the `❯` cursor's block down to the footer), a tab header between its top
+  `─` rule and its options (every row above the options when no rule is in the 20 rows read), so
+  agent text above the dialog such as `1. [ ] write tests` leaves a single-choice menu its
+  buttons. Recorded live on Claude Code 2.1.358 through the Hermes gateway
+  (`test/providers/fixtures/claude_code_2358_*.txt`): on the multi-select question "1" + Enter
+  ticked option 1 and submitted the form at once (Claude got only "Cheese"); on the first of two
+  questions it recorded `Colour: 1` literally, filled the second answer on its own and moved to
+  the review screen. Such a reply has `suggested` `[]` and keeps its `question` (none on the
+  review screen) and its `prompt_token`. `POST /api/terminals/{id}/answer` to it, once its token
+  matches, is `409 answer_in_terminal` (not retryable, `detail.form` the same value): nothing is
+  typed, and the prompt is not counted as answered. A stale token is `prompt_changed` first. Not
+  read from the `mode=full` fallback, whose letters can be missing: there an answer is typed, as
+  on a CAO without `mode=screen` before.
 
 | Situation (Hermes only) | HTTP | `error.code` |
 |---|---|---|
@@ -390,7 +477,96 @@ by exactly these (`tests/cao_shelf_support.py`, `validate_hermes`). Tests:
 | A plugin RPC write whose `expect_profile` is missing or is not the profile the call is served in; refused before any CAO call | 409 | `wrong_profile` |
 | A plugin RPC write whose `expires_at` has passed in the backend's clock, or whose next CAO call could not end by it; nothing (more) is sent to CAO | 409 | `request_expired` (not retryable by itself: the page had stopped waiting; the user can try again) |
 | A plugin RPC write without a number `expires_at` | 400 | `invalid_request` |
-| An ask, an answer or a Start went out to CAO and CAO did not answer (option `result_unknown`) | 502 | `result_unknown` (not retryable) |
+| An ask, an answer or a Start went out to CAO and CAO did not answer (option `result_unknown`) | 502 | `result_unknown` (not retryable; a Start's also has `detail.reason` `still_starting` with option `start_wait_from_cao`: see [Start wait](#start-wait)) |
+| An answer to a Claude Code multi-select question or a form of several questions (its review screen too), read from the screen (option `screen_prompts`); nothing is typed, the prompt is not counted as answered | 409 | `answer_in_terminal` (not retryable; `detail.form` `multi_select` or `multi_question`) |
+| The Start wait of a profile cannot be read from CAO (`GET /api/profiles/{name}/start-timeout`, or the RPC method `profiles.start_timeout`) | CAO's error | that error (`cao_timeout`, `cao_unreachable`, `not_found`, ...): no Start is sent |
+### Start wait
+
+Without the `start_wait_from_cao` [host option](#host-options) (Kiro Crew), the backend waits 30 s
+for CAO to answer `POST /sessions`; if that runs out, the answer is the plain `504 cao_timeout`
+(retryable) of any other read. What follows is the behaviour with the option (Hermes). Tests:
+`tests/test_cao_shelf_start_timeout.py`, `hermes/tests/test_hermes_api.py`,
+`hermes/tests/test_hermes_rpc.py`, `hermes/ui/test/rpc.test.ts`, `hermes/ui/test/api.test.ts`.
+
+CAO answers `POST /sessions` only once the provider's CLI is ready, and some providers wait much
+longer than `provider_init_timeout` (T): a Kiro v3 start can take about 4T, Antigravity more than
+six minutes at the default T. CAO owns that bound: it reports the allowance its own clients wait
+for `POST /sessions` (`init_allowance` in CAO's `utils/init_allowance.py`) as
+`start_allowance_seconds`, on `GET /health` for a start without a profile override and on
+`GET /agents/profiles/{name}/start-allowance` for one profile, with the profile's own
+`provider_init_timeout` counted (CAO releases after 2.8.0). The backend copies no part of the
+formula: a Start waits CAO's allowance for the started profile, read just before the Start (5 s
+read wait), plus 15 s of its own for the request on its way. At CAO's default T of 60 s the
+allowance is 430 s and the wait **445 s**; a profile with its own 300 s waits 1275 s.
+
+A CAO whose `/health` does not say `start_allowance_seconds` (2.8.0 or earlier, or before the
+poller's first health read; it reads `/health` at start, after an outage and every 5 minutes) has
+no per-profile route either. The backend then waits a fixed fallback, `FALLBACK_START_ALLOWANCE`
+(430 s) plus 15 s, whatever T that CAO runs with: upgrade CAO for a longer `provider_init_timeout`
+or a profile with its own. When CAO's allowance for the profile cannot be read (CAO did not answer
+in time, refused the read, or answered without a number), the Start is not sent: the answer is
+that error (a transport error stays retryable, never `still_starting`), never the server-wide wait.
+
+`GET /api/profiles` returns the server-wide wait (no profile's own) as `start_timeout_seconds`. The
+Hermes host also has `GET /api/profiles/{name}/start-timeout?idempotency_key=K`,
+`{"start_timeout_seconds": N}` for that profile (a name of 1 to 200 characters without control
+characters, and an optional key of the Start's `idempotency_key` pattern, else
+`400 invalid_request`; CAO's error when its allowance cannot be read), and the same lookup as the
+plugin RPC read method `profiles.start_timeout` (params `name`, `idempotency_key`; refused the same
+way). The Hermes page asks it right before each Start with the dialog's key, and the Start with
+that key and profile waits exactly N (the backend keeps the reported N for 10 minutes, 100 keys at
+most), so the page never gives up while the backend still waits for CAO. Over REST the page also
+sends N with its Start, as `POST /api/sessions?start_timeout_seconds=N`: that Start waits N even
+when the backend no longer has the lookup (restarted, evicted, expired), and never what CAO would
+say now (an N that is not a whole number from 1 to five days plus 15 s is `400 invalid_request`;
+an older backend ignores it). On the RPC door a Start is bounded by its `expires_at` instead. When the lookup fails,
+the page does not send the Start and shows the error in the Start dialog, where Start can be
+pressed again.
+
+**Per machine.** The wait is the machine's own. With several machines connected, each machine's
+backend reads its own CAO's allowance, and the page asks the lookup on the same route, and through
+the same door, as the Start it is for: on the RPC door, `profiles.start_timeout` on that machine's
+route right before `start` there; on the REST door (the one-machine page, and a machine whose
+gateway has no plugin RPC), `GET .../start-timeout` right before `POST .../sessions`. No machine's
+wait is used for another. The page waits:
+
+* over REST, N + 15 s (`startTimeoutMs`);
+* over RPC, the connect (2 s) and N, plus 15 s (`startRpcTimeoutMs`, never less than the fixed
+  47 s Start deadline), with the Start's `expires_at` taken from that. The backend makes the create
+  call only when 2 s connect plus N can end by that `expires_at` (`Actions._room`, "The write
+  expiry"), which the page's deadline leaves room for. A Start before the page has read that
+  route's clock is refused with no call, the lookup included.
+A Start whose key was not looked up reads CAO's allowance itself. The `/profiles` field is declared
+under `patternProperties` in the schema, not `properties`, so it is not in the generated
+`shelf-core/ui/types.ts`, an input of the committed Kiro Crew bundle; it is validated the same way.
+
+If the wait still runs out, CAO may still be starting the session: the answer is `504
+cao_timeout` with `retryable` false and `detail.reason` `still_starting`. With the
+`result_unknown` option too (Hermes), the same Start is `502 result_unknown` (not retryable, the
+page's "not known" Start, held until Start anyway), with the same `detail.reason`
+`still_starting`. Nothing is remembered for that key, so a Start sent again with the same
+`idempotency_key` reaches CAO, whose idempotency decides what it returns.
+
+### Host options
+
+A host builds the shared backend with these options (`cao_shelf/options.py`, `HostOptions`); each
+is off unless the host turns it on. Kiro Crew (`cao_shelf.http.App`) leaves them all off, so its
+behaviour is the one this contract had before they existed. The Hermes plugin turns them all on in
+one place (`hermes/dashboard/plugin_api.py`, `OPTIONS`), for its REST routes and its plugin RPC
+alike, and gives the same options to the runtime of every machine: each machine's backend is the
+plugin on that machine, built with those options.
+
+| Option | Where | Off (Kiro Crew) | On (Hermes) |
+|---|---|---|---|
+| `result_unknown` | `HostOptions` | A write CAO did not answer is its transport code; a stop's `failed` | `result_unknown`, a stop's `unknown` ([Hermes only](#hermes-only)) |
+| `write_bounds` | `HostOptions` | No check budgets, a stop waits for another as long as it takes | The ask's 24 s check budget, the stop lock wait ([Hermes only](#hermes-only)) |
+| `loopback_numbers` | `HostOptions` | Each check resolves `localhost`, the connect goes to the name | Resolved once, calls connect to the numbers ([Hermes only](#hermes-only)) |
+| `connect_timeout_not_sent` | `HostOptions` (given to `CaoClient` and `CaoWriter`) | A connection not made within 2 s is `cao_timeout` | It is `cao_unreachable` with nothing sent: a Start that never reached CAO is not `still_starting`, and an answer that never reached CAO is not counted as answered |
+| `start_wait_from_cao` | `HostOptions` | A Start waits 30 s and never asks CAO for an allowance; a timeout is the retryable `cao_timeout`; `/profiles` has no `start_timeout_seconds` | [Start wait](#start-wait): CAO's own `start_allowance_seconds` for the profile plus 15 s, `still_starting`, `start_timeout_seconds` |
+| `start_error_reasons` | `HostOptions` | A refused Start is `cao_error` with `detail.cao_status` only and one fixed message naming the usual causes | `detail.reason` and a fixed message for the reason CAO declared (see [Status codes](#status-codes)) |
+| `screen_prompts` | `HostOptions` | Prompts read with `mode=full`; quick answers only for the `mock_cli` approval line | `mode=screen` with the `mode=full` fallback; Claude Code numbered menus as quick answers; a Claude Code dialog's `question`, and `answer_in_terminal` for the forms an answer from the shelf answers wrongly ([Hermes only](#hermes-only)) |
+| `start_jobs` | `HostOptions` | `Actions.start_begin` and `start_result` refuse (`invalid_request`); every Start is answered when it ends | An RPC Start sent with `background` runs on a worker and answers at once; `start.result` reads it by key ([A Start off the gateway's lane](#a-start-off-the-gateways-lane)) |
+| revision base | `Poller(revision_base=...)` | Revisions count from 1 | `restart_revision_base()`: from the clock in hundredths of a second, so a restart never reuses a revision |
 
 ## Status codes
 
@@ -406,11 +582,11 @@ by exactly these (`tests/cao_shelf_support.py`, `validate_hermes`). Tests:
 | Conductor changed, session changed since the plan | 409 | `conflict_changed` |
 | Plan unknown or older than 5 minutes | 409 | `plan_expired` |
 | `cao_url` not loopback http | 400 | `forbidden_host` |
-| CAO refused the connection | 502 | `cao_unreachable` (retryable) |
-| CAO did not answer in time (connect 2 s, read 10 s; 30 s for session start) | 504 | `cao_timeout` (retryable) |
+| CAO refused the connection, or (with `connect_timeout_not_sent`, Hermes) did not accept it within 2 s: nothing was sent | 502 | `cao_unreachable` (retryable) |
+| CAO did not answer in time (connect 2 s without `connect_timeout_not_sent`; read 10 s; for session start see [Start wait](#start-wait)) | 504 | `cao_timeout` (retryable; with `start_wait_from_cao` alone, a session start's is not: `retryable` false, `detail.reason` `still_starting` and the message "CAO is still starting the session. It appears on the shelf if it starts; check the shelf before you start it again.", because CAO may still be starting it. Hermes also turns on `result_unknown`, so its session start that ran out is `502 result_unknown` instead, with `START_UNKNOWN_MESSAGE` and the same `detail.reason`: see [Start wait](#start-wait)) |
 | CAO answered 401 or 403 | 502 | `cao_auth_required` |
 | CAO answered a shape this app does not understand (missing `terminals`, non-list `/sessions`) | 502 | `cao_incompatible` |
-| Any other CAO 4xx/5xx | 502 | `cao_error`, with `detail.cao_status` set to CAO's HTTP status. CAO's own text is never copied. Starting a session adds a fixed message naming the usual causes (name in use, directory missing, profile not installed) |
+| Any other CAO 4xx/5xx | 502 | `cao_error`, with `detail.cao_status` set to CAO's HTTP status. CAO's own text is never copied. Starting a session adds a fixed message naming the usual causes (name in use, directory missing, profile not installed). With `start_error_reasons` (Hermes), `detail.reason` is the reason CAO declared on its error (`POST /sessions` sends it in the `X-CAO-Start-Reason` response header on a 400, 424 or 500, with `X-CAO-Start-Provider`, `X-CAO-Start-Init-Timeout-Follows-Setting`, `X-CAO-Start-Init-Timeout-Seconds` and `X-CAO-Start-Init-Timeout-Setting` where they apply, and leaves its body unchanged; CAO releases after 2.8.0; see CAO's docs/api.md) and the message is this app's fixed one for it: `name_taken`, `directory_missing`, `profile_missing` (also when Kiro started its fallback agent instead of the profile and said nothing else, or said it was not found), `profile_not_loaded` (kiro-cli did not load an agent it has: it needs upgrading, has an invalid config, the screen showed several agents' headers, or it stayed in plan mode), `profile_refused` (the profile is a Kiro fallback agent, which CAO never launches), `identity_unconfirmed` (kiro-cli started, but its header did not confirm which agent runs), `provider_invalid`, `provider_failed` (the CLI could not be started, for example no usable kiro-cli; the message names the provider CAO said, else the one chosen), `provider_not_ready` (CAO's `provider_not_ready`: the CLI started but did not become ready, and the message says to raise `provider_init_timeout` only when CAO says that provider's wait follows it (a floor above the setting does not), naming the value that wait read and whose it is, CAO's or the profile's own, as CAO's `X-CAO-Start-Init-Timeout-Seconds` and `X-CAO-Start-Init-Timeout-Setting` say them (some providers read only CAO's, whatever the profile sets; pr-review F4 on c2aa71df), and no number when CAO did not say one; or CAO's `shell_not_ready`: the terminal's shell did not) or `unknown`. A Start sent again with the key of one whose CLI failed to start gets CAO's 424, which says the first try's reason. CAO's body is never read: a CAO that sends no such header (2.8.0 or earlier), or a reason this app does not know, is `unknown` with the generic message. New reasons can be added; a page treats a reason it does not know as `unknown` and shows `message` |
 | Too many stop targets, or more than 4 history reads asked at once | 400 | `too_many` |
 | The session already has an active relay | 409 | `relay_exists`, with `detail.relay_id` and `detail.label` |
 | The session has no conductor (relay attach) | 409 | `no_conductor` |

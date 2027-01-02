@@ -36,6 +36,7 @@ from cli_agent_orchestrator.services import agent_step, inbox_service, terminal_
 from cli_agent_orchestrator.services.agent_step import StepExecutionError
 from cli_agent_orchestrator.services.inbox_service import InboxService
 from cli_agent_orchestrator.services.status_monitor import StatusMonitor
+from cli_agent_orchestrator.utils.start_failure import start_failure_of
 
 MODULE = "cli_agent_orchestrator.providers.vibe_cli"
 FIXTURES_DIR = Path(__file__).parent / "fixtures"
@@ -1977,6 +1978,34 @@ def test_mcp_timeout_lists_only_unregistered_servers(cao_home):
     ):
         asyncio.run(provider.initialize())
     assert "cao-mcp-server" not in str(exc_info.value)
+    # Copilot 5116296680: a declared provider_not_ready, not a bare TimeoutError (unknown)
+    assert type(exc_info.value) is TimeoutError
+    assert start_failure_of(exc_info.value).as_fields() == {
+        "reason": "provider_not_ready",
+        "provider": "vibe",
+        "init_timeout_follows_setting": True,
+        "init_timeout_setting": "server",
+    }
+
+
+def test_mcp_timeout_names_the_profile_init_timeout_it_followed(cao_home):
+    """A profile's own ``provider_init_timeout`` bounds the MCP wait: the failure names it."""
+    profile = make_profile(
+        mcpServers={"slow-mcp": {"command": "slow-mcp"}}, provider_init_timeout=1
+    )
+    provider = make_provider(agent_profile="developer_vibe")
+    with (
+        fake_vibe(profile, registers={"window-0": []}),
+        pytest.raises(TimeoutError, match="slow-mcp") as exc_info,
+    ):
+        asyncio.run(provider.initialize())
+    assert start_failure_of(exc_info.value).as_headers() == {
+        "X-CAO-Start-Reason": "provider_not_ready",
+        "X-CAO-Start-Provider": "vibe",
+        "X-CAO-Start-Init-Timeout-Follows-Setting": "true",
+        "X-CAO-Start-Init-Timeout-Seconds": "1",
+        "X-CAO-Start-Init-Timeout-Setting": "profile",
+    }
 
 
 def vibe_warnings(caplog: pytest.LogCaptureFixture) -> list:

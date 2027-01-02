@@ -19,7 +19,8 @@ from scripts.ci_changed_paths import (
     matching_filters,
 )
 
-WORKFLOWS = Path(__file__).resolve().parents[1] / ".github" / "workflows"
+ROOT = Path(__file__).resolve().parents[1]
+WORKFLOWS = ROOT / ".github" / "workflows"
 PROVIDER_PATHS = {
     "antigravity": {
         "src/cli_agent_orchestrator/providers/antigravity_cli.py",
@@ -147,6 +148,17 @@ def test_filter_matches_nested_docs_and_does_not_match_unrelated():
         # read by the job from outside the app folders
         "src/cli_agent_orchestrator/ops_mcp_server/server.py",
         "src/cli_agent_orchestrator/plugins/registry.py",
+        # CAO files shelf-core's tests read or import (pr-review F3 on #2048)
+        "src/cli_agent_orchestrator/constants.py",
+        "src/cli_agent_orchestrator/models/provider.py",
+        "src/cli_agent_orchestrator/providers/kiro_identity.py",
+        "src/cli_agent_orchestrator/services/terminal_service.py",
+        "test/providers/fixtures/claude_code_2351_ask_user_question.txt",
+        "test/providers/fixtures/claude_code_2358_ask_multiselect.txt",
+        "test/providers/fixtures/claude_code_2358_ask_multiselect_after_1.txt",
+        "test/providers/fixtures/claude_code_2358_ask_two_questions.txt",
+        "test/providers/fixtures/claude_code_2358_ask_two_questions_after_1.txt",
+        "test/providers/fixtures/claude_code_896_herdr_two_question_page1.txt",
         # the shipped-set recorder the page's vite.config.ts imports (and its tsc interface)
         "scripts/shipped-packages.mjs",
         "scripts/shipped-packages.d.mts",
@@ -177,6 +189,54 @@ def test_unrelated_changes_do_not_select_the_cao_shelf_apps_job(path: str):
     assert not matching_filters([path])["cao_shelf"]
 
 
+_CAO_FROM = re.compile(r"^\s*from\s+(cli_agent_orchestrator[\w.]*)\s+import[ \t]+([\w \t,]+)", re.M)
+_CAO_IMPORT = re.compile(r"^\s*import\s+(cli_agent_orchestrator[\w.]*)", re.M)
+_CAO_STRING_IMPORT = re.compile(r"[\"'](cli_agent_orchestrator(?:\.\w+)+)[\"']")
+_REPO_PATH = re.compile(r"(?:ROOT\.parents\[2\]|REPO)\s*((?:/\s*\"[^\"]+\"\s*)+)")
+
+
+def _module_file(module: str) -> Path | None:
+    base = ROOT / "src" / Path(*module.split("."))
+    for found in (base.with_suffix(".py"), base / "__init__.py"):
+        if found.is_file():
+            return found
+    return None
+
+
+def _cao_files_the_shelf_tests_use() -> set[str]:
+    """Each CAO module the cao-shelf tests import, and each repository file they read by path."""
+    used: set[str] = set()
+    for test in sorted((ROOT / "apps" / "cao-shelf").glob("*/tests/**/*.py")):
+        text = test.read_text(encoding="utf-8")
+        modules = _CAO_IMPORT.findall(text) + _CAO_STRING_IMPORT.findall(text)
+        for package, names in _CAO_FROM.findall(text):
+            # ``from package import module`` imports the module; ``from module import name`` the module
+            modules += [
+                f"{package}.{name}" if _module_file(f"{package}.{name}") else package
+                for name in re.findall(r"\w+", names)
+            ]
+        for module in modules:
+            found = _module_file(module)
+            assert found is not None, f"{test}: {module}"
+            used.add(found.relative_to(ROOT).as_posix())
+        for parts in _REPO_PATH.findall(re.sub(r"\s+", " ", text)):
+            relative = "/".join(re.findall(r"\"([^\"]+)\"", parts))
+            if not relative.startswith(("apps/", "examples/")):
+                used.add(relative)
+    return used
+
+
+def test_the_cao_shelf_filter_covers_every_cao_file_its_tests_use():
+    """pr-review F3 on #2048: a change to a CAO file a shelf test reads must run the shelf job."""
+    used = _cao_files_the_shelf_tests_use()
+    assert "src/cli_agent_orchestrator/providers/kiro_identity.py" in used
+    assert "test/providers/fixtures/claude_code_2351_ask_user_question.txt" in used
+    assert "test/providers/fixtures/claude_code_2358_ask_multiselect.txt" in used
+    assert all((ROOT / path).is_file() for path in used), used
+    missed = sorted(path for path in used if not matching_filters([path])["cao_shelf"])
+    assert missed == []
+
+
 @pytest.mark.parametrize(
     "path",
     [
@@ -192,6 +252,11 @@ def test_unrelated_changes_do_not_select_the_cao_shelf_apps_job(path: str):
         "scripts/shipped-packages.d.mts",
         # the drift check runs the Kiro Crew hasher with this page's stamp file
         "apps/cao-shelf/kiro-crew/ui/scripts/inputs_hash.py",
+        # the recorded forms page.test.mjs renders (Copilot 5097499334)
+        "test/providers/fixtures/claude_code_2351_ask_user_question.txt",
+        "test/providers/fixtures/claude_code_2358_ask_multiselect.txt",
+        "test/providers/fixtures/claude_code_2358_ask_two_questions.txt",
+        "test/providers/fixtures/claude_code_2358_ask_two_questions_after_1.txt",
     ],
 )
 def test_hermes_page_changes_select_the_hermes_shelf_job(path: str):
@@ -209,6 +274,8 @@ def test_hermes_page_changes_select_the_hermes_shelf_job(path: str):
         "README.md",
         # shelf-core Python is the cao-shelf-apps job's, not the page job's
         "apps/cao-shelf/shelf-core/cao_shelf/actions.py",
+        # a recording the page does not render
+        "test/providers/fixtures/claude_code_896_herdr_two_question_page1.txt",
     ],
 )
 def test_other_changes_do_not_select_the_hermes_shelf_job(path: str):

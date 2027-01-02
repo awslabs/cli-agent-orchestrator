@@ -63,6 +63,9 @@ FILTERS = {
         "scripts/shipped-packages.d.mts",
         # the drift check in the job runs the Kiro Crew hasher with this page's stamp file
         "apps/cao-shelf/kiro-crew/ui/scripts/inputs_hash.py",
+        # the recorded Claude Code forms page.test.mjs renders (Copilot 5097499334)
+        "test/providers/fixtures/claude_code_2351_ask_user_question.txt",
+        "test/providers/fixtures/claude_code_2358_ask_*.txt",
     ),
     # The cao-shelf-apps job runs the apps and the Kiro Crew example's rig. It also reads the
     # cao-ops-mcp tools, including the ones plugins register (the manifest's disabledTools check),
@@ -72,6 +75,20 @@ FILTERS = {
         "examples/ui/apps/cao-shelf/**",
         "src/cli_agent_orchestrator/ops_mcp_server/**",
         "src/cli_agent_orchestrator/plugins/**",
+        # shelf-core's tests check its patterns against CAO's own: the files they read or import
+        "src/cli_agent_orchestrator/constants.py",
+        "src/cli_agent_orchestrator/models/provider.py",
+        "src/cli_agent_orchestrator/providers/kiro_identity.py",
+        "src/cli_agent_orchestrator/services/terminal_service.py",
+        # the start failure reasons CAO declares (shelf-core's start_error_reasons tests)
+        "src/cli_agent_orchestrator/utils/start_failure.py",
+        "test/providers/fixtures/claude_code_2351_ask_user_question.txt",
+        # the AskUserQuestion forms recorded on 2.1.358 (shelf-core and the Hermes page tests)
+        "test/providers/fixtures/claude_code_2358_ask_*.txt",
+        "test/providers/fixtures/claude_code_896_herdr_two_question_page1.txt",
+        # the 2.1.330 review and named-session pages (shelf-core's prompt form tests)
+        "test/providers/fixtures/claude_code_896_herdr_review_page*.txt",
+        "test/providers/fixtures/claude_code_896_herdr_named_session_two_question_preview_page*.txt",
         "pyproject.toml",
         "uv.lock",
         "mypy.ini",

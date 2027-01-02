@@ -28,12 +28,14 @@ from cli_agent_orchestrator.providers.kiro_identity import (
     PLAN_MODE_AGENT,
     KiroAgentIdentityError,
     fallback_notice,
+    fallback_notice_cause,
     header_agents,
     in_plan_mode,
     is_partial_agent_name,
     require_header_identity,
     require_kiro_agent_defined,
 )
+from cli_agent_orchestrator.utils.start_failure import StartReason, start_failure_of
 
 FIXTURES_DIR = Path(__file__).parent / "fixtures"
 
@@ -447,4 +449,98 @@ class TestAV2LaunchWithEffortPassesIdentity:
         await _verify(backend, provider)
         assert provider.identity_verified is True
         assert backend.get_history.call_count == 1
+        backend.send_keys.assert_not_called()
+
+
+class TestTheStartReasonOfEachRefusal:
+    """pr-review F5 on 24d821ff: ``identity_mismatch`` covers several causes, and the CAO Shelf
+    tells the user what to do from ``X-CAO-Start-Reason``. Only an agent kiro-cli says it does not
+    have ("not found"), or another agent started with nothing else said, is ``profile_missing``
+    (not installed). An agent kiro-cli has and did not load is ``profile_not_loaded``: its notice
+    says it needs upgrading or has an invalid config, the screen shows several agents' headers, or
+    the session stayed in plan mode."""
+
+    @staticmethod
+    def _reason(*args, **kwargs):
+        with pytest.raises(KiroAgentIdentityError) as excinfo:
+            require_header_identity(*args, **kwargs)
+        return excinfo.value.kind, start_failure_of(excinfo.value).reason
+
+    @pytest.mark.parametrize(
+        ("fixture", "requested", "cause", "reason"),
+        [
+            (_V3_NEEDS_UPGRADING, "v2ro", "needs upgrading for this agent engine", "not_loaded"),
+            (_V3_INVALID, "v3bad", "has an invalid config", "not_loaded"),
+            (_V3_NOT_FOUND, "kv3-nosuch", "not found", "missing"),
+            (_V2_FALLBACK, "sk1-broken", "not found", "missing"),
+        ],
+    )
+    def test_a_fallback_notice_says_which(self, fixture, requested, cause, reason):
+        expected = {
+            "not_loaded": StartReason.PROFILE_NOT_LOADED,
+            "missing": StartReason.PROFILE_MISSING,
+        }[reason]
+        screen = _fixture(fixture)
+        assert fallback_notice_cause(screen, requested) == cause
+        kwargs = {
+            "fallback": fallback_notice(screen, requested),
+            "fallback_cause": fallback_notice_cause(screen, requested),
+        }
+        # the fallback's header (``Default``, ``kiro_default``)
+        assert self._reason(requested, header_agents(screen), **kwargs) == (
+            "identity_mismatch",
+            expected,
+        )
+        # and the same notice under a header renamed to the agent asked for
+        drawn = header_agents(screen)[0]
+        renamed = _renamed(fixture, drawn, requested)
+        assert self._reason(requested, header_agents(renamed), **kwargs)[1] is expected
+
+    def test_no_notice_for_the_agent_has_no_cause(self):
+        assert fallback_notice_cause(_fixture(_V3_PLAIN), "v3ro") is None
+        assert fallback_notice_cause(_fixture(_V3_NOT_FOUND), "v3ro") is None
+
+    def test_another_agent_with_nothing_said_is_profile_missing(self):
+        assert self._reason("developer", ["kiro_default"]) == (
+            "identity_mismatch",
+            StartReason.PROFILE_MISSING,
+        )
+
+    def test_several_agents_headers_are_profile_not_loaded(self):
+        assert self._reason("developer", ["developer", "kiro_default"]) == (
+            "identity_mismatch",
+            StartReason.PROFILE_NOT_LOADED,
+        )
+
+    def test_plan_mode_is_profile_not_loaded(self):
+        assert self._reason("v2ro", [PLAN_MODE_AGENT], plan_mode=True) == (
+            "identity_mismatch",
+            StartReason.PROFILE_NOT_LOADED,
+        )
+
+    def test_a_notice_without_its_cause_is_profile_not_loaded(self):
+        """A caller that passes the notice's fallback but not its cause: kiro-cli did not load
+        the agent its header names, the safe reading."""
+        assert self._reason("x", ["x"], fallback="default")[1] is StartReason.PROFILE_NOT_LOADED
+
+    def test_the_other_kinds_keep_their_reason(self, tmp_path):
+        with pytest.raises(KiroAgentIdentityError) as excinfo:
+            require_kiro_agent_defined("nosuch", [tmp_path])
+        assert start_failure_of(excinfo.value).reason is StartReason.PROFILE_MISSING
+        assert self._reason("developer", [])[1] is StartReason.IDENTITY_UNCONFIRMED
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("fixture", "requested", "reason"),
+        [
+            (_V3_NEEDS_UPGRADING, "v2ro", StartReason.PROFILE_NOT_LOADED),
+            (_V3_INVALID, "v3bad", StartReason.PROFILE_NOT_LOADED),
+            (_V3_NOT_FOUND, "kv3-nosuch", StartReason.PROFILE_MISSING),
+        ],
+    )
+    async def test_the_provider_passes_the_notices_cause(self, fixture, requested, reason):
+        backend, provider = _provider_reading(_fixture(fixture), requested)
+        with pytest.raises(KiroAgentIdentityError) as excinfo:
+            await _verify(backend, provider)
+        assert start_failure_of(excinfo.value).reason is reason
         backend.send_keys.assert_not_called()

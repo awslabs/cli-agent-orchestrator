@@ -10,19 +10,23 @@ from __future__ import annotations
 
 import ast
 import copy
+import email.message
 import hashlib
 import http.server
 import io
 import json
+import re
 import socket
 import sys
 import threading
+import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Optional, Set, Tuple
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = ROOT / "fixtures"
@@ -96,6 +100,25 @@ def fixture_view(day: str) -> Tuple[Dict[str, list], Dict[str, Optional[str]]]:
     return view, callers
 
 
+# CSI, OSC (ended by BEL or ST) and the two-byte escapes: what a terminal interprets, not draws
+_SCREEN_ESCAPES = re.compile(
+    r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)?|[@-Z\\-_])"
+)
+
+
+def render_screen(raw: str) -> str:
+    """What CAO's ``mode=screen`` gives for a raw stream, as far as a fake can tell: escape
+    sequences are interpreted (dropped), a carriage return starts the row again, other control
+    characters are not drawn, and trailing blank rows are dropped (``get_output``)."""
+    rows = []
+    for row in _SCREEN_ESCAPES.sub("", raw.replace("\r\n", "\n")).split("\n"):
+        row = row.rsplit("\r", 1)[-1]
+        rows.append("".join(c for c in row if c == "\t" or unicodedata.category(c) != "Cc"))
+    while rows and not rows[-1].strip():
+        rows.pop()
+    return "\n".join(rows)
+
+
 class FakeCao:
     """Replays a fixture day; mutable so a test can change statuses or delete sessions."""
 
@@ -118,6 +141,20 @@ class FakeCao:
             {"name": "developer", "description": "writes code", "source": "built-in"},
             {"name": "supervisor", "description": "coordinates"},
         ]
+        # GET /agents/profiles/{name}: the parsed profile, e.g. {"provider_init_timeout": 300}
+        # (a listed profile without an entry answers its name only; any other name, 404)
+        self.profile_details: Dict[str, Dict[str, Any]] = {}
+        # GET /agents/profiles/{name}/start-allowance: a profile's start_allowance_seconds (any
+        # other answers /health's), and the profiles it cannot load (400)
+        self.start_allowances: Dict[str, Any] = {}
+        # and the provider_init_timeout it says with it (CAO: the profile's own, else the
+        # server's); 60 for a profile not listed
+        self.profile_init_timeouts: Dict[str, Any] = {}
+        self.unloadable_profiles: Set[str] = set()
+        self.screen_outputs: Dict[str, str] = {}
+        self.screen_mode = True
+        # more /health fields, e.g. {"provider_init_timeout": 60} as a current CAO reports it
+        self.health_extra: Dict[str, Any] = {}
         self.lock = threading.RLock()
         self.next_message_id = 1000
         for row in load(base / "sessions.json"):
@@ -186,6 +223,24 @@ class FakeCao:
     def count(self, method: str, prefix: str) -> int:
         return sum(1 for m, p, _ in self.calls if m == method and p.startswith(prefix))
 
+    def output_reads(self, tid: str) -> int:
+        """Output reads of ``tid`` that returned text: not a ``mode=screen`` probe this fake
+        refused with 422 (``screen_mode`` False)."""
+        path = f"/terminals/{tid}/output"
+        return sum(
+            1
+            for m, p, q in self.calls
+            if m == "GET" and p == path and (self.screen_mode or q.get("mode") != "screen")
+        )
+
+    def reads_in_mode(self, tid: str, mode: str) -> int:
+        path = f"/terminals/{tid}/output"
+        return sum(
+            1
+            for m, p, q in self.calls
+            if m == "GET" and p == path and q.get("mode", "full") == mode
+        )
+
     # -- the CAO routes -------------------------------------------------------------------------
     def handle(self, method: str, target: str, body: Optional[bytes] = None) -> Tuple[int, Any]:
         parts = urllib.parse.urlsplit(target)
@@ -208,7 +263,8 @@ class FakeCao:
         seg = [s for s in path.split("/") if s]
         if method == "GET":
             if seg == ["health"]:
-                return 200, {"status": "ok", "version": "2.5.4", "terminal_backend": "tmux"}
+                health = {"status": "ok", "version": "2.5.4", "terminal_backend": "tmux"}
+                return 200, {**health, **self.health_extra}
             if seg == ["sessions"]:
                 return 200, [self.sessions[n]["row"] for n in self.order]
             if len(seg) == 2 and seg[0] == "sessions":
@@ -222,8 +278,28 @@ class FakeCao:
             if len(seg) == 3 and seg[0] == "terminals" and seg[2] == "output":
                 if seg[1] not in self.terminals:
                     return 404, {"detail": "no such terminal"}
+                mode = query.get("mode", "full")
+                if mode == "screen":
+                    if not self.screen_mode:
+                        return 422, {
+                            "detail": [
+                                {
+                                    "loc": ["query", "mode"],
+                                    "msg": "value is not a valid enumeration member",
+                                }
+                            ]
+                        }
+                    if seg[1] in self.screen_outputs:
+                        text = self.screen_outputs[seg[1]]
+                    else:
+                        text = render_screen(
+                            self.outputs.get(
+                                seg[1], "line one\nAPPROVAL_REQUIRED: push to origin?\n"
+                            )
+                        )
+                    return 200, {"output": text, "mode": "screen"}
                 text = self.outputs.get(seg[1], "line one\nAPPROVAL_REQUIRED: push to origin?\n")
-                return 200, {"output": text, "mode": query.get("mode", "full")}
+                return 200, {"output": text, "mode": mode}
             if len(seg) == 4 and seg[0] == "terminals" and seg[2:] == ["inbox", "messages"]:
                 rows = list(self.inbox.get(seg[1], []))
                 if "sender_id" in query:
@@ -233,6 +309,29 @@ class FakeCao:
                 return 200, rows[: int(query.get("limit", "10"))]
             if seg == ["agents", "profiles"]:
                 return 200, self.profiles
+            if len(seg) == 4 and seg[:2] == ["agents", "profiles"] and seg[3] == "start-allowance":
+                # CAO after 2.8.0 (it says start_allowance_seconds on /health too); an older CAO
+                # has no such route. A profile it cannot load is a 400; any other, the server's.
+                if "start_allowance_seconds" not in self.health_extra:
+                    return 404, {"detail": "Not Found"}
+                name = urllib.parse.unquote(seg[2])
+                if name in self.unloadable_profiles:
+                    return 400, {"detail": f"Invalid agent profile: {name}"}
+                allowance = self.start_allowances.get(
+                    name, self.health_extra["start_allowance_seconds"]
+                )
+                init_timeout = self.profile_init_timeouts.get(name, 60)
+                return 200, {
+                    "provider_init_timeout": init_timeout,
+                    "start_allowance_seconds": allowance,
+                }
+            if len(seg) == 3 and seg[:2] == ["agents", "profiles"]:
+                name = urllib.parse.unquote(seg[2])  # as the server decodes a path parameter
+                if name in self.profile_details:
+                    return 200, {"name": name, **self.profile_details[name]}
+                if any(p["name"] == name for p in self.profiles):
+                    return 200, {"name": name}
+                return 404, {"detail": f"Agent profile not found: {name}"}
         if method == "POST":
             if len(seg) == 4 and seg[0] == "terminals" and seg[2:] == ["inbox", "messages"]:
                 if seg[1] not in self.terminals:
@@ -323,6 +422,29 @@ class _Resp:
         return None
 
 
+@dataclass(frozen=True)
+class WithHeaders:
+    """A ``FakeCao`` answer's payload with the response headers it is sent with (CAO's
+    ``X-CAO-Start-*`` headers of a failed ``POST /sessions``)."""
+
+    payload: Any
+    headers: Dict[str, str]
+
+
+def _unwrap(payload: Any) -> Tuple[Any, Dict[str, str]]:
+    if isinstance(payload, WithHeaders):
+        return payload.payload, dict(payload.headers)
+    return payload, {}
+
+
+def _message_headers(headers: Dict[str, str]) -> email.message.Message:
+    """``headers`` as ``urllib`` gives them on an ``HTTPError`` (case-insensitive ``get``)."""
+    msg = email.message.Message()
+    for name, value in headers.items():
+        msg[name] = value
+    return msg
+
+
 class FakeOpener:
     """Looks like ``urllib.request.OpenerDirector`` for the client, backed by ``FakeCao``."""
 
@@ -338,11 +460,14 @@ class FakeOpener:
             raise urllib.error.URLError(socket.timeout("timed out"))
         parts = urllib.parse.urlsplit(req.full_url)
         target = parts.path + (f"?{parts.query}" if parts.query else "")
-        status, payload = self.cao.handle(req.get_method(), target, req.data)
+        status, answer = self.cao.handle(req.get_method(), target, req.data)
+        payload, headers = _unwrap(answer)
         raw = json.dumps(payload).encode()
         if status >= 400:
             body = io.BytesIO(raw)
-            raise urllib.error.HTTPError(req.full_url, status, "err", {}, body)  # type: ignore[arg-type]
+            raise urllib.error.HTTPError(
+                req.full_url, status, "err", _message_headers(headers), body
+            )
         return _Resp(status, raw)
 
 
@@ -400,11 +525,14 @@ def serve_fake_cao(cao: FakeCao) -> Served:
                 return
             if cao.mode == "slow":
                 threading.Event().wait(1.5)
-            status, payload = cao.handle(self.command, self.path, body)
+            status, answer = cao.handle(self.command, self.path, body)
+            payload, headers = _unwrap(answer)
             raw = json.dumps(payload).encode()
             self.send_response(status)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(raw)))
+            for name, value in headers.items():
+                self.send_header(name, value)
             self.end_headers()
             self.wfile.write(raw)
 
@@ -445,8 +573,19 @@ def validate(schema_file: str, instance: Any, defn: Optional[str] = None) -> Non
 # What the Hermes host's answers add to the shared schemas, which are Kiro Crew's (its page types
 # are generated from them): api-contract.md, "Hermes only". ``validate_hermes`` checks a Hermes
 # answer against the shared schemas widened by exactly these.
-HERMES_ERROR_CODES = ("runtime_elsewhere", "result_unknown", "wrong_profile", "request_expired")
+HERMES_ERROR_CODES = (
+    "runtime_elsewhere",
+    "result_unknown",
+    "wrong_profile",
+    "request_expired",
+    "answer_in_terminal",
+)
 HERMES_STOP_OUTCOMES = ("unknown",)
+# the prompt reply's fields with option ``screen_prompts`` (``prompts.read_screen``)
+HERMES_PROMPT_FIELDS: Dict[str, Any] = {
+    "question": {"type": "string", "minLength": 1, "maxLength": 400},
+    "answer_in_terminal": {"enum": ["multi_select", "multi_question"]},
+}
 # the backend's clock as it answered (ms): on every RPC answer, and on the REST shelf route's
 # answers (the page's Start anyway mark; ``served.stamped``)
 HERMES_SERVED_AT = {"type": "integer", "minimum": 0}
@@ -461,6 +600,8 @@ def hermes_schemas() -> Dict[str, Any]:
     shelf = docs["shelf.schema.json"]
     for answer in (shelf, shelf["$defs"]["unchanged"]):
         answer["properties"]["served_at"] = dict(HERMES_SERVED_AT)
+    prompt = docs["actions.schema.json"]["$defs"]["PromptResponse"]
+    prompt["properties"].update({k: dict(v) for k, v in HERMES_PROMPT_FIELDS.items()})
     stop = docs["actions.schema.json"]["$defs"]["StopExecuteResponse"]
     stop["properties"]["results"]["items"]["properties"]["outcome"]["enum"] += list(
         HERMES_STOP_OUTCOMES
@@ -580,6 +721,11 @@ HERMES_OPTIONS = HostOptions(
     result_unknown=True,
     write_bounds=True,
     loopback_numbers=True,
+    connect_timeout_not_sent=True,
+    start_wait_from_cao=True,
+    start_error_reasons=True,
+    screen_prompts=True,
+    start_jobs=True,
 )
 
 
@@ -593,6 +739,8 @@ class ActionsRig:
         settings: Optional[Dict[str, Any]] = None,
         options: HostOptions = NO_OPTIONS,
     ) -> None:
+        """``options`` are the host's (``HostOptions``): the default is the Kiro Crew host's, and a
+        test of a Hermes-host behaviour passes ``HERMES_OPTIONS``."""
         self.cao = FakeCao(day)
         self.now = clock_of(day).timestamp()
         # the monotonic clock of the actions' own budgets, apart from the wall clock above

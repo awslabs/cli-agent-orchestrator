@@ -166,6 +166,39 @@ class TestTmuxBackendDelegation:
         backend.get_history("cao-test", "window-0", **{keyword: True})
         assert mock_client.get_history.call_args.kwargs[keyword] is True
 
+    def test_get_screen_is_the_visible_stripped_read_of_the_pane_input_reaches(
+        self, backend, mock_client
+    ):
+        """pr-review F7 on #2048: ``mode=screen`` is the rendered viewport only, escapes
+        stripped, nothing from scrollback; Copilot 5097499090: of the pane a paste reaches."""
+        mock_client.get_history.return_value = "  1. Red\n  2. Blue\n"
+        assert backend.get_screen("cao-test", "window-0") == "  1. Red\n  2. Blue\n"
+        mock_client.get_history.assert_called_once_with(
+            "cao-test",
+            "window-0",
+            tail_lines=None,
+            strip_escapes=True,
+            full_history=False,
+            visible_only=True,
+            join_wrapped=False,
+            input_pane=True,
+        )
+
+    def test_get_screen_refuses_when_input_reaches_another_pane(self, backend, mock_client):
+        """Copilot 5097499090: a person split the window and selected the other pane. The
+        client's ``input_pane`` read answers ``""`` (a blank screen is ``"\\n"``), and the
+        screen read raises, so no client validates a question whose answer goes elsewhere."""
+        mock_client.get_history.return_value = ""
+        with pytest.raises(TerminalBackendError, match="not the pane input reaches"):
+            backend.get_screen("cao-test", "window-0")
+        mock_client.get_history.return_value = "\n"
+        assert backend.get_screen("cao-test", "window-0") == "\n"
+
+    def test_get_screen_passes_a_failed_read_through(self, backend, mock_client):
+        mock_client.get_history.side_effect = TerminalBackendError("no pane")
+        with pytest.raises(TerminalBackendError, match="no pane"):
+            backend.get_screen("cao-test", "window-0")
+
     def test_get_history_delegates_visible_only(self, backend, mock_client):
         mock_client.get_history.return_value = "viewport text"
         result = backend.get_history("cao-test", "window-0", visible_only=True)

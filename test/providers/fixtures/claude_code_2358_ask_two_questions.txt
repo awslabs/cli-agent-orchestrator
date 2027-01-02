@@ -1,0 +1,50 @@
+
+ ▐▛███▛█   Claude Code v2.1.358
+▝▜██████▀  Opus 5.5 · Amazon Bedrock
+ ▝▝   ▝▝   ~/Documents/cao_test
+
+
+❯ Use the AskUserQuestion tool ONCE with TWO questions in the same call: 'Pick a colour' (options Red, Blue) and 'Pick a size' (options Small, Large). After I answer, reply with only my answers as colour/size, or NONE
+  for any not answered.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  Ask  Colour   Size   Submit
+
+  Pick a colour
+  ❯ 1. Red
+       Red
+    2. Blue
+       Blue
+    3. Type something else
+
+  ↑/↓ to navigate · ←/→ to switch · enter to select · esc to cancel

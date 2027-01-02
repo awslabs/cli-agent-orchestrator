@@ -12,6 +12,10 @@ from cli_agent_orchestrator.models.terminal import TerminalStatus
 from cli_agent_orchestrator.providers.base import BaseProvider
 from cli_agent_orchestrator.services.settings_service import get_server_settings
 from cli_agent_orchestrator.utils.agent_profiles import load_agent_profile
+from cli_agent_orchestrator.utils.start_failure import (
+    provider_not_ready_error,
+    shell_not_ready_error,
+)
 from cli_agent_orchestrator.utils.terminal import wait_for_shell, wait_until_status
 
 logger = logging.getLogger(__name__)
@@ -198,7 +202,9 @@ class HermesProvider(BaseProvider):
         """Initialize Hermes by starting the configured profile chat REPL."""
         init_timeout = get_server_settings()["provider_init_timeout"]
         if not await wait_for_shell(self.terminal_id, timeout=init_timeout):
-            raise TimeoutError(f"Shell initialization timed out after {init_timeout}s")
+            raise shell_not_ready_error(
+                f"Shell initialization timed out after {init_timeout}s", provider="hermes"
+            )
 
         command = self._build_hermes_command()
         get_backend().send_keys(self.session_name, self.window_name, command)
@@ -209,7 +215,11 @@ class HermesProvider(BaseProvider):
             timeout=120.0,
             polling_interval=1.0,
         ):
-            raise TimeoutError("Hermes initialization timed out after 120 seconds")
+            raise provider_not_ready_error(
+                "Hermes initialization timed out after 120 seconds",
+                provider="hermes",
+                follows_init_timeout=False,
+            )
 
         self._initialized = True
         return True

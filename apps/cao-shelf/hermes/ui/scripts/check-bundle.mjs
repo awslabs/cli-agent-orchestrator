@@ -2,7 +2,12 @@ import { readFileSync, statSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-const MAX = 120 * 1024
+// The bundle is not minified, so it can be read in review. The page holds every machine's
+// sections (#2040) and the Kiro Crew parity (#2048): 161,174 bytes (157.4 KiB) at #2048, over the
+// 120 KiB this limit was before. 176 KiB is the smallest round limit (a multiple of 16 KiB) that
+// leaves sensible headroom: 19,050 bytes, about 12 % of the bundle. 160 KiB would leave 2.6 KiB,
+// less than one feature. Raise it again only with a reason in the PR (CODEOWNERS owns this file).
+const MAX = 176 * 1024
 const ALLOWED = new Set(['react', 'react/jsx-runtime', 'react/jsx-dev-runtime', '@hermes/plugin-sdk'])
 
 // Every static module specifier: `import ... from 'x'`, `import 'x'`, `export * [as n] from 'x'` and

@@ -26,6 +26,11 @@ from abc import ABC, abstractmethod
 from typing import TYPE_CHECKING, Any, Dict, FrozenSet, List, Optional
 
 from cli_agent_orchestrator.models.terminal import TerminalStatus
+from cli_agent_orchestrator.utils.start_failure import (
+    InitTimeoutSettingName,
+    StartFailure,
+    StartReason,
+)
 
 if TYPE_CHECKING:
     from cli_agent_orchestrator.models.agent_profile import AgentProfile
@@ -68,7 +73,18 @@ class ProviderExitedError(RuntimeError):
     "alive, parked on a prompt, leave it running"; this terminal has nothing
     left to answer, so the deferred-init path tears it down like any other
     startup failure.
+
+    Its ``POST /sessions`` reason is ``provider_failed`` (the CLI could not be
+    started: it exited back to the shell), with the ``provider`` the raise site
+    names (Copilot 5116296663).
     """
+
+    def __init__(self, *args: object, provider: Optional[str] = None) -> None:
+        super().__init__(*args)
+        self.provider = provider
+
+    def start_failure(self) -> StartFailure:
+        return StartFailure(StartReason.PROVIDER_FAILED, provider=self.provider)
 
 
 class OutputExtractionRejected(OutputExtractionError):
@@ -940,6 +956,18 @@ class BaseProvider(ABC):
         if profile is not None and profile.provider_init_timeout is not None:
             return profile.provider_init_timeout
         return int(get_server_settings()["provider_init_timeout"])
+
+    @staticmethod
+    def init_timeout_setting_of(
+        profile: Optional["AgentProfile"] = None,
+    ) -> InitTimeoutSettingName:
+        """Which setting :meth:`get_init_timeout` reads for ``profile``: ``"profile"`` when the
+        profile declares its own ``provider_init_timeout``, else ``"server"``. A failed readiness
+        wait names it (the ``init_timeout_setting`` of ``provider_not_ready_error``), so a client tells
+        the user which of the two to raise."""
+        if profile is not None and profile.provider_init_timeout is not None:
+            return "profile"
+        return "server"
 
     def _translate_path(self, path: str, profile: Optional["AgentProfile"] = None) -> str:
         """Translate a host path to a container guest path using profile path_maps.

@@ -1,0 +1,50 @@
+
+ ▐▛███▛█   Claude Code v2.1.358
+▝▜██████▀  Opus 5.5 · Amazon Bedrock
+ ▝▝   ▝▝   ~/Documents/cao_test
+
+
+❯ Use the AskUserQuestion tool with multiSelect set to true to ask me one question, 'Pick toppings', with the options Cheese, Ham and Olives. After I answer, reply with only the toppings I picked, or NONE.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  Ask · Toppings
+
+  Pick toppings
+  ❯ 1. [ ] Cheese
+           Cheese topping
+    2. [ ] Ham
+           Ham topping
+    3. [ ] Olives
+           Olives topping
+    4. [ ] Type something else
+       Submit
+
+  ↑/↓ to navigate · space to toggle · esc to cancel

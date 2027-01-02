@@ -76,6 +76,10 @@ from cli_agent_orchestrator.services.settings_service import get_server_settings
 from cli_agent_orchestrator.utils.agent_profiles import load_agent_profile
 from cli_agent_orchestrator.utils.delegation import tools_exceeding
 from cli_agent_orchestrator.utils.ephemeral_names import routes_to_ephemeral_store
+from cli_agent_orchestrator.utils.start_failure import (
+    provider_not_ready_error,
+    shell_not_ready_error,
+)
 from cli_agent_orchestrator.utils.terminal import wait_for_shell, wait_until_status
 from cli_agent_orchestrator.utils.text import strip_terminal_escapes
 from cli_agent_orchestrator.utils.tool_mapping import kiro_v3_granted_mcp_servers
@@ -826,7 +830,9 @@ class KiroCliProvider(BaseProvider):
         # This ensures the terminal is ready before we send commands
         init_timeout = get_server_settings()["provider_init_timeout"]
         if not await wait_for_shell(self.terminal_id, timeout=init_timeout):
-            raise TimeoutError(f"Shell initialization timed out after {init_timeout}s")
+            raise shell_not_ready_error(
+                f"Shell initialization timed out after {init_timeout}s", provider="kiro_cli"
+            )
 
         # Capture the shell process name before launching kiro — used later to detect kiro exit
         self.shell_baseline = get_backend().get_pane_current_command(
@@ -893,9 +899,14 @@ class KiroCliProvider(BaseProvider):
             else await self._wait_ready_accepting_trust_dialog()
         )
         if not ready:
-            raise TimeoutError(
+            raise provider_not_ready_error(
                 "Kiro CLI initialization timed out waiting for the agent prompt "
-                f"(engine={self._engine.value}, profile={self._agent_profile!r})"
+                f"(engine={self._engine.value}, profile={self._agent_profile!r})",
+                provider="kiro_cli",
+                follows_init_timeout=True,
+                # the server's setting: kiro_cli does not read a profile's override (F4)
+                init_timeout=init_timeout,
+                init_timeout_setting="server",
             )
 
         # Step 4: the prompt being ready does not mean the requested agent is
@@ -944,6 +955,7 @@ class KiroCliProvider(BaseProvider):
         observed: List[str] = []
         plan_mode = False
         fallback: Optional[str] = None
+        fallback_cause: Optional[str] = None
         for attempt in range(IDENTITY_HEADER_READS):
             if attempt:
                 await asyncio.sleep(IDENTITY_HEADER_READ_INTERVAL_S)
@@ -951,12 +963,17 @@ class KiroCliProvider(BaseProvider):
             if view is None:
                 continue
             observed, plan_mode = view.agents, view.plan_mode
-            fallback = fallback or view.fallback
+            if fallback is None and view.fallback is not None:
+                fallback, fallback_cause = view.fallback, view.fallback_cause
             if identity_readable(observed) and not plan_mode:
                 break
         try:
             require_header_identity(
-                self._agent_profile, observed, plan_mode=plan_mode, fallback=fallback
+                self._agent_profile,
+                observed,
+                plan_mode=plan_mode,
+                fallback=fallback,
+                fallback_cause=fallback_cause,
             )
         except KiroAgentIdentityError as exc:
             logger.error(

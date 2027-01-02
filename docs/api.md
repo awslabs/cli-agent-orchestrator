@@ -41,6 +41,11 @@ unaffected.
   [Tool Restrictions](tool-restrictions.md#cross-provider-inheritance)).
   Its `instance_label` is the operator's name for this server
   (`CAO_INSTANCE_LABEL`, null when unset), which the web UI shows in its header.
+  `provider_init_timeout` is the init budget this server applies, and
+  `start_allowance_seconds` is how long a client should wait for `POST /sessions`
+  without a profile override of it (`utils/init_allowance.py` `init_allowance`, the
+  budget `cao launch` and the MCP servers wait; 430 s at the default 60 s). Releases after
+  CAO 2.8.0 report it; 2.8.0 and earlier do not.
 - `GET /.well-known/oauth-protected-resource` publishes OAuth protected
   resource metadata when applicable.
 
@@ -341,6 +346,15 @@ plain text.
   body: each one always carries `type` and `required`, and carries `default`,
   `description` and `enum` only when set, in declaration order. See
   [Workflow step params](agent-profile.md#workflow-step-params).
+- `GET /agents/profiles/{name}/start-allowance` returns
+  `{"provider_init_timeout": T, "start_allowance_seconds": N}` for a `POST /sessions`
+  of that profile: T is the larger of the server's `provider_init_timeout` and the
+  profile's own, and N is the client allowance at T (`utils/init_allowance.py`
+  `profile_start_allowance`). A profile that is not installed gives the server's
+  values; one that exists but cannot be loaded is a 400 (or a 500 for a read
+  error), never the server-only bound. Requires `cao:read`, `cao:write`, or
+  `cao:admin`. The CAO Shelf for Hermes sizes its Start wait from it. Releases
+  after CAO 2.8.0 have it.
 - `GET /agents/profiles/search` ranks installed, loadable profiles by capability
   using the same service as `cao profile find`.
 - `GET /agents/profiles/templates` lists public template metadata (`name` and
@@ -651,6 +665,41 @@ See [Skills](skills.md) for discovery, installation, and catalog behavior.
   Omitted, the launch is an operator launch and records the profile's declared
   ceiling. It is a client assertion under the shared bearer, like the other
   `caller_id`.
+- A failed `POST /sessions` that answers `400`, `424` or `500` says why in response headers;
+  the body is unchanged (`{"detail": "..."}`, and the `424` keeps its `terminal_id`).
+  `X-CAO-Start-Reason: <code>` is sent on each of those except two, which send no
+  `X-CAO-Start-*` header: the `400` for a `memory_pack` in the body (refused before any start
+  is tried) and an ephemeral-policy refusal (its own `400` or `500` whose `detail` names the
+  rule). The code is declared by the exception the
+  failure raised (`utils/start_failure.py`), never read from the text:
+  `name_taken` (a session with that name exists), `directory_missing` (the working directory
+  is missing, not a folder, blocked or cannot be expanded), `provider_invalid`,
+  `profile_missing` (the Kiro agent is not installed: CAO found no agent file, kiro-cli's
+  fallback notice says the agent was "not found", or kiro-cli started another agent and said
+  nothing else), `profile_not_loaded` (kiro-cli has the agent and did not load it: its notice
+  says the agent needs upgrading or has an invalid config, the screen shows several agents'
+  headers, or the session stayed in plan mode), `profile_refused` (a Kiro fallback agent), `identity_unconfirmed` (kiro-cli started, but its
+  header did not confirm the agent), `provider_failed` (the CLI could not be started: the Kiro
+  capability probe found no usable kiro-cli), `provider_not_ready` (the CLI started but did not
+  become ready in time), `shell_not_ready` (the terminal's shell did not, so the CLI was not
+  started) and `unknown`. The provider reasons add `X-CAO-Start-Provider: <provider type>` when
+  the raise site knows it, and `provider_not_ready` adds
+  `X-CAO-Start-Init-Timeout-Follows-Setting: true|false`: `true` when that provider's readiness
+  wait is `provider_init_timeout` (or a profile's override of it; a wait of
+  `max(floor, provider_init_timeout)` only while the setting is at least the floor), `false`
+  when it is a fixed number of seconds the setting does not change (a floor above the setting
+  included). With `true`, `X-CAO-Start-Init-Timeout-Seconds: <n>` is the value that wait read,
+  and `X-CAO-Start-Init-Timeout-Setting: server|profile` says where it came from: CAO's
+  `provider_init_timeout`, or the started profile's own. `cursor_cli`, `kiro_cli` and `omp`
+  read only CAO's, so they say `server` whatever the profile sets. A CLI that exited back to the
+  shell during startup (Codex, OpenCode) or whose own config refused it (Codex) is
+  `provider_failed`. The headers carry only these declared values, never exception text. A keyed replay's `424` (a create whose first try
+  failed to initialize) says the first try's reason; the `424` of
+  `POST /sessions/{session_name}/terminals` (and `:operator`) says it too. Other statuses send
+  none of these headers. New codes can be added: a client treats one it does not know as
+  `unknown`, and a response with no `X-CAO-Start-Reason` as `unknown`. Releases after CAO 2.8.0
+  send them; 2.8.0 and earlier do not. The headers are not in the CORS `expose_headers` list,
+  so a browser on another origin cannot read them; the web UI does not use them.
 - `POST /sessions`, `POST /sessions/{session_name}/terminals` and
   `POST /sessions/{session_name}/terminals:operator` accept an optional `engine` query
   parameter, and `POST /terminals/run-step` an optional `engine` body field: the Kiro
@@ -659,11 +708,24 @@ See [Skills](skills.md) for discovery, installation, and catalog behavior.
   sets one. Omitted, the profile's engine applies, else `v2`. An ephemeral Kiro helper
   runs on v3 only: an explicit `v2` is refused with `kiro_ephemeral_engine:v2`; omit
   the engine, or use `v3` (`kas`). See [Kiro v3 (preview)](kiro-cli.md#kiro-v3-preview).
-- `GET /terminals/{terminal_id}/output?mode=full` returns the StatusMonitor
-  rolling buffer (most recent `state_buffer_max` bytes of streamed output —
-  server setting, 32KB by default, see [Configuration](configuration.md)),
+- `GET /terminals/{terminal_id}/output?mode=full` (default) returns the
+  StatusMonitor rolling buffer (most recent `state_buffer_max` bytes of streamed
+  output — server setting, 32KB by default, see [Configuration](configuration.md)),
   not unbounded scrollback. Long sessions are truncated to the tail; use the
   on-disk terminal log for complete history.
+- `GET /terminals/{terminal_id}/output?mode=screen` returns the backend's
+  rendered current screen as plain text (no ANSI escapes), with trailing blank
+  lines stripped. It reads directly from the backend's visible viewport, never
+  from the StatusMonitor buffer — it is what the terminal is showing right now,
+  not a history. On tmux this is `capture-pane -S 0` (the visible pane, no
+  scrollback); on herdr CLI it is an approximation (the 50 most recent rendered
+  lines); on herdr app it is `terminal.read` with `lines=0` (screen only, plain
+  text). On the herdr backends a screen that could not be read answers 500
+  rather than an empty `output`. On tmux, a window whose active pane is not
+  its first (a person split it and selected the new pane) answers 500 too: the
+  screen read would not be of the pane `/input` types into. Takes the same read, write or admin scope as `mode=full`. Clients that
+  need to show the user what the terminal is displaying (e.g. the CAO Shelf
+  "Needs you" card) can use this mode.
 - `GET /terminals/{terminal_id}/answer-options` lists the quick replies CAO can
   send for the prompt a terminal is waiting on. It takes a read, write or admin
   scope. Unless the terminal's status is `waiting_user_answer` it returns

@@ -14,6 +14,10 @@ from cli_agent_orchestrator.clients.tmux import tmux_client
 from cli_agent_orchestrator.models.terminal import TerminalStatus
 from cli_agent_orchestrator.providers.base import BaseProvider
 from cli_agent_orchestrator.utils.agent_profiles import load_agent_profile
+from cli_agent_orchestrator.utils.start_failure import (
+    provider_not_ready_error,
+    shell_not_ready_error,
+)
 from cli_agent_orchestrator.utils.terminal import wait_for_shell, wait_until_status
 
 logger = logging.getLogger(__name__)
@@ -130,7 +134,9 @@ class NewCliProvider(BaseProvider):
         """Start the CLI tool in the tmux window."""
         # Wait for shell prompt
         if not wait_for_shell(tmux_client, self.session_name, self.window_name, timeout=10.0):
-            raise TimeoutError("Shell initialization timed out")
+            # a start failure declares its POST /sessions reason where it is raised
+            # (utils/start_failure.py; test_start_failure_raise_sites.py refuses a bare one)
+            raise shell_not_ready_error("Shell initialization timed out", provider="new_cli")
 
         # Build and send the launch command
         command = self._build_command()
@@ -146,7 +152,10 @@ class NewCliProvider(BaseProvider):
             timeout=30.0,
             polling_interval=1.0,
         ):
-            raise TimeoutError("CLI initialization timed out")
+            # a fixed 30 s wait: provider_init_timeout does not change it
+            raise provider_not_ready_error(
+                "CLI initialization timed out", provider="new_cli", follows_init_timeout=False
+            )
 
         self._initialized = True
         return True

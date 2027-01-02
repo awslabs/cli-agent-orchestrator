@@ -236,6 +236,13 @@ from cli_agent_orchestrator.utils.paths import (
     validate_working_directory,
 )
 from cli_agent_orchestrator.utils.skills import build_skill_catalog
+from cli_agent_orchestrator.utils.start_failure import (
+    UNKNOWN_START_FAILURE,
+    StartFailure,
+    StartReason,
+    declare,
+    start_failure_of,
+)
 from cli_agent_orchestrator.utils.terminal import (
     generate_session_name,
     generate_terminal_id,
@@ -776,13 +783,24 @@ class IdempotentCreateFailed(Exception):
 
     ``detail`` is the caller-facing message, kept as its own field so the 424
     reads exactly what was built for the caller rather than the exception's
-    string form.
+    string form. ``failure`` is the original's own start failure
+    (``utils/start_failure.py``), so the 424 says the same ``reason`` the first
+    try's answer said.
     """
 
-    def __init__(self, message: str, terminal_id: Optional[str] = None) -> None:
+    def __init__(
+        self,
+        message: str,
+        terminal_id: Optional[str] = None,
+        failure: StartFailure = UNKNOWN_START_FAILURE,
+    ) -> None:
         super().__init__(message)
         self.detail = message
         self.terminal_id = terminal_id
+        self.failure = failure
+
+    def start_failure(self) -> StartFailure:
+        return self.failure
 
 
 def _failed_replay_error(
@@ -798,21 +816,24 @@ def _failed_replay_error(
         f"terminal {terminal_id!r} for idempotency_key "
         f"{idempotency_key!r} failed to initialize: {error}"
     )
+    failure = start_failure_of(error)
     try:
         get_terminal(terminal_id)
     except ValueError:
-        return IdempotentCreateFailed(message)
+        return IdempotentCreateFailed(message, failure=failure)
     except TerminalRecordCorruptError as exc:
         # The row exists, so it was retained, but a DELETE reads it and fails too.
         return IdempotentCreateFailed(
             f"{message}; its terminal record was retained but cannot be deleted until it "
             f"is repaired: {exc}",
             terminal_id=terminal_id,
+            failure=failure,
         )
     return IdempotentCreateFailed(
         f"{message}; its terminal record was retained because provider cleanup was "
         "deferred: delete it using this terminal_id",
         terminal_id=terminal_id,
+        failure=failure,
     )
 
 
@@ -1442,12 +1463,17 @@ RAW_PANE_MARKERS = (_NO_RESPONSE, _PARTIAL_RESPONSE)
 class OutputMode(str, Enum):
     """Output mode for terminal history retrieval.
 
-    FULL: Returns complete terminal output (scrollback buffer)
+    FULL: Returns the StatusMonitor rolling buffer (most recent streamed
+        bytes), falling back to a backend pane capture when empty
     LAST: Returns only the last agent response (extracted by provider)
+    SCREEN: Returns the backend's rendered current screen as plain text
+        (visible viewport only, no scrollback, no ANSI escapes). Reads
+        directly from the backend, never from the StatusMonitor buffer.
     """
 
     FULL = "full"
     LAST = "last"
+    SCREEN = "screen"
 
 
 # Providers that accept a runtime skill_prompt kwarg and append it to the
@@ -4047,7 +4073,10 @@ async def _create_terminal_unguarded(
                 if new_session:
                     # Prevent duplicate sessions
                     if get_backend().session_exists(session_name):
-                        raise ValueError(f"Session '{session_name}' already exists")
+                        raise declare(
+                            ValueError(f"Session '{session_name}' already exists"),
+                            StartFailure(StartReason.NAME_TAKEN),
+                        )
 
                     _clear_stale_session_state(session_name)
 
@@ -8961,6 +8990,16 @@ def get_output(terminal_id: str, mode: OutputMode = OutputMode.FULL) -> str:
     on-disk ``{id}.log`` (LogWriter) or the delete-time ``{id}.scrollback``
     snapshot when complete history is required.
 
+    ``SCREEN`` mode returns the backend's rendered current screen as plain text.
+    It reads directly from the backend (``TerminalBackend.get_screen``: the
+    ``visible_only=True``, ``strip_escapes=True`` read, where a failed read
+    raises instead of returning ``""``), never from the StatusMonitor buffer. Trailing
+    blank lines are dropped; leading and inner layout is preserved. On tmux
+    this is the exact visible pane; on herdr CLI it is an approximation (the
+    50 most recent rendered lines); on herdr app it is ``terminal.read`` with
+    ``lines=0`` (screen only). Clients that need what the terminal is showing
+    right now (e.g. a Shelf "Needs you" card) can use this mode.
+
     For ``LAST`` mode, if the provider declares ``extraction_retries > 0``,
     retries extraction with 10 s delays between attempts.  This handles
     TUI-based providers (e.g. Antigravity CLI's renderer) whose notification
@@ -8987,6 +9026,15 @@ def get_output(terminal_id: str, mode: OutputMode = OutputMode.FULL) -> str:
         metadata = get_terminal_metadata(terminal_id)
         if not metadata:
             raise ValueError(f"Terminal '{terminal_id}' not found")
+
+        if mode == OutputMode.SCREEN:
+            # get_screen, not get_history: a read the backend could not make
+            # raises (a 500 at the API) instead of reading as an empty screen.
+            screen = get_backend().get_screen(metadata["tmux_session"], metadata["tmux_window"])
+            lines = screen.split("\n")
+            while lines and not lines[-1].strip():
+                lines.pop()
+            return "\n".join(lines)
 
         # Get output from StatusMonitor buffer (instant, no tmux call)
         full_output = status_monitor.get_buffer(terminal_id)

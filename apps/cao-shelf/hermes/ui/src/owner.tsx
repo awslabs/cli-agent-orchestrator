@@ -2,7 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import type { ShelfApi } from 'shelf-core-ui/api'
 import { MACHINE_TEXT, machineNotice } from './shared/machines'
 import { loadTiers, TIER_KEY, type TierKey, type TierVisibility } from 'shelf-core-ui/logic/shelf'
-import type { Session, ShelfResponse } from 'shelf-core-ui/types'
+import type { Session, ShelfResponse, StopPlan } from 'shelf-core-ui/types'
 import { messageOf } from './api'
 import { ShelfContext } from './context'
 import { routeKey } from './machines'
@@ -16,9 +16,17 @@ export interface StopRequest {
   key: string
   label: string
   api: ShelfApi
-  session: Session
+  /** The session a card's Stop is for; null for a machine's Clean up stale (Copilot 5097499118). */
+  session: Session | null
   /** Why its Stop is off once its route is not on the page (default: not reachable). */
   gone?: string
+  /** Reads that route's shelf again (the dialog does after a stop). */
+  refresh?: () => void
+  /** The dialog opens at once and reads its own plan ("Making the list..."), as the Kiro Crew
+   *  page's does: a page without the multi-machine door, whose kind cannot change, and the
+   *  one-machine page's Clean up stale. Still held here (Copilot 5097499156): the refresh after a
+   *  stop that removes the session's card does not unmount the dialog. */
+  inDialog?: boolean
 }
 
 /** The page's one Stop operation, from the moment Stop is pressed: its plan is null while it is
@@ -27,7 +35,7 @@ export interface StopRequest {
  *  replaces it before it ends. */
 export interface StopOperation extends StopRequest {
   id: number
-  plan: Record<string, unknown> | null
+  plan: StopPlan | null
 }
 
 /** What the page owner holds. It is mounted around the page and never unmounts while the page is
@@ -128,6 +136,8 @@ export interface StopScope {
   key: string
   label: string
   gone?: string
+  /** Its Stops open their dialog at once (`StopRequest.inDialog`). */
+  inDialog?: boolean
 }
 
 export const StopScopeContext = createContext<StopScope | null>(null)
@@ -350,9 +360,10 @@ export function PageOwner({ children }: { children: ReactNode }) {
     if (current.current) return false
     const op: StopOperation = { ...req, id: ++ops.current, plan: null }
     setOp(op)
-    req.api.stopPlan({ scope: 'named', sessions: [req.session.name] })
+    if (req.inDialog) return true
+    req.api.stopPlan(req.session ? { scope: 'named', sessions: [req.session.name] } : { scope: 'stale' })
       .then(res => {
-        if (current.current?.id === op.id) setOp({ ...op, plan: res as unknown as Record<string, unknown> })
+        if (current.current?.id === op.id) setOp({ ...op, plan: res })
       })
       .catch(err => {
         if (current.current?.id !== op.id) return
@@ -372,7 +383,7 @@ export function PageOwner({ children }: { children: ReactNode }) {
     holding: holds > 0,
     hold,
     beginStop,
-    stopping: stop === null ? null : stop.plan === null ? 'planning' : 'open',
+    stopping: stop === null ? null : stop.plan === null && !stop.inDialog ? 'planning' : 'open',
     tiers,
     toggleTier,
     panels,
@@ -390,14 +401,15 @@ export function PageOwner({ children }: { children: ReactNode }) {
   // the Stop dialog's own context: the route's adapter it opened with, and nothing that follows
   // the section (the dialog reads only `api`; its Stop button follows `reasons` below)
   const stopApi = stop?.api ?? null
+  const stopRefresh = stop?.refresh
   const stopCtx = useMemo(() => (stopApi ? {
     api: stopApi,
     disabledReason: null,
     reasonId: undefined,
     announce: setNotice,
-    refresh: () => {},
+    refresh: stopRefresh ?? (() => {}),
     now: new Date().toISOString(),
-  } : null), [stopApi])
+  } : null), [stopApi, stopRefresh])
   const stopLabel = stop?.label ?? ''
   const stopNotice = useCallback((msg: string) => setNotice(stopLabel ? machineNotice(stopLabel, msg) : msg), [stopLabel])
 
@@ -406,13 +418,13 @@ export function PageOwner({ children }: { children: ReactNode }) {
       {children}
       {/* a plan still being read: the operation shows, and Cancel ends it (its late answer is
           dropped by the operation id). It does not hold the page kind: the plan comes to the owner. */}
-      {stop && !stop.plan ? <StopPlanning key={stop.id} session={stop.session} onCancel={closeStop} /> : null}
-      {stop && stop.plan && stopCtx ? (
+      {stop && !stop.plan && !stop.inDialog ? <StopPlanning key={stop.id} session={stop.session} onCancel={closeStop} /> : null}
+      {stop && (stop.plan || stop.inDialog) && stopCtx ? (
         <ShelfContext.Provider value={stopCtx}>
           <StopDialog
             key={stop.id}
-            session={stop.session}
-            plan={stop.plan}
+            target={stop.session ? { scope: 'named', name: stop.session.name } : { scope: 'stale' }}
+            plan={stop.plan ?? undefined}
             off={reasonOf(reasons, stop.key, stop.gone)}
             onClose={closeStop}
             onNotice={stopNotice}

@@ -45,6 +45,17 @@ from cli_agent_orchestrator.utils.mcp_resolution import (
     launches_bundled_cao_server,
     resolve_mcp_server_config,
 )
+from cli_agent_orchestrator.utils.start_failure import (
+    StartFailure,
+    StartReason,
+    declare,
+    provider_not_ready_error,
+    shell_not_ready_error,
+)
+
+# A codex that rejected its own config (its error text on the pane) or exited back to the shell
+# during startup did not start (Copilot 5116296663).
+_CODEX_DID_NOT_START = StartFailure(StartReason.PROVIDER_FAILED, provider="codex")
 from cli_agent_orchestrator.utils.terminal import wait_for_shell, wait_until_status
 from cli_agent_orchestrator.utils.text import strip_terminal_escapes
 
@@ -2621,9 +2632,14 @@ class CodexProvider(BaseProvider):
         # wins over the server default. Read straight from settings, as this used
         # to be, a containerized profile that declared 180 got 60 in
         # wait_for_shell, the startup-prompt handler and the readiness wait alike.
-        init_timeout = self.get_init_timeout(self._try_load_profile())
+        profile = self._try_load_profile()
+        init_timeout = self.get_init_timeout(profile)
+        # the setting init_timeout came from: each startup failure below names it
+        init_setting = self.init_timeout_setting_of(profile)
         if not await wait_for_shell(self.terminal_id, timeout=init_timeout):
-            raise TimeoutError(f"Shell initialization timed out after {init_timeout}s")
+            raise shell_not_ready_error(
+                f"Shell initialization timed out after {init_timeout}s", provider="codex"
+            )
 
         # Capture the shell process name before launching codex — used later to
         # detect when codex has exited and the pane is back to a bare shell.
@@ -2686,9 +2702,14 @@ class CodexProvider(BaseProvider):
             # accept it as WAITING_USER_ANSWER -- a status meant for the login
             # menu -- would report a successful initialisation that every
             # assign/handoff is then refused into (round-5 review of #731).
-            raise TimeoutError(
+            # its handler's cap is init_timeout (Copilot 5116296663: it was a bare TimeoutError)
+            raise provider_not_ready_error(
                 f"Codex startup prompt could not be dismissed within {init_timeout}s: "
-                "a trust or update dialog is still on screen"
+                "a trust or update dialog is still on screen",
+                provider="codex",
+                follows_init_timeout=True,
+                init_timeout=init_timeout,
+                init_timeout_setting=init_setting,
             )
         if outcome == "unresolved":
             # The handler ran to its cap having seen neither a prompt nor a
@@ -2699,7 +2720,7 @@ class CodexProvider(BaseProvider):
             # poll during startup so the happy path reads no extra frames.
             config_error = await self._find_startup_config_error()
             if config_error:
-                raise ProviderError(config_error)
+                raise declare(ProviderError(config_error), _CODEX_DID_NOT_START)
 
         # WAITING_USER_ANSWER is included here specifically for the first-run login/auth
         # menu (see LOGIN_MENU_PATTERN's own comment) — an account with no credentials
@@ -2738,11 +2759,17 @@ class CodexProvider(BaseProvider):
             # text is what the operator needs, not the elapsed seconds (#967).
             config_error = await self._find_startup_config_error()
             if config_error:
-                raise ProviderError(config_error)
+                raise declare(ProviderError(config_error), _CODEX_DID_NOT_START)
             # Interpolated, not the old hard-coded "60 seconds": the bound is
             # ``provider_init_timeout``, so an operator who changed it was told
             # a number the code never used.
-            raise TimeoutError(f"Codex initialization timed out after {init_timeout}s")
+            raise provider_not_ready_error(
+                f"Codex initialization timed out after {init_timeout}s",
+                provider="codex",
+                follows_init_timeout=True,
+                init_timeout=init_timeout,
+                init_timeout_setting=init_setting,
+            )
 
         # WAITING_USER_ANSWER satisfied the wait; only the login menu is entitled
         # to. A trust/update dialog that appeared after the handler returned (or
@@ -2759,9 +2786,14 @@ class CodexProvider(BaseProvider):
             await asyncio.sleep(0.5)
             startup_state = await self._current_startup_state()
         if startup_state in ("trust", "update", "transitional"):
-            raise TimeoutError(
+            # the dialog outlived the handler and the readiness wait, both bounded by init_timeout
+            raise provider_not_ready_error(
                 f"Codex initialization ended with a startup dialog on screen ({startup_state}); "
-                "it was not dismissed within the init window"
+                "it was not dismissed within the init window",
+                provider="codex",
+                follows_init_timeout=True,
+                init_timeout=init_timeout,
+                init_timeout_setting=init_setting,
             )
 
         # The completion footer marks the end of a turn only on a release that
@@ -2828,7 +2860,8 @@ class CodexProvider(BaseProvider):
         )
         raise ProviderExitedError(
             f"Codex exited during startup; the pane is back at the shell "
-            f"({self.shell_baseline}). Nothing was delivered. Pane tail: {tail}"
+            f"({self.shell_baseline}). Nothing was delivered. Pane tail: {tail}",
+            provider="codex",
         )
 
     def get_status(self, output: str) -> TerminalStatus:

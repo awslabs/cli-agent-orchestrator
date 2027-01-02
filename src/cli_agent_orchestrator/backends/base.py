@@ -434,6 +434,20 @@ class TerminalBackend(ABC):
         """
         ...
 
+    def get_screen(self, session_name: str, window_name: str) -> str:
+        """The rendered current screen as plain text, for ``GET .../output?mode=screen``.
+
+        The same read as ``get_history(visible_only=True, strip_escapes=True)``.
+        A backend whose ``get_history`` returns ``""`` for a read it could not
+        make overrides this to raise instead (both herdr backends do), so
+        ``mode=screen`` does not serve a failed read as an empty screen.
+        ``get_history`` keeps its own failure behaviour for every other caller.
+
+        Raises:
+            TerminalBackendError: The backend could not read the screen.
+        """
+        return self.get_history(session_name, window_name, visible_only=True, strip_escapes=True)
+
     @property
     @abstractmethod
     def max_history_lines(self) -> int:

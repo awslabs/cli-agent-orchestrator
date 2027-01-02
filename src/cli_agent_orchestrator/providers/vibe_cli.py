@@ -37,6 +37,10 @@ from cli_agent_orchestrator.utils.mcp_resolution import (
     forward_terminal_identity,
     resolve_mcp_server_config,
 )
+from cli_agent_orchestrator.utils.start_failure import (
+    provider_not_ready_error,
+    shell_not_ready_error,
+)
 from cli_agent_orchestrator.utils.terminal import wait_for_shell, wait_until_status
 from cli_agent_orchestrator.utils.tool_mapping import tool_constraint_instruction
 
@@ -292,7 +296,9 @@ class VibeCliProvider(BaseProvider):
         timeout = self.get_init_timeout(profile)
         deadline = time.monotonic() + timeout
         if not await wait_for_shell(self.terminal_id, timeout=timeout):
-            raise TimeoutError(f"Shell initialization timed out after {timeout}s")
+            raise shell_not_ready_error(
+                f"Shell initialization timed out after {timeout}s", provider="vibe"
+            )
         backend = get_backend()
         self.shell_baseline = backend.get_pane_current_command(self.session_name, self.window_name)
         command = self._build_command()
@@ -304,14 +310,26 @@ class VibeCliProvider(BaseProvider):
         backend.send_keys(self.session_name, self.window_name, command)
         remaining = max(1.0, deadline - time.monotonic())
         if not await wait_until_status(self.terminal_id, {TerminalStatus.IDLE}, timeout=remaining):
-            raise TimeoutError(f"Vibe initialization timed out after {timeout}s")
+            raise provider_not_ready_error(
+                f"Vibe initialization timed out after {timeout}s",
+                provider="vibe",
+                follows_init_timeout=True,
+                init_timeout=timeout,
+                init_timeout_setting=self.init_timeout_setting_of(profile),
+            )
         if self._expected_mcp_servers:
             missing = await self._wait_for_mcp_servers(
                 mcp_baseline, max(0.0, deadline - time.monotonic())
             )
             if missing:
-                raise TimeoutError(
-                    f"Vibe MCP servers failed to register after {timeout}s: {', '.join(missing)}"
+                # the same deadline as the readiness wait (Copilot 5116296680: it was a bare
+                # TimeoutError, so a client read it as unknown)
+                raise provider_not_ready_error(
+                    f"Vibe MCP servers failed to register after {timeout}s: {', '.join(missing)}",
+                    provider="vibe",
+                    follows_init_timeout=True,
+                    init_timeout=timeout,
+                    init_timeout_setting=self.init_timeout_setting_of(profile),
                 )
         if self._plugin_mcp_servers:
             missing = await asyncio.to_thread(

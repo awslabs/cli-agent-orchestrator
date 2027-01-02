@@ -39,6 +39,10 @@ from cli_agent_orchestrator.utils.mcp_resolution import (
     forward_terminal_identity,
     resolve_mcp_server_config,
 )
+from cli_agent_orchestrator.utils.start_failure import (
+    provider_not_ready_error,
+    shell_not_ready_error,
+)
 from cli_agent_orchestrator.utils.stop_hook import stop_hook_settings
 from cli_agent_orchestrator.utils.terminal import wait_for_shell, wait_until_status
 from cli_agent_orchestrator.utils.text import plain_screen_text, strip_terminal_escapes
@@ -2041,7 +2045,9 @@ class ClaudeCodeProvider(BaseProvider):
 
         # Wait for shell prompt to appear in the tmux window
         if not await wait_for_shell(self.terminal_id, timeout=init_timeout):
-            raise TimeoutError(f"Shell initialization timed out after {init_timeout}s")
+            raise shell_not_ready_error(
+                f"Shell initialization timed out after {init_timeout}s", provider="claude_code"
+            )
 
         # #1277: remember which process is the shell, so a busy start can be
         # told apart from a pane whose ``claude`` exited (see
@@ -2126,7 +2132,13 @@ class ClaudeCodeProvider(BaseProvider):
             # UNKNOWN status that answer_user_prompt would hard-refuse to touch (it only accepts
             # WAITING_USER_ANSWER) and that no watchdog reaps.
             if not await asyncio.to_thread(self._busy_with_evidence_of_real_work):
-                raise TimeoutError(f"Claude Code initialization timed out after {init_timeout}s")
+                raise provider_not_ready_error(
+                    f"Claude Code initialization timed out after {init_timeout}s",
+                    provider="claude_code",
+                    follows_init_timeout=True,
+                    init_timeout=init_timeout,
+                    init_timeout_setting=self.init_timeout_setting_of(profile),
+                )
             # #1277: the supervisor is up and running a turn somebody started in
             # its pane. Failing init here tore its session down, workers and all.
             # The deadline is not extended: this is one read at the same deadline.

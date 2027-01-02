@@ -47,13 +47,18 @@ if str(_BACKEND) not in sys.path:
     sys.path.insert(0, str(_BACKEND))
 
 from cao_shelf import served  # noqa: E402
-from cao_shelf.actions import Actions, CaoWriter  # noqa: E402
+from cao_shelf.actions import (  # noqa: E402
+    Actions,
+    CaoWriter,
+    check_start_timeout_request,
+    check_told_wait,
+)
 from cao_shelf.cao import CaoClient  # noqa: E402
 from cao_shelf.config import ConfigStore  # noqa: E402
 from cao_shelf.errors import ShelfError  # noqa: E402
 from cao_shelf.ledger import Ledger  # noqa: E402
 from cao_shelf.options import HostOptions  # noqa: E402
-from cao_shelf.poller import Poller  # noqa: E402
+from cao_shelf.poller import Poller, restart_revision_base  # noqa: E402
 from cao_shelf.validation import check_name, check_terminal_id  # noqa: E402
 
 router = APIRouter()
@@ -67,6 +72,11 @@ OPTIONS = HostOptions(
     result_unknown=True,
     write_bounds=True,
     loopback_numbers=True,
+    connect_timeout_not_sent=True,
+    start_wait_from_cao=True,
+    start_error_reasons=True,
+    screen_prompts=True,
+    start_jobs=True,
 )
 
 # One runtime per data directory, in one process. Hermes runs another profile's REST routes in that
@@ -112,7 +122,12 @@ def _data_dir() -> Path:
 
 def _writer(url: str, observer: Any) -> CaoWriter:
     """A CAO writer whose checks of a deadline are on this host's deadline clock."""
-    writer = CaoWriter(url, observer=observer, loopback_numbers=OPTIONS.loopback_numbers)
+    writer = CaoWriter(
+        url,
+        observer=observer,
+        loopback_numbers=OPTIONS.loopback_numbers,
+        connect_timeout_not_sent=OPTIONS.connect_timeout_not_sent,
+    )
     writer.monotonic = served.monotonic
     return writer
 
@@ -122,11 +137,19 @@ def _build(data: Path) -> tuple:
     numbers = OPTIONS.loopback_numbers
     config = ConfigStore(data / "config.json", once=numbers)
     ledger = Ledger(data / "ledger.json", enabled=bool(config.get()["persist_history"]))
+    # This host turns on the shelf-core behaviours the Kiro Crew host leaves off (OPTIONS), and
+    # revisions that a backend restart cannot reuse (revision_base).
     poller = Poller(
-        lambda url, obs: CaoClient(url, observer=obs, loopback_numbers=numbers),
+        lambda url, obs: CaoClient(
+            url,
+            observer=obs,
+            loopback_numbers=numbers,
+            connect_timeout_not_sent=OPTIONS.connect_timeout_not_sent,
+        ),
         config.get,
         ledger,
         options=OPTIONS,
+        revision_base=restart_revision_base(),
     )
     # a write's deadlines are on one clock that counts a system suspend, the one of its expiry
     # (``served.monotonic``): the actions' checks, and the CAO writer's connect and send checks
@@ -168,6 +191,7 @@ def reset_runtime_for_tests() -> None:
         built = list(_runtimes.RUNTIMES.values())
     for each in built:
         each[2].stop()
+        each[3].forget_start_jobs()
     _runtimes.release_for_tests()
 
 
@@ -322,6 +346,18 @@ def profiles() -> Dict[str, Any]:
     return runtime()[3].profiles()
 
 
+@router.get("/profiles/{name}/start-timeout")
+@_guard
+def profile_start_timeout(name: str, idempotency_key: Optional[str] = None) -> Dict[str, Any]:
+    """The Start wait for one profile, from CAO's own allowance: the page asks right before a
+    Start, with the dialog's ``idempotency_key``, and that Start waits exactly this long, so the
+    page (which waits longer) never gives up first. An error when CAO's allowance cannot be read;
+    the page then does not send the Start."""
+    # checked before runtime(), so a bad name or key never builds the runtime or starts its poller
+    check_start_timeout_request(name, idempotency_key)
+    return runtime()[3].profile_start_timeout(name, idempotency_key)
+
+
 @router.get("/history")
 @_guard
 def history_all() -> Dict[str, Any]:
@@ -362,7 +398,11 @@ async def answer(terminal_id: str, request: Request) -> Any:
 
 @router.post("/sessions", status_code=201)
 async def start(request: Request) -> Any:
-    return await _write(request, lambda body: runtime()[3].start(body))
+    # the wait the page was told (its lookup), carried with the Start (Copilot 5097499269)
+    told = request.query_params.get("start_timeout_seconds")
+    return await _write(
+        request, lambda body: runtime()[3].start(body, told_wait=check_told_wait(told))
+    )
 
 
 @router.post("/stop/plan")

@@ -11,8 +11,9 @@ import { makeRpcApi, restOnly, withRestFallback } from '../rpc'
 import { onMachine, startHeld, useStarts } from '../starts'
 import { MachineSection, type SectionSummary } from './MachineSection'
 import { type StartMachine, StartDialog } from './StartDialog'
+import { HERMES_CSS } from '../styles'
 
-const PAGE = 'flex h-full flex-col gap-3 overflow-auto p-4 text-sm text-(--ui-text-primary)'
+const PAGE = 'cs-root flex h-full flex-col gap-3 overflow-auto p-4 text-sm text-(--ui-text-primary)'
 
 /** The page until the first read of the machines answers. It reads nothing over
  *  `pluginCtx.rest()`, so the page does not change kind under the user. */
@@ -33,7 +34,6 @@ export function MachinesPage({ machines, timer, readAgain }: { machines: HostMac
   // has not reported yet is not startable): both outlive this page and its sections
   const { notice, announce, reasons, report, onRoster } = useOwner()
   useStarts()
-  const rest = useMemo(() => makeApi(getCtx().rest), [])
   // the adapters of the last render, by machine, route and door
   const [kept] = useState(() => new Map<string, ShelfApi>())
   // each section's NEEDS YOU count and its "needs you" sentence, by route
@@ -66,7 +66,9 @@ export function MachinesPage({ machines, timer, readAgain }: { machines: HostMac
   // current roster have one: a machine that left has no section, no poll and no Start choice.
   // A REST fallback goes there only while the page owner's roster has that route ready
   // (`onRoster`, asked at each call: also for a Stop kept after a switch of page kind) and the
-  // focus is on it (`restTargets`). Its Starts and reads are the machine's (`onMachine`).
+  // focus is on it (`restTargets`), asked again right before each request (Copilot on f4a3beec: a
+  // Start asks its wait first, and the focus can move before its POST). Its Starts and reads are the
+  // machine's (`onMachine`).
   const apis = useMemo(() => {
     const host = getHost()
     const next = new Map<string, ShelfApi>()
@@ -77,15 +79,20 @@ export function MachinesPage({ machines, timer, readAgain }: { machines: HostMac
       const route = m.route
       const door = `${key}\n${m.door ?? 'gateway'}`
       const reaches = () => onRoster(key) && restTargets(getHost(), route)
-      next.set(door, kept.get(door) ?? onMachine(m.door === 'rest'
-        ? restOnly(rest, reaches)
-        : withRestFallback(makeRpcApi(routeRequest(host, route), route.targetProfile), rest, reaches), route.connectionId))
+      const refusal = m.door === 'rest' ? MACHINE_TEXT.otherProfile : MACHINE_TEXT.routeMoved
+      const make = () => {
+        const rest = makeApi(getCtx().rest, () => (reaches() ? null : refusal))
+        return onMachine(m.door === 'rest'
+          ? restOnly(rest, reaches)
+          : withRestFallback(makeRpcApi(routeRequest(host, route), route.targetProfile), rest, reaches), route.connectionId)
+      }
+      next.set(door, kept.get(door) ?? make())
       byKey.set(key, next.get(door)!)
     }
     kept.clear()
     next.forEach((api, door) => kept.set(door, api))
     return byKey
-  }, [machines, kept, rest, onRoster])
+  }, [machines, kept, onRoster])
 
   const choices: StartMachine[] = machines.flatMap(m => {
     const key = routeKey(m)
@@ -119,6 +126,7 @@ export function MachinesPage({ machines, timer, readAgain }: { machines: HostMac
 
   return (
     <div className={PAGE}>
+      <style data-cao-shelf="">{HERMES_CSS}</style>
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-2 text-base font-medium">
           CAO Shelf

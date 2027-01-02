@@ -72,6 +72,10 @@ from cli_agent_orchestrator.providers.qwen_output import QwenOutput
 from cli_agent_orchestrator.services.settings_service import get_server_settings
 from cli_agent_orchestrator.utils.agent_profiles import load_agent_profile
 from cli_agent_orchestrator.utils.mcp_resolution import forward_terminal_identity
+from cli_agent_orchestrator.utils.start_failure import (
+    provider_not_ready_error,
+    shell_not_ready_error,
+)
 from cli_agent_orchestrator.utils.terminal import wait_for_shell, wait_until_status
 from cli_agent_orchestrator.utils.text import strip_terminal_escapes
 
@@ -411,8 +415,9 @@ class QwenCliProvider(BaseProvider):
             TimeoutError: If the shell or qwen initialization times out.
         """
         if not await wait_for_shell(self.terminal_id, timeout=SHELL_WAIT_TIMEOUT_S):
-            raise TimeoutError(
-                f"Shell initialization timed out after {SHELL_WAIT_TIMEOUT_S:g} seconds"
+            raise shell_not_ready_error(
+                f"Shell initialization timed out after {SHELL_WAIT_TIMEOUT_S:g} seconds",
+                provider="qwen_cli",
             )
 
         try:
@@ -438,7 +443,8 @@ class QwenCliProvider(BaseProvider):
         # OpenAI-compatible credentials in the environment qwen skips the auth
         # dialog and lands directly on the input prompt, but a fresh install may
         # still show a theme picker or a folder-trust gate that blocks IDLE.
-        ready_timeout = max(READY_TIMEOUT_S, self.get_init_timeout(self._launch_profile))
+        init_timeout = self.get_init_timeout(self._launch_profile)
+        ready_timeout = max(READY_TIMEOUT_S, init_timeout)
         await self._handle_startup_dialog(outer_timeout=ready_timeout)
 
         # qwen startup + first MCP connection (cao-mcp-server is fetched via uvx
@@ -448,8 +454,13 @@ class QwenCliProvider(BaseProvider):
             {TerminalStatus.IDLE, TerminalStatus.COMPLETED},
             timeout=ready_timeout,
         ):
-            raise TimeoutError(
-                f"Qwen Code initialization timed out after {ready_timeout:g} seconds"
+            raise provider_not_ready_error(
+                f"Qwen Code initialization timed out after {ready_timeout:g} seconds",
+                provider="qwen_cli",
+                # below the floor the wait was the floor: the setting did not set it (F5)
+                follows_init_timeout=init_timeout >= READY_TIMEOUT_S,
+                init_timeout=init_timeout,
+                init_timeout_setting=self.init_timeout_setting_of(self._launch_profile),
             )
 
         self._initialized = True

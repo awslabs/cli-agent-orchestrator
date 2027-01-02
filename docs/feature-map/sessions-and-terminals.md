@@ -23,6 +23,21 @@ Code citations in this entry were checked against commit
   `GET /terminals/{terminal_id}`, `GET /terminals/{terminal_id}/output`,
   `POST /terminals/{terminal_id}/input`, `POST /terminals/{terminal_id}/exit`, and
   `DELETE /terminals/{terminal_id}`.
+- **Why a start failed** (`utils/start_failure.py`): a `POST /sessions` that answers 400, 424
+  or 500 (but not the `memory_pack` or ephemeral-policy refusal) sends an
+  `X-CAO-Start-Reason` header (`name_taken`, `directory_missing`, `provider_invalid`,
+  `profile_missing`, `profile_not_loaded`, `profile_refused`, `identity_unconfirmed`,
+  `provider_failed`,
+  `provider_not_ready`, `shell_not_ready`, `unknown`), with
+  `X-CAO-Start-Provider` and, for `provider_not_ready`,
+  `X-CAO-Start-Init-Timeout-Follows-Setting: true|false`, and with `true`
+  `X-CAO-Start-Init-Timeout-Seconds` (the value the wait read) and
+  `X-CAO-Start-Init-Timeout-Setting: server|profile` (whose value it was). A CLI that exited
+  during startup (`ProviderExitedError`) is `provider_failed`. The body is unchanged (FastAPI's
+  `HTTPException` `{"detail": ...}`; the 424 keeps `terminal_id`). The raise site's exception
+  class declares the reason (`declare(...)` on a builtin exception, or a `start_failure()`
+  method); the API never reads the text, and the exception's type and text are unchanged. See
+  [api.md](../api.md).
 - **Terminal lifecycle and snapshots** ([terminal-lifecycle.md](../terminal-lifecycle.md)):
   clean deletion writes `<terminal_id>.scrollback` and `<terminal_id>.snapshot.json`
   under `$CAO_HOME_DIR/logs/terminal/` before killing the pane.
@@ -109,6 +124,18 @@ curl -s "http://127.0.0.1:19889/terminals/b6ae9fc2/output?mode=last" | python3 -
 }
 ```
 
+Start a second session with the same name to see a refused start's reason header (CAO
+releases after 2.8.0):
+
+```bash
+curl -s -i -X POST "http://127.0.0.1:19889/sessions?agent_profile=developer&provider=mock_cli&session_name=cao-71da26a0" | grep -iE '^HTTP|^x-cao-start|^\{'
+```
+```
+HTTP/1.1 400 Bad Request
+x-cao-start-reason: name_taken
+{"detail":"Session 'cao-71da26a0' already exists"}
+```
+
 ```bash
 cao session send cao-71da26a0 "follow up"
 cao shutdown --session cao-71da26a0
@@ -184,3 +211,27 @@ follow up
   **Fix:** Only use `cao terminal restore` when a terminal was deleted inside a still-live
   session; after session shutdown, read `$CAO_HOME_DIR/logs/terminal/<id>.scrollback`
   directly.
+- **Symptom:** A client reads no `reason` on a refused `POST /sessions`.
+  **Cause:** The reason is the `X-CAO-Start-Reason` response header, never a body field (the
+  body is exactly the older one, so CodeQL's py/stack-trace-exposure sees no new sink). Only a
+  400, 424 or 500 sends it, and only CAO releases after 2.8.0. A 403 (delegation ceiling), a 404
+  (`lookup_only`), a 429 (terminal cap) or a 422 from request validation sends none, and
+  neither do two 400/500 answers: a `memory_pack` in the body and an ephemeral-policy refusal
+  (`api/main.py` `create_session`, `_idempotent_create_failed_response`). A browser on another
+  origin cannot read it: it is not in CORS `expose_headers`.
+  **Fix:** Read the header (case-insensitive); treat a missing or unknown one as `unknown`;
+  never match `detail` text, which echoes the request and changes between releases.
+- **Symptom:** `provider_not_ready` says `X-CAO-Start-Init-Timeout-Follows-Setting: false`, but
+  raising `provider_init_timeout` was expected to help.
+  **Cause:** That provider's readiness wait is a fixed number of seconds in the provider
+  (Copilot 60 s, Hermes and OpenCode 120 s, `mock_cli` 15 s), which the setting does not change.
+  The raise site says so (`provider_not_ready_error(..., follows_init_timeout=False)`). A wait of
+  `max(floor, provider_init_timeout)` (Kimi and MiniMax 120 s, Qwen and Antigravity 180 s) says
+  `false` too while the setting is below the floor.
+  **Fix:** Check that the CLI starts by itself, or choose another provider.
+- **Symptom:** a profile's own `provider_init_timeout` was raised, and `kiro_cli` (or
+  `cursor_cli`, `omp`) still times out at CAO's value.
+  **Cause:** those providers read only CAO's `provider_init_timeout`; their failure says
+  `X-CAO-Start-Init-Timeout-Setting: server` and the value they read.
+  **Fix:** raise CAO's setting (`CAO_PROVIDER_INIT_TIMEOUT`), as the header says.
+  `test/providers/test_start_failure_raise_sites.py` ties each raise site's setting to its source.

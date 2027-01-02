@@ -33,6 +33,10 @@ INBOX = "/terminals/b2ce9908/inbox/messages"
 WAITING = "b94da5c6"  # the tester in payments-fix, waiting_user_answer on the busy day
 ASK = {"message": "status?", "conductor_id": "b2ce9908"}
 START = {"idempotency_key": "k" * 16, "agent_profile": "developer", "working_directory": "/w"}
+# A Start's create call under the Hermes options (``start_wait_from_cao``, #2048): its connect and
+# its read of the Start wait, which is the fallback allowance here (the fake CAO's /health does not
+# say start_allowance_seconds) plus the setup margin.
+START_ROOM = cao.CONNECT_TIMEOUT + actions.FALLBACK_START_ALLOWANCE + actions.START_SETUP_MARGIN
 
 
 def refused(fn: Any, *a: Any, **kw: Any) -> ShelfError:
@@ -285,16 +289,16 @@ def test_an_ask_in_time_gives_each_call_the_time_left_and_reads_delivery_only_in
 
 def test_a_queued_start_that_runs_after_its_expiry_starts_nothing(rig: ActionsRig) -> None:
     before = len(rig.cao.writes())
-    expiry = rig.mono + actions.START_CALL_SECONDS - 0.001  # the create call cannot end in time
+    expiry = rig.mono + START_ROOM - 0.001  # the create call cannot end in time
     assert expired(refused(rig.actions.start, START, expiry=expiry))
     assert len(rig.cao.writes()) == before, "a session was created after the write's time"
 
 
 def test_a_start_in_time_is_made_and_ends_by_its_expiry(rig: ActionsRig) -> None:
     spy = Spy(rig)
-    got = rig.actions.start(START, expiry=rig.mono + actions.START_CALL_SECONDS + 3)
+    got = rig.actions.start(START, expiry=rig.mono + START_ROOM + 3)
     assert got["conductor_id"]
-    assert spy.calls == [("create_session", pytest.approx(actions.START_CALL_SECONDS + 3))]
+    assert spy.calls == [("create_session", pytest.approx(START_ROOM + 3))]
 
 
 def test_a_start_whose_cao_address_resolves_past_its_room_creates_nothing(rig: ActionsRig) -> None:
@@ -308,7 +312,7 @@ def test_a_start_whose_cao_address_resolves_past_its_room_creates_nothing(rig: A
 
     rig.actions._writer = resolving  # type: ignore[method-assign]
     before = len(rig.cao.writes())
-    expiry = rig.mono + actions.START_CALL_SECONDS + 5
+    expiry = rig.mono + START_ROOM + 5
     assert expired(refused(rig.actions.start, START, expiry=expiry))
     assert len(rig.cao.writes()) == before, "the create call was made after its room ran out"
 
@@ -316,16 +320,19 @@ def test_a_start_whose_cao_address_resolves_past_its_room_creates_nothing(rig: A
 @pytest.mark.parametrize("method", ["start", "ask"])
 def test_a_pause_between_the_room_and_the_send_sends_nothing(rig: ActionsRig, method: str) -> None:
     """Copilot 5064659207: the write's absolute deadline goes with each of its CAO calls. A pause
-    after its room was given (60 s) ends at the call itself: nothing is sent after the expiry."""
+    after its room was given (60 s past the expiry) ends at the call itself: nothing is sent after
+    the expiry."""
     real = rig.actions._writer
     name = "create_session" if method == "start" else "post_inbox_message"
+    # past the expiry: a Start's room is its whole wait (START_ROOM), an ask's one call
+    pause = 60 + (START_ROOM if method == "start" else 0)
 
     def writer() -> Any:
         w = real()
         send = getattr(w, name)
 
         def paused(*a: Any, **kw: Any) -> Any:
-            rig.mono += 60
+            rig.mono += pause
             return send(*a, **kw)
 
         setattr(w, name, paused)
@@ -334,7 +341,7 @@ def test_a_pause_between_the_room_and_the_send_sends_nothing(rig: ActionsRig, me
     rig.actions._writer = writer  # type: ignore[method-assign]
     before = len(rig.cao.writes())
     if method == "start":
-        e = refused(rig.actions.start, START, expiry=rig.mono + actions.START_CALL_SECONDS + 5)
+        e = refused(rig.actions.start, START, expiry=rig.mono + START_ROOM + 5)
     else:
         # before the ask's 24 s check deadline, so the expiry is the earlier bound (Copilot
         # 5071032123: the post's send is cut at the earlier of the two, and gets its refusal)

@@ -393,6 +393,8 @@ class TestTerminalCreationWithWorkingDirectory:
             "detail": "terminal 't1' for idempotency_key 'k' failed to initialize",
             "terminal_id": "t1",
         }
+        # The start failure is in a header on every create route (docs/api.md), never the body.
+        assert response.headers["x-cao-start-reason"] == "unknown"
 
     def test_replay_424_reads_the_declared_detail_not_str(self, client):
         """CodeQL py/stack-trace-exposure: the 424 body is the exception's
@@ -426,6 +428,7 @@ class TestTerminalCreationWithWorkingDirectory:
             "terminal_id": None,
         }
         assert "Traceback" not in response.text
+        assert all("Traceback" not in value for value in response.headers.values())
 
     @pytest.mark.parametrize(
         "endpoint,target",

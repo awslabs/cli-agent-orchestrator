@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from 'react'
 import type { ShelfApi } from 'shelf-core-ui/api'
 import { MACHINE_TEXT } from './shared/machines'
-import { servedAt } from './api'
+import { restDeadline, servedAt } from './api'
 import { RPC_TIMEOUT_MS, noReply, resultUnknown, rpcDeadline } from './rpc'
 
 /** The page's record of its Starts, by machine (Copilot 5064659182, 5064659197). It is module
@@ -48,23 +48,29 @@ function changed(): void {
   listeners.forEach(fn => fn())
 }
 
-/** The time a write sent at `sent` (an RPC deadline of `ms`) and settled now does nothing after:
- *  the page's deadline of it (its backend refuses it after its `expires_at`, which comes before
- *  that), or now when its answer came later (a REST Start answers once its backend is done). */
-const expiryOf = (sent: number, ms = RPC_TIMEOUT_MS.start) => Math.max(clock(), sent + ms)
+/** The time a Start sent at `sent` with `body` and settled now does nothing after: the page's
+ *  deadline of it (its backend refuses it after its `expires_at`, which comes before that), or now
+ *  when its answer came later (a REST Start answers once its backend is done). The deadline is the
+ *  one its RPC call was sent with (`rpcDeadline`: its machine's Start wait plus the margins, #2048),
+ *  or for one whose POST went out over REST, directly or as the fallback, that POST's send plus the
+ *  wait it was sent with (`restDeadline`; Copilot on f4a3beec: an early disconnect of a REST Start
+ *  held only the fixed RPC deadline while its backend could still start it). A Start whose request
+ *  never left gets at least the fixed RPC deadline from `sent`. */
+const expiryOf = (sent: number, body: unknown) =>
+  Math.max(clock(), rpcDeadline(body) ?? restDeadline(body) ?? sent + RPC_TIMEOUT_MS.start)
 
 /** Sends `start` as a Start on machine `connection`, recorded until its outcome is known. While
  *  that machine is held (`heldReason`), it is refused with that text: nothing is sent or recorded
  *  (Copilot 5065981838: the focus can move to a held machine after the page last rendered its
  *  Start button). Start anyway ends the hold before the user starts again. */
-export function startOn<T>(connection: string, start: () => Promise<T>): Promise<T> {
+export function startOn<T>(connection: string, start: () => Promise<T>, body?: object): Promise<T> {
   const held = heldReason(connection)
   if (held !== null) return Promise.reject(new Error(held))
   const entry: Start = { connection, sent: clock(), expiry: null, mark: null, noClock: false, read: false }
   starts = [...starts, entry]
   changed()
   const settle = (unknown: boolean) => {
-    if (unknown) entry.expiry = expiryOf(entry.sent)
+    if (unknown) entry.expiry = expiryOf(entry.sent, body)
     else starts = starts.filter(s => s !== entry)
     changed()
   }
@@ -194,7 +200,7 @@ export function onMachine(api: ShelfApi, connection: string | null): ShelfApi {
   if (connection === null) return api
   const out: ShelfApi = {
     ...api,
-    start: body => startOn(connection, () => api.start(body)),
+    start: body => startOn(connection, () => api.start(body), body),
     answer: (id, body) => answerOn(connection, id, body, b => api.answer(id, b)),
     shelf: since => {
       const sent = clock()
@@ -212,6 +218,13 @@ export function onMachine(api: ShelfApi, connection: string | null): ShelfApi {
  *  held by every Start. */
 const holding = (connection: string | null): Start[] =>
   (connection === null ? starts : starts.filter(x => x.connection === connection))
+
+/** True while machine `connection` has a Start whose outcome is not known and that no read of CAO
+ *  since its mark has marked (Copilot on f4a3beec): the page reads that machine in full meanwhile,
+ *  since an unchanged answer (`since`) is not shown, so on a quiet shelf it never ends the hold. */
+export function awaitingRead(connection: string | null): boolean {
+  return holding(connection).some(x => x.expiry !== null && !x.read)
+}
 
 /** Why Start on that machine is off (see above), or null when it is on: it waits for its Start's
  *  time to run out and a read after it (`startHeld`); its answers carry no clock, so only a new

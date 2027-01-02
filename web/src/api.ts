@@ -1292,7 +1292,7 @@ export const api = {
   /** Who started an agent and whom it started, `depth` levels each way (#1667). */
   getLineage: (id: string, depth = 10) =>
     fetchJSON<Lineage>(`/terminals/${encodeURIComponent(id)}/lineage?depth=${depth}`),
-  getTerminalOutput: (id: string, mode: 'full' | 'last' = 'full') =>
+  getTerminalOutput: (id: string, mode: 'full' | 'last' | 'screen' = 'full') =>
     fetchJSON<{ output: string; mode: string }>(`/terminals/${id}/output?mode=${mode}`),
   // Both wait out the server, which can hold text or a key back for up to 90 s
   // after someone typed in the terminal (herdr-app). A page that gives up first

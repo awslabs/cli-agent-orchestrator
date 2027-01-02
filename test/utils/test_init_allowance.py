@@ -349,3 +349,54 @@ print(json.dumps({'engine_connects': seen, 'db_file_created': DATABASE_FILE.exis
     assert result["engine_connects"] == [], result
     assert result["db_file_created"] is False, result
     assert result["timeouts"] == [[5.0, 430.0]] * 3, result
+
+
+# ``GET /agents/profiles/{name}/start-allowance`` and ``/health``'s
+# ``start_allowance_seconds`` (PR #2048): the server reports the allowance its own
+# clients wait, so a client outside this package never copies the formula.
+
+
+def test_profile_start_allowance_is_init_allowance_at_the_profiles_timeout():
+    from cli_agent_orchestrator.utils.agent_profiles import ProfileSource
+    from cli_agent_orchestrator.utils.init_allowance import profile_start_allowance
+
+    profile = SimpleNamespace(provider_init_timeout=300)
+    with patch(
+        "cli_agent_orchestrator.utils.agent_profiles.load_launch_profile",
+        return_value=(profile, ProfileSource.INSTALLED),
+    ):
+        assert profile_start_allowance("slow-agent", _SETTINGS) == {
+            "provider_init_timeout": 300,
+            "start_allowance_seconds": init_allowance("slow-agent", _SETTINGS),
+        }
+        assert init_allowance("slow-agent", _SETTINGS) == 4 * 300 + 60
+
+
+def test_profile_start_allowance_of_a_profile_that_is_not_installed_is_the_servers():
+    """The create then runs with no profile (``terminal_service.create_terminal``),
+    so no override applies."""
+    from cli_agent_orchestrator.utils.init_allowance import profile_start_allowance
+
+    with patch(
+        "cli_agent_orchestrator.utils.agent_profiles.load_launch_profile",
+        side_effect=FileNotFoundError("no such profile"),
+    ):
+        assert profile_start_allowance("missing", _SETTINGS) == {
+            "provider_init_timeout": 60,
+            "start_allowance_seconds": init_allowance(None, _SETTINGS),
+        }
+
+
+def test_profile_start_allowance_never_reports_the_server_bound_for_an_unreadable_profile():
+    """A profile that exists but cannot be loaded might set a longer override, so
+    its allowance is an error, not the server-only bound (review on PR #2048)."""
+    from cli_agent_orchestrator.utils.init_allowance import profile_start_allowance
+
+    with patch(
+        "cli_agent_orchestrator.utils.agent_profiles.load_launch_profile",
+        side_effect=ValueError("bad frontmatter"),
+    ):
+        with pytest.raises(ValueError):
+            profile_start_allowance("broken", _SETTINGS)
+        # the client-side sizing keeps its rule: it never fails the call
+        assert resolve_init_timeout("broken", _SETTINGS) == 60

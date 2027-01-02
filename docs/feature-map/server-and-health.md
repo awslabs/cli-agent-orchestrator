@@ -21,7 +21,16 @@ first.
 - **`cao info`**: prints the database path and, inside a CAO session, that session's
   terminal count (`cli/commands/info.py:33-78`).
 - **`GET /health`**: the server's version, active terminal backend and a few
-  binary probes (`api/main.py:2350-2405`).
+  binary probes (`api/main.py:2350-2405`). It also says the server's
+  `provider_init_timeout` and `start_allowance_seconds`, how long a client should wait
+  for `POST /sessions` (`utils/init_allowance.py` `init_allowance`, the budget CAO's
+  own clients wait).
+- **`GET /agents/profiles/{name}/start-allowance`**: the same allowance for one
+  profile, with its own `provider_init_timeout` (`api/main.py`
+  `get_agent_profile_start_allowance`, `utils/init_allowance.py`
+  `profile_start_allowance`). The CAO Shelf for Hermes sizes its Start wait from it
+  instead of copying the formula; with several machines, each Start's wait comes from the
+  CAO of the machine it goes to.
 - **Lineage** (Data Foundation P0, [design](../design/data-foundation-p0.md)): every
   launch writes one `spawn_edges` row (parent or explicit root, primitive, trace ids)
   next to its `launch_records` row, both in the transaction that writes the terminal row,
@@ -145,6 +154,7 @@ curl -s "http://localhost:${CAO_API_PORT:-9889}/health" | python3 -m json.tool
     "terminal_backend": "tmux",
     "features": ["delegation_ceiling"],
     "provider_init_timeout": 60,
+    "start_allowance_seconds": 430,
     "instance_label": null,
     "components": {
         "cao": "ok",
@@ -237,6 +247,13 @@ port 9889 at the socket boundary;
   through ([tmux.md](../tmux.md#forwarding-env-vars-to-spawned-agents)). So a test or
   scratch server started from an agent pane uses the parent's home, unless you set these
   variables yourself.
+- **`start_allowance_seconds` is the server's view; `cao launch` sizes its own.** The CLI
+  and MCP servers compute the same allowance from their own `settings.json`
+  (`utils/init_allowance.py` module docstring), so the two differ when the server runs
+  with another `CAO_PROVIDER_INIT_TIMEOUT`. A client on another host (the CAO Shelf)
+  should read the server's. `GET /agents/profiles/{name}/start-allowance` of a profile
+  that is not installed answers 200 with the server's values (a create then runs with
+  no profile), not 404.
 - **`cao info` is not a health check.** It calls the server only when the current tmux
   session (or `CAO_SESSION_NAME`) starts with `cao-`. Anywhere else it prints "Not
   currently in a CAO session." whether a server is running or not

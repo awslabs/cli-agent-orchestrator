@@ -28,11 +28,17 @@ from cli_agent_orchestrator.utils.mcp_resolution import (
     forward_terminal_identity,
     resolve_mcp_server_config,
 )
+from cli_agent_orchestrator.utils.start_failure import (
+    provider_not_ready_error,
+    shell_not_ready_error,
+)
 from cli_agent_orchestrator.utils.terminal import wait_for_shell
 from cli_agent_orchestrator.utils.text import strip_terminal_escapes
 
 # MiniMax Code uses qualified provider/model keys, including for API-key routing.
 MINIMAX_CODE_DEFAULT_MODEL = "minimax/MiniMax-M3"
+# The readiness wait is max(this, provider_init_timeout).
+READY_TIMEOUT_FLOOR_S = 120.0
 
 _PLUGIN_NAME = "cao-orchestrator"
 #: Imported from the delivery table rather than re-declared here: the plugin
@@ -511,11 +517,14 @@ class MiniMaxCodeProvider(BaseProvider):
         return False
 
     async def initialize(self) -> bool:
-        init_timeout = float(self.get_init_timeout(self._try_load_profile()))
-        ready_timeout = max(120.0, init_timeout)
+        profile = self._try_load_profile()
+        init_timeout = float(self.get_init_timeout(profile))
+        ready_timeout = max(READY_TIMEOUT_FLOOR_S, init_timeout)
         try:
             if not await wait_for_shell(self.terminal_id, timeout=init_timeout):
-                raise TimeoutError(f"Shell initialization timed out after {init_timeout:g}s")
+                raise shell_not_ready_error(
+                    f"Shell initialization timed out after {init_timeout:g}s", provider="mcode"
+                )
 
             command = await asyncio.to_thread(self._build_command)
             from cli_agent_orchestrator.services.status_monitor import status_monitor
@@ -528,8 +537,13 @@ class MiniMaxCodeProvider(BaseProvider):
                 command,
             )
             if not await self._wait_for_bootstrap_ready(ready_timeout):
-                raise TimeoutError(
-                    f"MiniMax Code initialization timed out after {ready_timeout:g}s"
+                raise provider_not_ready_error(
+                    f"MiniMax Code initialization timed out after {ready_timeout:g}s",
+                    provider="mcode",
+                    # below the floor the wait was the floor: the setting did not set it (F5)
+                    follows_init_timeout=init_timeout >= READY_TIMEOUT_FLOOR_S,
+                    init_timeout=init_timeout,
+                    init_timeout_setting=self.init_timeout_setting_of(profile),
                 )
             self._initialized = True
             return True

@@ -279,6 +279,7 @@ from cli_agent_orchestrator.utils.skills import (
     load_skill_content,
     validate_skill_name,
 )
+from cli_agent_orchestrator.utils.start_failure import start_failure_of
 from cli_agent_orchestrator.utils.stop_hook import find_stop_hook
 from cli_agent_orchestrator.utils.terminal import ensure_session_prefix, validate_tmux_name
 
@@ -2712,7 +2713,9 @@ async def health_check():
         return "ok" if shutil.which(binary) else "unavailable"
 
     from cli_agent_orchestrator.services.settings_service import get_server_settings
+    from cli_agent_orchestrator.utils.init_allowance import init_allowance
 
+    server_settings = get_server_settings()
     backend = get_backend()
     if isinstance(backend, HerdrAppBackend):
         backend_name = "herdr-app"
@@ -2745,6 +2748,12 @@ async def health_check():
         # can compare the two here when the client runs with a different
         # environment or on another host.
         "provider_init_timeout": int(get_server_settings()["provider_init_timeout"]),
+        # How long a client should wait for ``POST /sessions`` without a profile
+        # of its own override, computed by ``utils.init_allowance`` from the value
+        # above. A client that is not this package (the CAO Shelf) reads it here
+        # instead of copying the formula; ``GET /agents/profiles/{name}/start-allowance``
+        # gives it for one profile.
+        "start_allowance_seconds": init_allowance(None, server_settings),
         # The operator's name for this server (CAO_INSTANCE_LABEL), so the web UI
         # can say which server it is talking to. Read per request: display only.
         "instance_label": os.environ.get(INSTANCE_LABEL_ENV, "").strip() or None,
@@ -4437,6 +4446,30 @@ async def get_agent_profile_endpoint(
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(e))
 
 
+@app.get("/agents/profiles/{name}/start-allowance")
+async def get_agent_profile_start_allowance(
+    name: str,
+    _scopes: List[str] = Depends(require_any_scope(SCOPE_READ, SCOPE_WRITE, SCOPE_ADMIN)),
+) -> Dict[str, int]:
+    """How long a client should wait for ``POST /sessions`` of this profile.
+
+    ``{"provider_init_timeout": T, "start_allowance_seconds": N}``: T is the larger
+    of this server's ``provider_init_timeout`` and the profile's own, and N is
+    ``utils.init_allowance`` at T -- the budget CAO's own clients (``cao launch``,
+    the MCP servers) wait. A profile that is not installed gives the server's
+    value (the create then runs with no profile). One that exists but cannot be
+    loaded is an error, never the server-only bound.
+    """
+    from cli_agent_orchestrator.utils.init_allowance import profile_start_allowance
+
+    try:
+        return profile_start_allowance(name)
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+    except (OSError, RuntimeError) as e:
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(e))
+
+
 # Serializes the installs of install_agent_profile_endpoint only. Plugin installs and
 # removals also reach install_agent(), when they refresh agents, and do not take it.
 _profile_install_lock = asyncio.Lock()
@@ -5279,11 +5312,14 @@ def _idempotent_create_failed_response(exc: IdempotentCreateFailed) -> JSONRespo
 
     Both come from the exception's declared caller-facing fields, never from
     ``str(exc)`` (CodeQL py/stack-trace-exposure): a subclass or a future
-    ``__str__`` cannot then widen what this response discloses.
+    ``__str__`` cannot then widen what this response discloses. The original's
+    start failure (``utils/start_failure.py``) goes in the ``X-CAO-Start-*``
+    headers, not the body, which stays what it always was.
     """
     return JSONResponse(
         status_code=status.HTTP_424_FAILED_DEPENDENCY,
         content={"detail": exc.detail, "terminal_id": exc.terminal_id},
+        headers=start_failure_of(exc).as_headers(),
     )
 
 
@@ -5612,22 +5648,37 @@ async def create_session(
     except EphemeralPolicyError as e:
         raise HTTPException(status_code=e.status_code, detail=e.as_detail()) from None
     except DecisionInputError as e:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(e),
+            headers=start_failure_of(e).as_headers(),
+        )
     except DelegationCeilingError as e:
         # The created terminal would hold tools its caller may not delegate; an
         # authorization refusal, not a bad request or a missing resource.
         raise HTTPException(status_code=e.status_code, detail=str(e)) from None
     except ValueError as e:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+        # A 400, 424 or 500 says why in X-CAO-Start-Reason (but not the memory_pack 400
+        # or an EphemeralPolicyError); the body is unchanged (docs/api.md).
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(e),
+            headers=start_failure_of(e).as_headers(),
+        )
     except WorktreeError as e:
         # use_worktree=true against a working_directory that isn't a git
         # repo, or the 'git worktree add' itself failed -- a client-input
         # problem, not a server crash. Mirrors POST /sessions/{name}/terminals.
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(e),
+            headers=start_failure_of(e).as_headers(),
+        )
     except Exception as e:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Failed to create session: {str(e)}",
+            headers=start_failure_of(e).as_headers(),
         )
 
     finally:

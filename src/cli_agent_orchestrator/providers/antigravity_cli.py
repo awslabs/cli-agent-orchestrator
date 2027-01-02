@@ -65,6 +65,10 @@ from cli_agent_orchestrator.providers.base import BaseProvider
 from cli_agent_orchestrator.services.settings_service import get_server_settings
 from cli_agent_orchestrator.utils.agent_profiles import load_agent_profile
 from cli_agent_orchestrator.utils.mcp_resolution import resolve_cao_mcp_command
+from cli_agent_orchestrator.utils.start_failure import (
+    provider_not_ready_error,
+    shell_not_ready_error,
+)
 from cli_agent_orchestrator.utils.terminal import wait_for_shell, wait_until_status
 from cli_agent_orchestrator.utils.text import strip_terminal_escapes
 
@@ -789,8 +793,9 @@ class AntigravityCliProvider(BaseProvider):
         event loop under concurrent session creation.
         """
         if not await wait_for_shell(self.terminal_id, timeout=SHELL_WAIT_TIMEOUT_S):
-            raise TimeoutError(
-                f"Shell initialization timed out after {SHELL_WAIT_TIMEOUT_S:g} seconds"
+            raise shell_not_ready_error(
+                f"Shell initialization timed out after {SHELL_WAIT_TIMEOUT_S:g} seconds",
+                provider="antigravity_cli",
             )
 
         command = await asyncio.to_thread(self._build_agy_command)
@@ -811,7 +816,8 @@ class AntigravityCliProvider(BaseProvider):
         # unloadable profile falls back to the 180s default here;
         # _build_agy_command above already raised its own ProviderError on a
         # genuine load failure before this point.
-        init_timeout = self.get_init_timeout(self._try_load_profile())
+        profile = self._try_load_profile()
+        init_timeout = self.get_init_timeout(profile)
         default_ready_timeout = READY_TIMEOUT_FLOOR_S
 
         # Accept the workspace-trust dialog if agy shows one (first launch in an
@@ -826,8 +832,13 @@ class AntigravityCliProvider(BaseProvider):
             {TerminalStatus.IDLE, TerminalStatus.COMPLETED},
             timeout=ready_timeout,
         ):
-            raise TimeoutError(
-                f"Antigravity CLI initialization timed out after {ready_timeout} seconds"
+            raise provider_not_ready_error(
+                f"Antigravity CLI initialization timed out after {ready_timeout} seconds",
+                provider="antigravity_cli",
+                # below the floor the wait was the floor: the setting did not set it (F5)
+                follows_init_timeout=init_timeout >= default_ready_timeout,
+                init_timeout=init_timeout,
+                init_timeout_setting=self.init_timeout_setting_of(profile),
             )
 
         self._initialized = True

@@ -29,8 +29,13 @@ from cli_agent_orchestrator.providers.omp import OmpProvider
 from cli_agent_orchestrator.providers.opencode_cli import OpenCodeCliProvider
 from cli_agent_orchestrator.providers.qwen_cli import QwenCliProvider
 from cli_agent_orchestrator.providers.vibe_cli import VibeCliProvider
+from cli_agent_orchestrator.utils.start_failure import StartFailure, StartReason, declare
 
 logger = logging.getLogger(__name__)
+
+
+#: A provider type this CAO does not know fails a start as ``provider_invalid``.
+_PROVIDER_INVALID = StartFailure(StartReason.PROVIDER_INVALID)
 
 
 class ProviderManager:
@@ -62,7 +67,9 @@ class ProviderManager:
         try:
             return provider_classes[provider]
         except KeyError as exc:
-            raise ValueError(f"Unknown provider type: {provider}") from exc
+            raise declare(
+                ValueError(f"Unknown provider type: {provider}"), _PROVIDER_INVALID
+            ) from exc
 
     def create_provider(
         self,
@@ -277,7 +284,9 @@ class ProviderManager:
                     allowed_tools,
                 )
             else:
-                raise ValueError(f"Unknown provider type: {provider_type}")
+                raise declare(
+                    ValueError(f"Unknown provider type: {provider_type}"), _PROVIDER_INVALID
+                )
 
             # Store in direct mapping
             self._providers[terminal_id] = provider

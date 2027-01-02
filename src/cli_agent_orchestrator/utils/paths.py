@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Optional
 
 from cli_agent_orchestrator.utils.path_validation import resolve_and_validate_path
+from cli_agent_orchestrator.utils.start_failure import StartFailure, StartReason
 
 logger = logging.getLogger(__name__)
 
@@ -40,6 +41,10 @@ class WorkingDirectoryError(ValueError):
     "session not found" (404) -- can tell a bad directory (400) apart from a
     missing session.
     """
+
+    def start_failure(self) -> StartFailure:
+        """A refused directory fails a start as ``directory_missing``."""
+        return StartFailure(StartReason.DIRECTORY_MISSING)
 
 
 def path_exists(path: Path) -> bool:

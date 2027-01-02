@@ -3,7 +3,8 @@ import type { ShelfApi } from 'shelf-core-ui/api'
 import { RPC_TIMEOUT_MS, makeRpcApi, withRestFallback } from '../src/rpc'
 import { makeApi } from '../src/api'
 import { MACHINE_TEXT } from '../src/shared/machines'
-import { answerHeld, clearStarts, heldReason, onMachine, readOn, shelfShown, startAnyway, startHeld, startOn, subscribeStarts } from '../src/starts'
+import { answerHeld, awaitingRead, clearStarts, heldReason, onMachine, readOn, shelfShown, startAnyway, startHeld, startOn, subscribeStarts } from '../src/starts'
+import { START_WAIT, isWaitMethod, isWaitPath } from './startWait'
 
 // The page's record of its Starts (Copilot 5064659182, 5064659197): one rule, by machine, kept
 // outside the page components. No read ends a held Start (round 17). Start anyway only after a
@@ -115,7 +116,8 @@ describe('starts: one rule for Start on a machine', () => {
     // what pluginCtx.rest rejects with: a plain Error at Desktop's 30 s deadline
     // (electron/api-transport.ts withRequestDeadline), an HTTP error as "<status>: <body>" (httpStatusError)
     let fail: unknown = new Error("Error invoking remote method 'hermes:api': Error: Timed out connecting to Hermes backend after 30000ms")
-    const rest = onMachine(makeApi(vi.fn(() => Promise.reject(fail))), 'local')
+    // the Start's wait lookup answers; the Start itself fails with `fail`
+    const rest = onMachine(makeApi(vi.fn((path: string) => (isWaitPath(path) ? Promise.resolve(START_WAIT) : Promise.reject(fail)))), 'local')
     const START = { idempotency_key: 'k', agent_profile: 'dev', working_directory: '/w' }
     await expect(rest.start(START)).rejects.toMatchObject({ error: { code: 'result_unknown' }, message: MACHINE_TEXT.startUnknown })
     expect(heldReason('local')).toBe(MACHINE_TEXT.startHeld)
@@ -281,7 +283,8 @@ describe('starts: Start anyway over REST', () => {
    *  answers name its clock as it answers (`served_at`); a Start CAO got and did not answer. */
   function overRest(readAt: () => number) {
     const rest = vi.fn(async (path: string) => {
-      if (path === '/sessions') {
+      if (isWaitPath(path)) return START_WAIT
+      if (path.split('?')[0] === '/sessions') {
         now += 5000 // the backend answers once it is done: before the page's deadline
         throw new Error(`502: ${JSON.stringify(unknown)}`)
       }
@@ -327,7 +330,8 @@ describe('starts: Start anyway over REST', () => {
 
   it('a REST answer whose CAO is down offers nothing; main\'s backend (no served_at) keeps the way out', async () => {
     const down = vi.fn(async (path: string) => {
-      if (path === '/sessions') throw new Error(`502: ${JSON.stringify(unknown)}`)
+      if (isWaitPath(path)) return START_WAIT
+      if (path.split('?')[0] === '/sessions') throw new Error(`502: ${JSON.stringify(unknown)}`)
       return { ...fresh(backend - 500), cao: { reachable: false }, served_at: backend }
     })
     const m = onMachine(makeApi(down), 'local')
@@ -339,7 +343,8 @@ describe('starts: Start anyway over REST', () => {
     expect(heldReason('local')).toBe(MACHINE_TEXT.startHeld)
     clearStarts()
     const main = onMachine(makeApi(async (path: string) => {
-      if (path === '/sessions') throw new Error(`502: ${JSON.stringify(unknown)}`)
+      if (isWaitPath(path)) return START_WAIT
+      if (path.split('?')[0] === '/sessions') throw new Error(`502: ${JSON.stringify(unknown)}`)
       return fresh(backend + 60_000)
     }), 'local')
     await main.start({} as never).catch(() => null)
@@ -353,6 +358,7 @@ describe('onMachine: the adapter of one machine', () => {
   // a machine read through the RPC door; each answer comes at the backend's clock then
   const api = () => {
     const request = vi.fn(async (method: string): Promise<unknown> => {
+      if (isWaitMethod(method)) return { ...START_WAIT, served_profile: 'default', served_at: backend }
       if (method.endsWith('.start')) return { ...unknown, status: 502, served_profile: 'default', served_at: backend }
       return { ...fresh(backend - 500), served_profile: 'default', served_at: backend }
     })
@@ -515,7 +521,8 @@ describe('starts: why Start is off, and Start anyway', () => {
 // the page shows (`shelfShown`, from the Hermes poll hook) count for the Starts
 describe('starts: only a shelf the page shows counts', () => {
   it('a dropped answer with a read of CAO after the mark offers nothing; the one shown does', async () => {
-    const rpc = makeRpcApi(async (method: string) => (method.endsWith('.start')
+    const rpc = makeRpcApi(async (method: string) => (isWaitMethod(method) ? { ...START_WAIT, served_profile: 'default', served_at: backend }
+      : method.endsWith('.start')
       ? { ...unknown, status: 502, served_profile: 'default', served_at: backend }
       : { ...fresh(backend - 500), served_profile: 'default', served_at: backend }), 'default', () => now)
     const m = onMachine(rpc, 'vm-1')
@@ -706,5 +713,76 @@ describe('answers: an Answer whose call got no reply holds its terminal until it
     expect(answerHeld(m, 'w1')).toBe(true)
     clearStarts()
     expect(answerHeld(m, 'w1')).toBe(false)
+  })
+})
+
+// Copilot on f4a3beec
+describe('a REST Start holds to its own deadline, and the shelf is read in full meanwhile', () => {
+  const START = { idempotency_key: 'k', agent_profile: 'dev', working_directory: '/w' }
+  const WAIT = 445
+
+  it('an early disconnect of a REST Start holds its machine to the POST send plus its wait, not the fixed RPC deadline', async () => {
+    const rest = onMachine(makeApi(vi.fn(async (path: string) => {
+      if (isWaitPath(path)) {
+        now += 2000 // the lookup takes a while: the deadline counts from the POST's own send
+        return { start_timeout_seconds: WAIT }
+      }
+      throw new Error('socket hang up') // the connection drops at once
+    })), 'local')
+    const postAt = now + 2000
+    await expect(rest.start({ ...START })).rejects.toMatchObject({ error: { code: 'result_unknown' } })
+    expect(heldReason('local')).toBe(MACHINE_TEXT.startHeld)
+    // past the old 47 s expiry: still held, and no read can offer Start anyway yet
+    now = postAt + T + 5000
+    backend += T + 5000
+    await read('local')
+    await poll('local')
+    await poll('local')
+    expect(heldReason('local')).toBe(MACHINE_TEXT.startHeld)
+    expect(awaitingRead('local')).toBe(true)
+    // past the POST's send plus its wait and the page's margin: the usual way out
+    now = postAt + (WAIT + 15) * 1000
+    backend += (WAIT + 15) * 1000
+    await read('local')
+    await poll('local')
+    expect(heldReason('local')).toBe(MACHINE_TEXT.startCheck)
+    expect(awaitingRead('local')).toBe(false)
+  })
+
+  it('the REST fallback too: a Start the gateway refused goes to REST, and an early disconnect there holds to that POST plus its wait', async () => {
+    // the gateway answers reads but has no start method (an older plugin): the Start goes to REST
+    const request = vi.fn(async (method: string): Promise<unknown> => {
+      if (isWaitMethod(method) || method.endsWith('.start')) throw Object.assign(new Error('unknown method'), { code: -32601 })
+      return { ...fresh(backend - 500), served_profile: 'default', served_at: backend }
+    })
+    const rest = makeApi(vi.fn(async (path: string) => {
+      if (isWaitPath(path)) return { start_timeout_seconds: WAIT }
+      throw new Error('socket hang up')
+    }))
+    const m = onMachine(withRestFallback(makeRpcApi(request, 'default', () => now), rest, () => true), 'vm-1')
+    await m.shelf(null) // the clock
+    const postAt = now
+    await expect(m.start({ ...START })).rejects.toMatchObject({ error: { code: 'result_unknown' } })
+    now = postAt + T + 5000
+    backend += T + 5000
+    await read('vm-1')
+    await poll('vm-1')
+    expect(heldReason('vm-1')).toBe(MACHINE_TEXT.startHeld)
+    now = postAt + (WAIT + 15) * 1000
+    backend += (WAIT + 15) * 1000
+    await read('vm-1')
+    await poll('vm-1')
+    expect(heldReason('vm-1')).toBe(MACHINE_TEXT.startCheck)
+  })
+
+  it('awaitingRead: only a Start whose outcome is not known and that no read has marked', async () => {
+    const s = pending()
+    const sent = startOn('vm-1', () => s.p).catch(() => null)
+    expect(awaitingRead('vm-1')).toBe(false) // in flight: its answer ends it
+    s.settle.fail(unknown)
+    await sent
+    expect(awaitingRead('vm-1')).toBe(true)
+    expect(awaitingRead('vm-2')).toBe(false)
+    expect(awaitingRead(null)).toBe(true)
   })
 })

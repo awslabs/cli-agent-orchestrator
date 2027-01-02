@@ -770,6 +770,18 @@ class HerdrAppBackend(TerminalBackend):
         )
         return str(result.get("text", ""))
 
+    def get_screen(self, session_name: str, window_name: str) -> str:
+        """``terminal.read`` with ``lines=0``. A failed call already raises; a
+        reply without a ``text`` string raises too instead of reading as an
+        empty screen."""
+        result = self._call(
+            "terminal.read", terminal=self._address(session_name, window_name), lines=0
+        )
+        text = result.get("text") if isinstance(result, dict) else None
+        if not isinstance(text, str):
+            raise TerminalBackendError("herdr-core terminal.read returned no screen text")
+        return text
+
     def get_pane_working_directory(self, session_name: str, window_name: str) -> Optional[str]:
         t = self._terminal(session_name, window_name)
         return (t.get("foreground") or {}).get("cwd") or t.get("cwd")

@@ -523,6 +523,14 @@
             }
           }
         }
+      },
+      "$comment": "start_timeout_seconds is declared under patternProperties, not properties, so it stays out of the generated shelf-core/ui/types.ts: that file is an input of the committed Kiro Crew bundle. It is checked the same; the Hermes page reads it with its own type.",
+      "patternProperties": {
+        "^start_timeout_seconds$": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "How long POST /api/sessions may take before this backend answers cao_timeout, for a profile without its own provider_init_timeout: CAO's start_allowance_seconds from /health plus 15 (445 at CAO's default). A Start waits the per-profile value of GET /api/profiles/{name}/start-timeout. This backend always sends it; an older backend does not."
+        }
       }
     },
     "StatusResponse": {

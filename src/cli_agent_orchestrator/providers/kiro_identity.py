@@ -41,6 +41,7 @@ from pathlib import Path
 from typing import Iterable, List, Mapping, Optional, Sequence
 
 from cli_agent_orchestrator.utils.path_validation import flatten_path_separators
+from cli_agent_orchestrator.utils.start_failure import StartFailure, StartReason
 from cli_agent_orchestrator.utils.text import strip_terminal_escapes
 
 logger = logging.getLogger(__name__)
@@ -84,8 +85,13 @@ _HEADER_ROW = re.compile(
 # refuses, whatever reason and fallback it gives; a notice naming another agent
 # does not refuse on its own, and the header decides.
 _FALLBACK_NOTICE = re.compile(
-    r'\bagent "(?P<requested>[^"\n]{1,256})" [^\n]{1,160}?, using "(?P<fallback>[^"\n]{1,64})"'
+    r'\bagent "(?P<requested>[^"\n]{1,256})" (?P<cause>[^\n]{1,160}?),'
+    r' using "(?P<fallback>[^"\n]{1,64})"'
 )
+# The cause of a notice that says the agent is not there at all (both engines): only that one
+# is ``profile_missing``; any other cause (``needs upgrading for this agent engine``, ``has an
+# invalid config``) is an agent kiro-cli has and did not load, ``profile_not_loaded``.
+NOT_FOUND_CAUSE = "not found"
 
 # A header name kiro-cli could not draw whole: elided with an ellipsis, or cut by
 # a wrap (``header_agents`` marks a fragment whose start is on the row above with
@@ -133,11 +139,33 @@ class KiroAgentIdentityError(ValueError):
         message: str,
         *,
         observed: Optional[str] = None,
+        reason: Optional[StartReason] = None,
     ) -> None:
         super().__init__(message)
         self.kind = kind
         self.agent = agent
         self.observed = observed
+        # set where one ``kind`` covers several causes (``identity_mismatch``)
+        self.reason = reason
+
+    def start_failure(self) -> StartFailure:
+        """``POST /sessions``'s ``reason`` for this refusal: the one its raise site gave, else
+        its kind's (``_IDENTITY_START_REASONS``)."""
+        if self.reason is not None:
+            return StartFailure(self.reason)
+        return StartFailure(_IDENTITY_START_REASONS.get(self.kind, StartReason.UNKNOWN))
+
+
+#: A refusal's ``kind`` -> why the start failed. ``identity_mismatch`` is kiro-cli starting
+#: another agent (its fallback) because the expected one is not installed for it; its raise
+#: sites give ``profile_not_loaded`` instead where the screen says kiro-cli has the agent and did
+#: not load it (plan mode, several agents' headers, a notice whose cause is not "not found").
+_IDENTITY_START_REASONS = {
+    "fallback_agent": StartReason.PROFILE_REFUSED,
+    "agent_not_found": StartReason.PROFILE_MISSING,
+    "identity_mismatch": StartReason.PROFILE_MISSING,
+    "header_not_found": StartReason.IDENTITY_UNCONFIRMED,
+}
 
 
 def kiro_agent_dirs(
@@ -374,10 +402,30 @@ def fallback_notice(pane: str, agent: str) -> Optional[str]:
     refuses a launch, so a row that merely quotes one fails closed. Notices
     naming another agent are skipped.
     """
+    match = _notice_for(pane, agent)
+    return None if match is None else match.group("fallback")
+
+
+def fallback_notice_cause(pane: str, agent: str) -> Optional[str]:
+    """What that same notice says of ``agent`` (``not found``, ``needs upgrading for this
+    agent engine``, ``has an invalid config``); None when no notice names it."""
+    match = _notice_for(pane, agent)
+    return None if match is None else match.group("cause").strip()
+
+
+def _notice_for(pane: str, agent: str) -> Optional[re.Match[str]]:
     for match in _FALLBACK_NOTICE.finditer(strip_terminal_escapes(pane)):
         if match.group("requested") == agent:
-            return match.group("fallback")
+            return match
     return None
+
+
+def _fallback_reason(cause: Optional[str]) -> Optional[StartReason]:
+    """``profile_not_loaded`` for a notice whose cause is not "not found", else None (the
+    kind's own reason)."""
+    if cause is None or cause == NOT_FOUND_CAUSE:
+        return None
+    return StartReason.PROFILE_NOT_LOADED
 
 
 def _ends_a_wrapped_name(row: str) -> bool:
@@ -408,6 +456,7 @@ def require_header_identity(
     *,
     plan_mode: bool = False,
     fallback: Optional[str] = None,
+    fallback_cause: Optional[str] = None,
 ) -> None:
     """Refuse a started Kiro session unless every header row named ``expected``.
 
@@ -424,7 +473,15 @@ def require_header_identity(
     ``Plan`` is the agent asked for. ``fallback`` is the agent a fallback
     notice for ``expected`` on the screen names (``fallback_notice``): it
     refuses a screen the header rows would pass, and leaves any other
-    refusal's kind as the header gives it.
+    refusal's kind as the header gives it. ``fallback_cause`` is what that
+    notice says of ``expected`` (``fallback_notice_cause``).
+
+    The start reason (``KiroAgentIdentityError.start_failure``): an
+    ``identity_mismatch`` is ``profile_missing`` (not installed for kiro-cli)
+    only when kiro-cli started another agent and said nothing else, or said
+    the agent was "not found". Plan mode, several agents' headers, and a
+    notice with another cause (needs upgrading, an invalid config) are
+    ``profile_not_loaded``: kiro-cli has the agent and did not load it.
 
     Raises:
         KiroAgentIdentityError: ``header_not_found`` when no header row names an
@@ -454,6 +511,7 @@ def require_header_identity(
             f"agent's name, so CAO cannot tell which agent is running. No task was "
             f"sent. Launch the agent so that it does not start in plan mode, then retry.",
             observed=", ".join(names),
+            reason=StartReason.PROFILE_NOT_LOADED,
         )
     if any(name != expected for name in full) and len(names) > 1:
         raise KiroAgentIdentityError(
@@ -465,6 +523,7 @@ def require_header_identity(
             f"built-in agent: check `kiro-cli agent list` for errors, and the launch "
             f"directory for a name that renders like a Kiro header, then retry.",
             observed=", ".join(names),
+            reason=StartReason.PROFILE_NOT_LOADED,
         )
     if len(full) < len(names):
         beside = " beside a full one" if full else ""
@@ -489,6 +548,7 @@ def require_header_identity(
             f"CAO_AGENTS_DIR is set, kiro-cli reads it only when it is ~/.kiro/agents "
             f"or $KIRO_HOME/agents.",
             observed=observed_agent,
+            reason=_fallback_reason(fallback_cause),
         )
     if fallback is not None:
         raise KiroAgentIdentityError(
@@ -500,6 +560,11 @@ def require_header_identity(
             f"was sent. Check `kiro-cli agent list` for errors and that the agent file "
             f"loads on this Kiro engine, then retry.",
             observed=fallback,
+            reason=(
+                StartReason.PROFILE_MISSING
+                if fallback_cause == NOT_FOUND_CAUSE
+                else StartReason.PROFILE_NOT_LOADED
+            ),
         )
 
 
@@ -515,6 +580,8 @@ class HeaderView:
     """The screen is in plan mode, and plan mode is not the agent asked for."""
     fallback: Optional[str]
     """``fallback_notice`` for the agent asked for."""
+    fallback_cause: Optional[str] = None
+    """``fallback_notice_cause`` for the agent asked for: what the notice says of it."""
 
 
 def read_header(pane: str, expected: str) -> HeaderView:
@@ -524,6 +591,7 @@ def read_header(pane: str, expected: str) -> HeaderView:
         current=_live_header_name(pane),
         plan_mode=expected != PLAN_MODE_AGENT and in_plan_mode(pane),
         fallback=fallback_notice(pane, expected),
+        fallback_cause=fallback_notice_cause(pane, expected),
     )
 
 

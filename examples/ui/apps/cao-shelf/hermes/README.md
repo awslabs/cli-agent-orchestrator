@@ -53,20 +53,28 @@ The plugin has two halves: a Python backend (`dashboard/plugin_api.py`) and a pa
 
 **One action end to end (Answer):**
 
-1. The user clicks **Answer** on a card and types a response.
+1. The user types a response on a card and clicks **Send answer**.
 2. The page sends `POST /api/plugins/cao-shelf/terminals/{id}/answer` through the Hermes
    plugin API (`pluginCtx.rest`).
 3. The Hermes server's `auth_middleware` checks the session token. Without a valid token,
    it answers 401.
 4. The plugin route checks that the body is JSON, is `application/json`, and is at most
    64 KiB.
-5. The `cao_shelf.actions` module re-reads the terminal and its full output from CAO to
-   confirm the prompt has not changed.
+5. The `cao_shelf.actions` module re-reads the terminal and its output from CAO to confirm
+   the prompt has not changed: the rendered screen (`mode=screen`) when CAO has it, the full
+   output (`mode=full`) from a CAO that refuses `mode=screen` (`Actions._fresh_tail`).
 6. If the prompt matches, it sends `POST /terminals/{id}/input` to `cao-server`.
 7. The response flows back through Hermes to the page.
 
 **Polling cadence.** The page requests the shelf again after the `interval_seconds` of the
-last response (the `poll_seconds` setting, 5 by default). After an error, it waits two times
+last response (the `poll_seconds` setting, 5 by default). Each request after the first sends
+the last revision it saw (`GET /shelf?since=N`); when nothing changed, the backend answers
+`unchanged` and the page keeps its cards. The plugin numbers revisions from the clock
+(hundredths of a second), so after Hermes restarts the plugin, a revision the open page kept
+from before is never a current one, and the page gets the whole shelf. After an action, the
+page reads the whole shelf again. While the browser reports the page hidden (`document.visibilityState`), it sends no
+requests; it reads again at once when the page shows.
+After an error, it waits two times
 longer each time, up to 60 seconds. If no request arrives
 for 30 seconds, the plugin stops its requests to CAO.
 
@@ -276,25 +284,53 @@ Use the `PUT /api/plugins/cao-shelf/config` route above.
 
 ## Guided tour of the page
 
+The page has the layout and the words of the Kiro Crew CAO Shelf page, without remote
+control. The Hermes page adds the **NEEDS YOU: *N*** count in the title, the CAO address and
+version line, the **Sends at once:** label on suggested answers, a typed answer next to them,
+and a new read of a waiting prompt every 10 seconds.
+
 ### Read the page
 
-1. Read the line under the title. If CAO answers, it shows the CAO address and version.
-   If CAO does not answer, it says CAO is unreachable.
-   - CAO down and no earlier read: the page says **CAO is not reachable**. It does not
-     say there are no sessions.
-   - CAO down and an earlier read: the page shows that read and says so.
-   - In both cases, **Start**, **Ask**, **Answer** and **Stop** are off until CAO answers again.
-
-   When a session needs you, the title shows **NEEDS YOU: *N***. The Hermes sidebar has no
-   count for a plugin item, so the count is in the page header.
-2. Read the tier buttons. Each gives the number of sessions in one tier: Needs you, Live,
+1. Read the lines under the title. The first counts the sessions. When CAO answers, the
+   second shows the CAO address and version. When a session needs you, the title shows
+   **NEEDS YOU: *N***. The Hermes sidebar has no count for a plugin item, so the count is in
+   the page header.
+2. When something is wrong, the page says what:
+   - CAO down and no earlier read: **Cannot reach CAO.** with the address, and an **Open
+     Settings** button. A CAO with authentication on shows **This CAO needs a sign-in.** The
+     page does not say there are no sessions.
+   - CAO down after an earlier read: a banner names the problem and says **Showing the last
+     snapshot, *N* old. Actions are off until CAO answers.** The cards stay, dimmed.
+   - The plugin backend stops answering after an earlier read: **Lost contact with the CAO
+     Shelf backend.**, with the same snapshot line. Before any read: **Cannot reach the CAO
+     Shelf backend.** and a **Try again** button.
+   - CAO up and no sessions: **No CAO sessions yet.** with the one **Start session** button.
+   - While CAO or the backend is down, **Start session**, **Ask**, the answer buttons,
+     **Stop...** and **Clean up stale** are off. Each says why and points at the banner.
+     **History**, **All history** and **Settings** stay on.
+3. Read the tier buttons. Each gives the number of sessions in one tier: Needs you, Live,
    Parked and Stale, over *N* h (where *N* is the `stale_hours` threshold). Click a button
    to show or hide that tier. Stale is hidden at first. The page keeps your choice.
-3. Read the line under the buttons. It counts the terminals by status. Idle is not running.
-4. Read the cards. Each card is one session. The first row is the conductor. The chips are
-   the helpers. A card shows five chips. If there are more, the last says **+N more**.
-   Hold the pointer on it to see the other helpers and their status. A Stale card is dimmed.
-   A card with the badge **no conductor** has no conductor. **Ask** is not on that card.
+4. Read the line under the buttons. It counts the terminals by status. Idle is not running.
+   If CAO has sessions whose names the shelf cannot address, a note says how many are hidden.
+5. Read the sections: **Needs you**, **Live now**, **Parked, idle under *N* h** and **Stale,
+   over *N* h, dimmed**, each with its count. An empty Needs you says **Nothing needs you.**;
+   an empty Live now says **Nothing is working.**
+6. Read the cards. Each card is one session:
+   - The name, and a tag for its tier: **NEEDS YOU** (or **NEEDS YOU, error**), **LIVE**,
+     **WARM, idle *N***, **PARKED, idle *N*** or **STALE, idle *N***.
+   - The conductor line, for example **conductor (developer)**, with its status and age.
+   - One chip per helper, with its status and age, **ORPHAN** when the terminal that created
+     it is gone, and **(peer)** for a peer. A card shows five chips. If there are more, the
+     last is **+*N***. Click it to open the details.
+   - Click the session name to open the details: a table of every terminal (terminal,
+     status, last_active, caller_id) and the poll class. Status is read off the screen, so
+     treat it as a hint; last_active is the better clock.
+   - A card with **no conductor** has a chip for its first terminal. **Ask** is off there,
+     and a note says why. You can still answer a waiting helper or stop the session.
+   - **conductor working, waiting on helper *name*** when the conductor waits on a helper.
+   - A terminal in error says **reported an error**. The shelf cannot answer an error; look
+     at that terminal in CAO.
 
 When a session comes to need you, the page says so once (screen readers read it too).
 
@@ -314,18 +350,21 @@ If only part of the inbox was read, the page says that older helpers may be miss
 
 ### Ask the conductor
 
-1. Find the session card.
-2. Type the message in **Ask the conductor**.
-3. Click **Ask**.
+1. On the card, click **Ask**. A field opens with the cursor in it. Press Escape to close it.
+2. Type the message (at most 8,000 characters).
+3. Click **Send**.
 
-| CAO result | The page shows |
+The card says what CAO reported:
+
+| CAO result | The card shows |
 |---|---|
-| `delivered` | Message delivered to the conductor of *name*. |
+| `delivered` | Message delivered to the conductor of *name*. The button says **Sent**. |
 | `pending` | Message queued: the conductor of *name* is busy and CAO will deliver it when it is idle. |
 | `failed` | CAO could not deliver the message to the conductor of *name*. |
 | `unknown` | CAO accepted the message for *name*; its delivery could not be confirmed. |
 
-If the conductor changed after the page was drawn, nothing is sent. The page tells you to reload.
+If the conductor changed after the page was drawn, nothing is sent. The card says **This
+session changed, reload. Nothing was sent.** and offers **Reload**.
 
 ### When CAO does not answer
 
@@ -342,7 +381,9 @@ sent: a newer draft typed while the call ran stays.
 | Stop | `<name>: not known whether it stopped` | The next read shows whether the session is gone. The plan is used, so open **Stop…** again if it is still there. |
 
 A Start over REST (`pluginCtx.rest`) that fails without the plugin's own error is "not known"
-too: Hermes Desktop ends a REST call after 30 seconds, and the plugin may still make the session.
+too: the page ends a REST Start 15 seconds after the plugin's Start wait (460 seconds at CAO's
+default `provider_init_timeout` of 60 s; see [Start a session](#start-a-session)), and a call can
+also fail before that (a dropped connection), while the plugin may still make the session.
 A Start the plugin refused with its own error is a known failure, and so is a plain 4xx, which
 Hermes answers before the plugin runs (a 401 from its sign-in check, a 404).
 
@@ -355,20 +396,38 @@ answer in time), and you can try again.
 
 Do this only when a terminal status is `waiting_user_answer`.
 
-1. Read the question on the card (the last non-empty line). Click **Last N lines** to
-   see the lines before it.
+1. Read the question on the card and how long it has waited (**about *N* min**). On a Claude
+   Code menu read from the screen, the question is the text above the options (for example
+   **asks: "Which colour do you prefer?"**), not the menu's footer; otherwise it is the last
+   non-empty line. Click **Show prompt** to see the lines before it.
 2. Answer:
-   - Click a suggested answer (**Approve** or **Deny**). The page sends it at once. There is no second click.
-   - Or type an answer, then click **Answer**.
+   - Click a suggested answer after **Sends at once:** (**Approve** / **Deny** for
+     `mock_cli`; on this plugin, numbered menu options for `claude_code` when CAO supports
+     `mode=screen` (older CAO servers show no suggestions for Claude Code)). The page sends it
+     at once.
+     There is no second click.
+   - Or type an answer (at most 2,000 characters) next to them, then click **Send answer**.
+   - A Claude Code question with several choices (multi-select), or a form of several questions
+     (and its review screen, **1. Submit answers** / **2. Cancel**), has no buttons and no typed
+     answer. The card quotes the question and says to answer it in the terminal. Recorded on
+     Claude Code 2.1.358: an answer sent from the shelf there picks one choice and submits the
+     form, or is recorded as the text of the first answer. **Show prompt** still shows the form,
+     and the plugin refuses an answer to it from any page (`answer_in_terminal`, nothing typed).
 
-The page reads the question again every 10 seconds and each time the terminal changes. If
-the question changes after you typed, the page clears your answer and tells you.
+The page reads the question again every 10 seconds and each time the terminal changes. When
+the question changes while the box is open, the box says **New question. Read it before you
+answer.**, so two questions with the same options (**1. Yes** / **2. No**) are told apart. If
+you had typed an answer for the old question, the page clears it and says that instead. If the
+prompt cannot be read, or has no readable text yet, the card says so and offers **Read
+again**.
 
 The plugin reads the terminal again before it sends, and sends only to the question the
-page showed:
-- Not waiting: nothing sent.
-- Different question: nothing sent. The page reads the new question and clears your typed answer.
-- Answered in the last 30 seconds: nothing sent.
+page showed. The card says what happened:
+- Not waiting: **is no longer waiting. Nothing was sent.** in place of the answer box,
+  until a read shows a new question from that terminal; then the answer box is back.
+- Different question: **asks something new. Nothing was sent.** The page reads the new
+  question and clears your typed answer.
+- Answered in the last 30 seconds: **was answered moments ago. Nothing was sent.**
 - No readable text: no way to answer until one is available.
 - With several machines, an Answer sent to a machine's gateway waits for another answer to the same
   terminal, makes these checks and starts to send the answer within 24 seconds; after that nothing
@@ -378,33 +437,103 @@ page showed:
 
 ### Start a session
 
-1. Click **Start session**.
-2. Select a profile.
-3. Type the full path of the working directory.
-4. Type a session name (optional; CAO chooses if empty).
-5. Type a first message (optional).
-6. Type a model identifier (optional). Leave it empty to use the profile's model, or the
+1. Click **Start session**. The dialog **Start a session** opens.
+2. Select a **Profile**. Its description shows under the list. While the profiles load, the
+   list says **Loading profiles...**; with none, it says **No profiles found** and **Start**
+   stays off.
+3. Type a **Provider (optional)**, for example `claude_code`. The field shows the profile's
+   provider as its placeholder, or "profile default" when the profile names none. Leave
+   it empty to use the profile's provider; CAO falls back to `kiro_cli` when the profile
+   names none.
+4. Type the full path of the **Working directory (required)**.
+5. Type a **First message (optional)**.
+6. Type a **Session name (optional)**; CAO chooses one if it is empty. A name must start
+   with a letter or digit and hold only letters, digits, dash and underscore, up to 59
+   characters. The dialog says so at once, and **Start** stays off.
+7. Type a **Model (optional)**. Leave it empty to use the profile's model, or the
    provider's default. CAO can refuse to apply the model. When it does, the dialog stays
    open and tells you. The session runs with a different model.
-7. Click **Start**.
+8. Click **Start**.
 
-Nothing is sent before you click **Start**. When the start succeeds, the page shows the
-name of the new session. If the start fails with a known error, the dialog stays open with
-the error; change the form or click **Start** again. If it is not known whether it started,
-the dialog closes: see [When CAO does not answer](#when-cao-does-not-answer).
+Nothing is sent before you click **Start**. A field left empty is not sent. Once you have
+typed in the dialog, Escape and a click outside it do not close it; **Cancel** does. While
+**Starting...** shows, nothing closes the dialog and **Cancel** is off: closing would not stop
+the start, and a new dialog would start a second session. When the start succeeds, the dialog
+closes, the page shows the name of the new session and reads the shelf again. If the start
+fails with a known error, the dialog stays open with the error; change the form or click
+**Start** again in the same dialog (same request, not a second session). If it is not known
+whether it started, the dialog closes: see [When CAO does not answer](#when-cao-does-not-answer).
 
-### Stop a session
+CAO answers a Start only once the CLI is ready, which can take minutes. **Start** reads
+**Starting...** until then. The page waits as long as the backend does plus 15 s, in place of
+the Hermes default of 30 s: right before each Start the page asks
+`GET /api/plugins/cao-shelf/profiles/{name}/start-timeout?idempotency_key=...`, which answers CAO's
+own allowance for that profile plus 15 s (445 s at CAO's default `provider_init_timeout` of 60 s;
+CAO releases after 2.8.0 report it, an older CAO gets a fixed 445 s), and the backend's Start with
+that key waits exactly that, while the page waits 15 s more (over a machine's gateway 17 s: the
+connect too, so 462 s at the default). If the lookup fails, the Start is not
+sent and the dialog shows the error. Only the Start waits longer; every other request keeps the
+Hermes default.
+
+With several machines, the wait is that of the machine you chose: the page asks that machine's
+backend, on the same route as the Start (the RPC method `profiles.start_timeout`, or the
+`start-timeout` route above when the page falls back to REST), and that backend reads its own
+CAO's allowance.
+
+The long Start wait, the reasons below, the `mode=screen` prompt read and the Claude Code menu
+answers are options of the shared backend that this plugin turns on (`HostOptions` in
+`cao_shelf/options.py`, set in `dashboard/plugin_api.py` for the backend of every machine). The Kiro Crew CAO Shelf leaves them
+off and keeps its own behaviour: a 30 s Start wait, one message for a refused Start, and quick
+answers for `mock_cli` only.
+
+The reason a Start was refused is CAO's: CAO releases after 2.8.0 say it in an
+`X-CAO-Start-Reason` header of their error, and the plugin shows its own message for it (CAO's
+text is never shown). An older CAO says none, so the
+Start error is the general one (the name may be in use, the folder missing or the profile not
+installed).
+
+- **CAO did not answer, so it is not known whether the session started. Check the shelf before
+  you start it again.** The backend's wait (CAO's own start allowance plus 15 s) ran out while
+  CAO may still be at work: the backend answers `502 result_unknown` with `detail.reason`
+  `still_starting`. The Start dialog closes, the Start is not sent again with its key, and
+  **Start session** stays off on that machine until the shelf was read after the Start's time
+  ran out (then **Start anyway**). Watch the shelf for the session before you start it again.
+- **The kiro_cli CLI started but did not become ready within CAO's start limit. Raise CAO's
+  provider_init_timeout (now 60 s), or choose another provider.** CAO gave up on the CLI. The
+  provider is named (here `kiro_cli`, which CAO uses when neither you nor the profile chose
+  one). The number is the `provider_init_timeout` the provider's wait read, as that machine's
+  CAO said it with the failure. When CAO says that value was the profile's own, the sentence
+  says **Raise the profile's provider_init_timeout**: set `provider_init_timeout` in the
+  profile. Otherwise set `CAO_PROVIDER_INIT_TIMEOUT` for `cao-server`: `kiro_cli`, `cursor_cli`
+  and `omp` read only that one, whatever the profile sets. A CAO that did not say the number gets
+  the sentence without one. Or type another **Provider**.
+- **The mcode CLI started but did not become ready within its own start limit, which CAO's
+  provider_init_timeout does not change.** The provider waited a fixed time, or a floor above
+  `provider_init_timeout` (MiniMax Code and Kimi 120 s, Qwen and Antigravity 180 s, at CAO's
+  default 60 s), so raising the setting below that floor changes nothing. Check that the CLI
+  starts by itself, or type another **Provider**.
+
+### Stop a session, or clean up stale ones
 
 A stop removes the session in CAO. You cannot undo it.
 
-1. On the card, click **Stop…**.
-2. Read the dialog. It names the session and each terminal that will stop.
-3. If it says the session is working, read that warning. Select **I understand this throws
-   away work in progress**. **Stop session** stays off until you do.
-4. Click **Cancel** to send nothing, or **Stop session** to stop.
+1. On the card, click **Stop...**. Or, under the cards, click **Clean up stale (*N*)...**
+   to stop stale sessions. It is off while nothing is stale. With several machines, each
+   machine's section has its own **Clean up stale (*N*)...**, which plans and stops on that
+   machine only. One Stop runs at a time, and its dialog stays open, with its results, after
+   the stopped sessions leave the cards.
+2. The dialog makes the list (**Making the list...**). It names each session, how long it
+   has been idle, and each terminal that will stop. Nothing is ticked at first.
+3. Tick the sessions to stop. In **Clean up stale sessions**, **Select all** ticks them all.
+4. If a listed session is working or waiting for you, a **Heads up:** warning says so. To
+   stop such a session from its card, first tick **I understand this throws away work in
+   progress**.
+5. Click **Cancel** to send nothing, or the red **Stop *N* sessions (*M* terminals)** button.
 
-The plugin reads the session again before the stop. If it changed, nothing is stopped. The
-page shows the result and the reason, for example `skipped, it changed since the list was made`.
+The plugin reads each session again before the stop. If one changed, it is not stopped.
+The dialog lists the result for each session, for example `skipped, it changed since the
+list was made`, and closes with **Done**. If the list is too old, it says **This list
+expired. Close the dialog and open it again.**
 
 ## Several machines
 
@@ -702,7 +831,10 @@ keeps one process per data folder.
 
 *What you see.* A Hermes gateway runs the calls of one connection one after another. So an Ask,
 an Answer, a Start or a Stop can wait there behind a long call of the page on that machine, such
-as a Stop of many sessions. The page may say "No answer from this machine in time" first. A
+as a Stop of many sessions. A Start is not such a long call: the plugin answers it at once and
+makes the session beside the machine's other calls, and the page reads the Start's result
+(`start.result`) every 2 seconds until it is known, so the shelf of that machine, its questions,
+Ask, Answer and Stop keep working while CAO starts the CLI. The page may say "No answer from this machine in time" first. A
 write that runs after the page stopped waiting does nothing: the plugin refuses it with "This
 request reached this machine too late …, so nothing was sent to CAO".
 
@@ -759,7 +891,12 @@ its hold at once. The page keeps this record while the plugin is loaded: leaving
 coming back, or a switch between one machine and several, keeps it, also on a Hermes Desktop
 without several machines. To start again after a not-known Start:
 
-1. Wait until the start's time has run out (about 50 seconds after you pressed Start). Until
+1. Wait until the start's time has run out: the plugin's Start wait for that profile plus
+   about 17 seconds after you pressed Start (over a machine's gateway the connect's 2 s and 15 s;
+   over REST 15 s). At CAO's default `provider_init_timeout` of 60 s the wait is 445 s, so that is
+   about 462 seconds (7.7 minutes); a profile with its own 300 s waits 1275 s, about 1292 seconds
+   (21.5 minutes). A Start whose result came back (it started, or CAO refused it) holds nothing.
+   Until
    then the machine says "Start is off on this machine: the last start's result is not known.
    It stays off until that start's time has run out and this machine has read CAO since then."
 2. Wait for a read of that machine that its backend made after that time, of any profile. That
@@ -813,13 +950,16 @@ profile, that is `~/.hermes/plugin-data/cao-shelf`:
 
 | You see | Cause and fix |
 |---|---|
-| "CAO is not reachable" and no sessions | Start `cao-server`, or fix the CAO address in **Settings** (or with `PUT /api/plugins/cao-shelf/config`). |
-| CAO down with an earlier read | The page shows the old read and says so. It recovers when CAO returns. |
-| Start, Ask, Answer, Stop are off | CAO is not answering. Start it or wait for it to return. |
+| "Cannot reach CAO." and no sessions | Start `cao-server`, or fix the CAO address in **Settings** (or with `PUT /api/plugins/cao-shelf/config`). |
+| CAO down with an earlier read | The banner says "Showing the last snapshot". The page recovers when CAO returns. |
+| "Lost contact with the CAO Shelf backend." | The plugin routes stopped answering. Check that Hermes is running and the plugin is enabled. |
+| Start, Ask, answers, Stop are off | CAO or the backend is not answering. The banner says which. Start it or wait for it to return. |
 | "forbidden_host" after changing the address | `cao_url` must be `http://` and loopback only. Fix it in **Settings** (or with `PUT /api/plugins/cao-shelf/config`). |
 | "<name> is no longer waiting" | The terminal left `waiting_user_answer`. Nothing sent. |
 | "<name> asks something new" | The prompt changed. Read the new question and answer again. |
 | "answered moments ago" | Same prompt answered in last 30 s. Wait and try again. |
+| Start says "it is not known whether the session started" and the dialog closed | The backend stopped waiting before CAO answered (`502 result_unknown`, `detail.reason` `still_starting`). Watch the shelf for the session; start again (**Start anyway**) only if it does not appear. |
+| Start says the CLI "did not become ready within CAO's start limit" | Raise `provider_init_timeout` (`CAO_PROVIDER_INIT_TIMEOUT`) for `cao-server`, or choose another provider. |
 | "This session changed, reload" | The conductor or terminals changed. Reload. |
 | Session name refused | Names must match `[A-Za-z0-9][A-Za-z0-9_-]{0,58}`. |
 | 401 on every request | Sign in to Hermes. The plugin routes require a session token. |

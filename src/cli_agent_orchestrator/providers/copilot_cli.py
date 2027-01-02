@@ -27,6 +27,10 @@ from cli_agent_orchestrator.utils.mcp_resolution import (
     forward_terminal_identity,
     resolve_mcp_server_config,
 )
+from cli_agent_orchestrator.utils.start_failure import (
+    provider_not_ready_error,
+    shell_not_ready_error,
+)
 from cli_agent_orchestrator.utils.terminal import wait_for_shell
 
 logger = logging.getLogger(__name__)
@@ -445,7 +449,9 @@ class CopilotCliProvider(BaseProvider):
             shell_ready = await self._wait_for_shell_ready(timeout=init_timeout)
 
         if not shell_ready:
-            raise TimeoutError(f"Shell initialization timed out after {init_timeout}s")
+            raise shell_not_ready_error(
+                f"Shell initialization timed out after {init_timeout}s", provider="copilot_cli"
+            )
 
         command = await asyncio.to_thread(self._command)
         await asyncio.to_thread(
@@ -470,7 +476,11 @@ class CopilotCliProvider(BaseProvider):
             await asyncio.sleep(1.0)
 
         await asyncio.to_thread(self._log_unready_screen)
-        raise TimeoutError("Copilot initialization timed out after 60 seconds")
+        raise provider_not_ready_error(
+            "Copilot initialization timed out after 60 seconds",
+            provider="copilot_cli",
+            follows_init_timeout=False,
+        )
 
     def _log_unready_screen(self) -> None:
         lines = self._history(tail_lines=60).splitlines()

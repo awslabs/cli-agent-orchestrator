@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import http.client
 import json
 import logging
@@ -14,14 +15,27 @@ import cao_shelf_support as sup
 import pytest
 from cao_shelf import prompts
 from cao_shelf.errors import ShelfError
-from cao_shelf_support import ActionsRig, validate
+from cao_shelf_support import HERMES_OPTIONS, ActionsRig, validate
+
+# The Hermes host's options without the ones of #2040 that change how a write's failure is told
+# (``result_unknown``, ``write_bounds``, ``loopback_numbers``): those have their own tests
+# (test_cao_shelf_result_unknown.py, test_cao_shelf_budgets.py), and these keep the codes they pin.
+SCREEN_OPTIONS = dataclasses.replace(
+    HERMES_OPTIONS, result_unknown=False, write_bounds=False, loopback_numbers=False
+)
 
 WAITING = "b94da5c6"  # the tester in payments-fix, waiting_user_answer on the busy day
 
 
-@pytest.fixture
-def rig(tmp_path: Path) -> ActionsRig:
-    r = ActionsRig(tmp_path, "busy").warm()
+@pytest.fixture(params=[True, False], ids=["screen", "full-fallback"])
+def rig(tmp_path: Path, request: pytest.FixtureRequest) -> ActionsRig:
+    """pr-review F12 on #2048: every prompt and answer test runs twice, against a CAO with
+    ``mode=screen`` (rendered, escape-free text) and against an older one that answers it 422.
+    Both with the Hermes host's prompt options (``SCREEN_OPTIONS``); test_cao_shelf_host_options.py
+    has the Kiro Crew host's (the defaults)."""
+    r = ActionsRig(tmp_path, "busy", options=SCREEN_OPTIONS)
+    r.cao.screen_mode = request.param
+    r.warm()
     real = r.cao._route
 
     def guarded(method: str, path: str, query: Dict[str, str], body: Any) -> Any:
@@ -60,14 +74,14 @@ def test_prompt_of_a_waiting_terminal_has_tail_and_suggestions(rig: ActionsRig) 
     assert got["status"] == "waiting_user_answer" and got["provider"] == "mock_cli"
     assert got["tail"] == ["line one", "APPROVAL_REQUIRED: push to origin?"]
     assert got["suggested"] == [{"label": "Approve", "send": "y"}, {"label": "Deny", "send": "n"}]
-    assert rig.cao.count("GET", f"/terminals/{WAITING}/output") == 1
+    assert rig.cao.output_reads(WAITING) == 1
     assert rig.cao.writes() == []
 
 
 def test_prompt_of_a_terminal_that_is_not_waiting_reads_no_output(rig: ActionsRig) -> None:
     got = rig.actions.prompt("1b964846")
     assert got["status"] == "processing" and got["tail"] == [] and got["suggested"] == []
-    assert rig.cao.count("GET", "/terminals/1b964846/output") == 0
+    assert rig.cao.output_reads("1b964846") == 0
 
 
 def test_prompt_of_an_error_terminal_has_a_tail_but_no_suggestions(rig: ActionsRig) -> None:
@@ -110,10 +124,10 @@ def test_prompt_tail_is_kept_ten_seconds_only(rig: ActionsRig) -> None:
     rig.actions.prompt(WAITING)
     rig.now += 9
     rig.actions.prompt(WAITING)
-    assert rig.cao.count("GET", f"/terminals/{WAITING}/output") == 1
+    assert rig.cao.output_reads(WAITING) == 1
     rig.now += 2
     rig.actions.prompt(WAITING)
-    assert rig.cao.count("GET", f"/terminals/{WAITING}/output") == 2
+    assert rig.cao.output_reads(WAITING) == 2
 
 
 def test_prompt_errors(rig: ActionsRig) -> None:
@@ -622,13 +636,13 @@ def test_the_prompt_cache_ends_at_a_new_generation(rig: ActionsRig) -> None:
     rig.cao.terminals[WAITING]["status_generation"] = 3
     rig.actions.prompt(WAITING)
     rig.actions.prompt(WAITING)
-    assert rig.cao.count("GET", f"/terminals/{WAITING}/output") == 1
+    assert rig.cao.output_reads(WAITING) == 1
     rig.cao.terminals[WAITING]["status_generation"] = 4
     rig.actions.prompt(WAITING)
-    assert rig.cao.count("GET", f"/terminals/{WAITING}/output") == 2
+    assert rig.cao.output_reads(WAITING) == 2
     rig.cao.terminals[WAITING]["output_generation"] = 9  # new output, same status
     rig.actions.prompt(WAITING)
-    assert rig.cao.count("GET", f"/terminals/{WAITING}/output") == 3
+    assert rig.cao.output_reads(WAITING) == 3
 
 
 # -------------------------------------------------------------------------------------- ask
@@ -697,7 +711,8 @@ def test_start_sends_the_profile_name_directory_key_and_message_body(rig: Action
         "idempotency_key": f"{1:032x}",
     }
     assert json.loads(rig.cao.bodies[-1] or b"{}") == {"initial_message": "hello there"}
-    assert 30.0 in rig.opener.timeouts  # start may take as long as the provider needs
+    # a CAO that does not report its start allowance: the fixed fallback, 430 + 15 s
+    assert 445.0 in rig.opener.timeouts
 
 
 def test_start_without_name_provider_or_message(rig: ActionsRig) -> None:
@@ -954,3 +969,402 @@ def test_profiles_are_cached_for_a_minute(rig: ActionsRig) -> None:
     rig.now += 2
     assert rig.actions.profiles()["profiles"][0]["name"] == "developer"
     assert rig.cao.count("GET", "/agents/profiles") == 2
+
+
+# ------------------------------------------------------------------------ start providers
+
+
+def test_known_providers_match_cao_provider_type() -> None:
+    """_KNOWN_PROVIDERS must stay in step with CAO's ProviderType enum values."""
+    from cao_shelf.actions import _KNOWN_PROVIDERS
+
+    provider_py = sup.ROOT.parents[2] / "src" / "cli_agent_orchestrator" / "models" / "provider.py"
+    text = provider_py.read_text("utf-8")
+    values = set(re.findall(r'= "([^"]+)"', text))
+    assert values, "could not parse ProviderType values; has the file moved?"
+    assert _KNOWN_PROVIDERS == values
+
+
+# ------------------------------------------------------------------------------- screen mode
+MENU_FIXTURE = (sup.FIXTURES / "screens" / "claude_code_menu.txt").read_text()
+
+
+def _screen_rig(tmp_path: Path, *, screen_mode: bool = True) -> ActionsRig:
+    r = ActionsRig(tmp_path, "busy", options=HERMES_OPTIONS)
+    r.cao.screen_mode = screen_mode
+    r.cao.terminals[WAITING]["provider"] = "claude_code"
+    r.cao.screen_outputs[WAITING] = MENU_FIXTURE
+    return r.warm()
+
+
+def test_screen_mode_used_when_available(tmp_path: Path) -> None:
+    rig = _screen_rig(tmp_path)
+    got = rig.actions.prompt(WAITING)
+    sup.validate_hermes("actions.schema.json", got, "PromptResponse")
+    assert got["question"] == "Pick a colour"
+    assert any("screen" in c[2].get("mode", "") for c in rig.cao.calls)
+    assert got["tail"][0].strip() == "Pick a colour"
+    assert got["provider"] == "claude_code"
+
+
+def test_screen_422_falls_back_to_full(tmp_path: Path) -> None:
+    rig = _screen_rig(tmp_path, screen_mode=False)
+    rig.cao.outputs[WAITING] = "line one\nAPPROVAL_REQUIRED: push to origin?\n"
+    got = rig.actions.prompt(WAITING)
+    assert got["tail"] == ["line one", "APPROVAL_REQUIRED: push to origin?"]
+    assert got["suggested"] == []  # claude_code provider, but fallback path: no Claude suggestions
+
+
+def test_screen_422_then_cached_skip(tmp_path: Path) -> None:
+    """pr-review F13 on #2048: past the 10 s tail cache, so the second prompt reads CAO again;
+    the remembered 422 means it goes straight to mode=full."""
+    from cao_shelf.actions import PROMPT_CACHE_SECONDS
+
+    rig = _screen_rig(tmp_path, screen_mode=False)
+    rig.actions.prompt(WAITING)
+    assert rig.cao.reads_in_mode(WAITING, "screen") == 1
+    assert rig.cao.reads_in_mode(WAITING, "full") == 1
+    rig.now += PROMPT_CACHE_SECONDS + 1
+    rig.actions.prompt(WAITING)
+    assert rig.cao.reads_in_mode(WAITING, "screen") == 1  # no second probe
+    assert rig.cao.reads_in_mode(WAITING, "full") == 2  # exactly one more full read
+    # the answer's uncached read follows the same rule
+    rig.actions.answer(WAITING, answer_body(rig))
+    assert rig.cao.reads_in_mode(WAITING, "screen") == 1
+
+
+def test_screen_reprobe_on_identity_change(tmp_path: Path) -> None:
+    rig = _screen_rig(tmp_path, screen_mode=False)
+    rig.actions.prompt(WAITING)
+    rig.poller._st.version = "3.0.0"
+    rig.now += 11
+    rig.cao.screen_mode = True
+    rig.actions.prompt(WAITING)
+    screen_attempts = sum(1 for _, _, q in rig.cao.calls if q.get("mode") == "screen")
+    assert screen_attempts == 2
+
+
+def test_screen_reprobe_after_health_interval(tmp_path: Path) -> None:
+    from cao_shelf.poller import HEALTH_INTERVAL
+
+    rig = _screen_rig(tmp_path, screen_mode=False)
+    rig.actions.prompt(WAITING)
+    rig.now += HEALTH_INTERVAL + 1
+    rig.cao.screen_mode = True
+    rig.actions.prompt(WAITING)
+    screen_attempts = sum(1 for _, _, q in rig.cao.calls if q.get("mode") == "screen")
+    assert screen_attempts == 2
+
+
+def test_screen_text_shown_without_damage(tmp_path: Path) -> None:
+    rig = _screen_rig(tmp_path)
+    got = rig.actions.prompt(WAITING)
+    joined = "\n".join(got["tail"])
+    assert "❯" in joined
+    assert "↑/↓" in joined
+    assert "\x1b" not in joined
+
+
+def test_claude_suggestions_from_screen(tmp_path: Path) -> None:
+    rig = _screen_rig(tmp_path)
+    got = rig.actions.prompt(WAITING)
+    assert got["suggested"] == [
+        {"label": "1. Red", "send": "1"},
+        {"label": "2. Blue", "send": "2"},
+    ]
+
+
+def test_no_claude_suggestions_from_fallback(tmp_path: Path) -> None:
+    rig = _screen_rig(tmp_path, screen_mode=False)
+    rig.cao.outputs[WAITING] = MENU_FIXTURE
+    got = rig.actions.prompt(WAITING)
+    assert got["suggested"] == []
+
+
+def test_stray_numbered_lines_above_block_not_offered(tmp_path: Path) -> None:
+    screen = (
+        "  Step 1. install\n"
+        "  Step 2. configure\n"
+        "\n"
+        "  ❯ 1. Continue\n"
+        "    2. Cancel\n"
+        "\n"
+        "  ↑/↓ to navigate · enter to select · esc to cancel\n"
+    )
+    rig = _screen_rig(tmp_path)
+    rig.cao.screen_outputs[WAITING] = screen
+    got = rig.actions.prompt(WAITING)
+    assert len(got["suggested"]) == 2
+    labels = [s["label"] for s in got["suggested"]]
+    assert "install" not in labels and "configure" not in labels
+    assert labels == ["1. Continue", "2. Cancel"]
+
+
+def test_non_menu_screen_offers_none(tmp_path: Path) -> None:
+    rig = _screen_rig(tmp_path)
+    rig.cao.screen_outputs[WAITING] = "  Running tests...\n  All passed.\n"
+    got = rig.actions.prompt(WAITING)
+    assert got["suggested"] == []
+
+
+def test_prompt_changed_digest_with_screen(tmp_path: Path) -> None:
+    rig = _screen_rig(tmp_path)
+    body_a = answer_body(rig, WAITING)
+    rig.cao.screen_outputs[WAITING] = MENU_FIXTURE.replace("Red", "Green")
+    rig.now += 11
+    changed(rig, body_a)
+
+
+def test_mock_cli_unchanged_with_screen_mode(tmp_path: Path) -> None:
+    rig = ActionsRig(tmp_path, "busy", options=HERMES_OPTIONS).warm()
+    got = rig.actions.prompt(WAITING)
+    assert got["suggested"] == [{"label": "Approve", "send": "y"}, {"label": "Deny", "send": "n"}]
+
+
+def test_mock_cli_suggest_works_on_screen_text(tmp_path: Path) -> None:
+    rig = ActionsRig(tmp_path, "busy", options=HERMES_OPTIONS).warm()
+    rig.cao.screen_outputs[WAITING] = "line one\nAPPROVAL_REQUIRED: push to origin?\n"
+    got = rig.actions.prompt(WAITING)
+    assert got["suggested"] == [{"label": "Approve", "send": "y"}, {"label": "Deny", "send": "n"}]
+
+
+# -------------------------------------------------------------------------- prompt shape unit tests
+def test_claude_code_menu_parsing() -> None:
+    tail = prompts.clean_screen(MENU_FIXTURE)
+    got = prompts.suggest_from_screen(tail, "claude_code")
+    assert got == [{"label": "1. Red", "send": "1"}, {"label": "2. Blue", "send": "2"}]
+
+
+def test_claude_code_menu_with_capital_enter() -> None:
+    screen = "  1. Yes\n" "  2. No\n" "\n" "  ↑/↓ to navigate · Enter to select · Esc to cancel\n"
+    tail = prompts.clean_screen(screen)
+    got = prompts.suggest_from_screen(tail, "claude_code")
+    assert got == [{"label": "1. Yes", "send": "1"}, {"label": "2. No", "send": "2"}]
+
+
+def test_claude_code_free_text_excluded() -> None:
+    screen = (
+        "  1. Red\n"
+        "  2. Blue\n"
+        "  3. Type something else\n"
+        "\n"
+        "  ↑/↓ to navigate · enter to select · esc to cancel\n"
+    )
+    tail = prompts.clean_screen(screen)
+    got = prompts.suggest_from_screen(tail, "claude_code")
+    assert got == [{"label": "1. Red", "send": "1"}, {"label": "2. Blue", "send": "2"}]
+
+
+def test_claude_code_chat_about_excluded() -> None:
+    screen = (
+        "  1. Apply fix\n"
+        "  2. Chat about this\n"
+        "\n"
+        "  ↑/↓ to navigate · enter to select · esc to cancel\n"
+    )
+    tail = prompts.clean_screen(screen)
+    got = prompts.suggest_from_screen(tail, "claude_code")
+    assert got == [{"label": "1. Apply fix", "send": "1"}]
+
+
+def test_no_footer_no_suggestions() -> None:
+    tail = prompts.clean_screen("  1. Yes\n  2. No\n")
+    assert prompts.suggest_from_screen(tail, "claude_code") == []
+
+
+def test_question_no_blank_line_above_options() -> None:
+    screen = (
+        "  Step 1. install\n"
+        "  Pick a colour\n"
+        "    1. Red\n"
+        "    2. Blue\n"
+        "\n"
+        "  ↑/↓ to navigate · enter to select · esc to cancel\n"
+    )
+    tail = prompts.clean_screen(screen)
+    got = prompts.suggest_from_screen(tail, "claude_code")
+    assert got == [{"label": "1. Red", "send": "1"}, {"label": "2. Blue", "send": "2"}]
+
+
+def test_numbered_line_above_question_not_collected() -> None:
+    screen = (
+        "  3. Stray option\n"
+        "  Pick a colour\n"
+        "    1. Red\n"
+        "    2. Blue\n"
+        "\n"
+        "  ↑/↓ to navigate · enter to select · esc to cancel\n"
+    )
+    tail = prompts.clean_screen(screen)
+    got = prompts.suggest_from_screen(tail, "claude_code")
+    assert len(got) == 2
+    assert got[0]["send"] == "1"
+
+
+def test_non_consecutive_numbers_give_empty() -> None:
+    screen = (
+        "    1. Red\n" "    3. Blue\n" "\n" "  ↑/↓ to navigate · enter to select · esc to cancel\n"
+    )
+    tail = prompts.clean_screen(screen)
+    assert prompts.suggest_from_screen(tail, "claude_code") == []
+
+
+def test_other_provider_no_claude_menu() -> None:
+    tail = prompts.clean_screen(MENU_FIXTURE)
+    assert prompts.suggest_from_screen(tail, "copilot_cli") == []
+
+
+FOOTER = "  \u2191/\u2193 to navigate \u00b7 enter to select \u00b7 esc to cancel"
+RECORDED_2351 = (
+    sup.ROOT.parents[2]
+    / "test"
+    / "providers"
+    / "fixtures"
+    / "claude_code_2351_ask_user_question.txt"
+)
+
+
+def _menu(*rows: str) -> List[Dict[str, str]]:
+    return prompts.suggest_from_screen(prompts.clean_screen("\n".join(rows) + "\n"), "claude_code")
+
+
+def test_recorded_2351_menu_gets_its_options() -> None:
+    """The AskUserQuestion screen recorded from Claude Code 2.1.351 (descriptions under each
+    option, the cursor on 1, "Type something else" last)."""
+    got = prompts.suggest_from_screen(
+        prompts.clean_screen(RECORDED_2351.read_text("utf-8")), "claude_code"
+    )
+    assert got == [{"label": "1. Red", "send": "1"}, {"label": "2. Blue", "send": "2"}]
+
+
+def test_recorded_2351_menu_offers_no_free_text_button() -> None:
+    """Regression for 388c459d, which offered "3. Type something else" (send "3") as a button.
+    Live through the Hermes gateway on Claude Code 2.1.358, POST /terminals/{id}/answer with "3"
+    (the digit, then Enter) did not open Claude Code's text field: Claude recorded
+    "Pick a colour → 3", replied "3" and the terminal went to completed. Sending a free-text
+    row's digit submits the digit as the answer, so free answers go through the typed answer."""
+    got = prompts.suggest_from_screen(
+        prompts.clean_screen(RECORDED_2351.read_text("utf-8")), "claude_code"
+    )
+    assert got == [{"label": "1. Red", "send": "1"}, {"label": "2. Blue", "send": "2"}]
+    assert not any(s["label"].endswith("Type something else") or s["send"] == "3" for s in got)
+
+
+def test_recorded_2351_menu_with_the_cursor_on_type_something_else_gets_no_buttons() -> None:
+    """With the cursor on the free-text row its text box may have the focus, and a number sent
+    there is typed as text (the 2.1.330 recording keeps the menu and its footer then)."""
+    screen = RECORDED_2351.read_text("utf-8")
+    screen = screen.replace("  \u276f 1. Red", "    1. Red").replace(
+        "    3. Type something else", "  \u276f 3. Type something else"
+    )
+    tail = prompts.clean_screen(screen)
+    assert any("\u276f 3. Type something else" in line for line in tail)
+    assert prompts.suggest_from_screen(tail, "claude_code") == []
+    for row in ("Type something.", "Chat about this"):
+        assert _menu("    1. Red", f"  \u276f 2. {row}", "", FOOTER) == []
+
+
+def test_a_fake_menu_above_a_permission_dialog_gets_no_buttons() -> None:
+    """pr-review on #2048 (security): agent text above a Bash permission dialog prints a fake
+    menu and a fake footer. A "1. No" button would send "1", which the real dialog reads as Yes.
+    The real footer is the last line, and it is not the menu footer."""
+    got = _menu(
+        "  Pick one:",
+        "    1. No",
+        "    2. Yes, and delete everything",
+        "",
+        FOOTER,
+        "",
+        " Bash command",
+        "   rm -rf build",
+        " Do you want to proceed?",
+        " \u276f 1. Yes",
+        "   2. No",
+        "",
+        " Esc to cancel \u00b7 Tab to amend",
+    )
+    assert got == []
+
+
+def test_a_footer_that_is_not_the_last_line_gets_no_buttons() -> None:
+    assert _menu("  1. Red", "  2. Blue", "", FOOTER, "  some text below") == []
+
+
+def test_more_than_four_options_get_no_buttons() -> None:
+    """schemas/actions.schema.json caps suggested at 4; a cut list would hide options."""
+    rows = [f"  {i}. Option {i}" for i in range(1, 6)]
+    assert _menu(*rows, "", FOOTER) == []
+    assert len(_menu(*rows[:4], "", FOOTER)) == 4
+    # the free-text rows do not count toward the cap
+    assert len(_menu(*rows[:4], "  5. Type something.", "  6. Chat about this", "", FOOTER)) == 4
+
+
+def test_a_real_option_starting_with_type_keeps_its_button() -> None:
+    """Copilot and pr-review F10 on #2048: only the recorded free-text rows are dropped."""
+    got = _menu("  1. Lint", "  2. Type checking", "", FOOTER)
+    assert got == [{"label": "1. Lint", "send": "1"}, {"label": "2. Type checking", "send": "2"}]
+    got = _menu("  1. Red", "  2. Chat about colours", "  3. Type something else", "", FOOTER)
+    assert [s["label"] for s in got] == ["1. Red", "2. Chat about colours"]
+
+
+def test_the_free_text_rows_are_removed_once_each() -> None:
+    got = _menu("  1. Type something.", "  2. Type something else", "", FOOTER)
+    assert got == [{"label": "1. Type something.", "send": "1"}]
+    got = _menu("  1. Red", "  2. Type something.", "  3. Chat about this", "", FOOTER)
+    assert got == [{"label": "1. Red", "send": "1"}]
+
+
+def test_a_numbered_description_under_the_last_option_is_not_the_option_column() -> None:
+    """Copilot P1 on #2048: "1. Choose blue" (column 7) under the last option, just above the
+    footer, was taken as the option column, and its button sent "1", which selects Red."""
+    rows = ("  \u276f 1. Red", "    2. Blue", "       1. Choose blue", "", FOOTER)
+    assert [s["send"] for s in _menu(*rows)] == ["1", "2"]
+    assert [s["label"] for s in _menu(*rows)] == ["1. Red", "2. Blue"]
+    # without a cursor row both columns read as a menu, so nothing is offered
+    assert _menu("    1. Red", "    2. Blue", "       1. Choose blue", "", FOOTER) == []
+
+
+def test_the_cursor_row_sets_the_option_column() -> None:
+    # a numbered line directly above the options, shallower, is not read as the menu
+    got = _menu("1. done", "  \u276f 1. Red", "    2. Blue", "", FOOTER)
+    assert [s["label"] for s in got] == ["1. Red", "2. Blue"]
+    # without the cursor, that line also reads as a menu (option 1 "done"): nothing is offered
+    assert _menu("1. done", "    1. Red", "    2. Blue", "", FOOTER) == []
+    # a cursor row that is not one of the options read, or two cursor rows, give nothing
+    assert (
+        _menu("  \u276f 1. Old", "  Pick a colour", "    1. Red", "    2. Blue", "", FOOTER) == []
+    )
+    assert _menu("  \u276f 1. Red", "  \u276f 2. Blue", "", FOOTER) == []
+
+
+def test_a_numbered_description_is_not_an_option() -> None:
+    """Copilot and pr-review F6 on #2048: "3. Choose blue" under option 2 is its description."""
+    got = _menu(
+        "  \u276f 1. Red",
+        "       Choose red",
+        "    2. Blue",
+        "       3. Choose blue",
+        "    3. Green",
+        "",
+        FOOTER,
+    )
+    assert [s["label"] for s in got] == ["1. Red", "2. Blue", "3. Green"]
+
+
+def test_a_shallower_numbered_line_ends_the_walk() -> None:
+    got = _menu("  9. Stray", "    1. Red", "    2. Blue", "", FOOTER)
+    assert [s["send"] for s in got] == ["1", "2"]
+
+
+def test_the_last_option_may_have_a_description() -> None:
+    """Copilot and pr-review F8 on #2048: the walk met the description before the option
+    column was known and gave []."""
+    got = _menu(
+        "  \u276f 1. Red", "       Choose red", "    2. Blue", "       Choose blue", "", FOOTER
+    )
+    assert got == [{"label": "1. Red", "send": "1"}, {"label": "2. Blue", "send": "2"}]
+
+
+def test_text_under_the_last_option_that_is_not_deeper_gets_no_buttons() -> None:
+    """Pins behaviour (the old walk also stopped there): only deeper text is a description."""
+    assert _menu("    1. Red", "    2. Blue", "  Pick one", "", FOOTER) == []

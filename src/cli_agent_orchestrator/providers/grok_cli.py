@@ -46,6 +46,11 @@ from cli_agent_orchestrator.utils.mcp_resolution import (
     forward_terminal_identity,
     resolve_mcp_server_config,
 )
+from cli_agent_orchestrator.utils.start_failure import (
+    InitTimeoutSettingName,
+    provider_not_ready_error,
+    shell_not_ready_error,
+)
 from cli_agent_orchestrator.utils.terminal import wait_for_shell
 from cli_agent_orchestrator.utils.text import strip_terminal_escapes
 from cli_agent_orchestrator.utils.tool_mapping import granted_mcp_servers
@@ -699,7 +704,9 @@ class GrokCliProvider(BaseProvider):
         init_timeout = float(self.get_init_timeout(profile))
         try:
             if not await wait_for_shell(self.terminal_id, timeout=init_timeout):
-                raise TimeoutError(f"Shell initialization timed out after {init_timeout:g}s")
+                raise shell_not_ready_error(
+                    f"Shell initialization timed out after {init_timeout:g}s", provider="grok_cli"
+                )
 
             command = await asyncio.to_thread(self._build_grok_command)
             from cli_agent_orchestrator.services.status_monitor import status_monitor
@@ -708,7 +715,9 @@ class GrokCliProvider(BaseProvider):
             await asyncio.to_thread(
                 get_backend().send_keys, self.session_name, self.window_name, command
             )
-            await self._wait_for_startup_ready(init_timeout)
+            await self._wait_for_startup_ready(
+                init_timeout, setting=self.init_timeout_setting_of(profile)
+            )
 
             # Grok preserves an existing config mode. Repair defensively after
             # startup in case a future release rewrites it during migration.
@@ -722,8 +731,12 @@ class GrokCliProvider(BaseProvider):
             await asyncio.to_thread(self.cleanup)
             raise
 
-    async def _wait_for_startup_ready(self, timeout: float) -> None:
+    async def _wait_for_startup_ready(
+        self, timeout: float, setting: InitTimeoutSettingName = "server"
+    ) -> None:
         """Wait for the composer, failing explicitly rather than granting trust.
+
+        ``timeout`` is the ``provider_init_timeout`` read from ``setting`` (named by the failure).
 
         Selecting ``No`` at Grok's directory-trust dialog quits and selecting
         ``Yes`` permits repository-controlled MCP/LSP/hooks under the terminal
@@ -752,7 +765,13 @@ class GrokCliProvider(BaseProvider):
                 return
             await asyncio.sleep(1.0)
 
-        raise TimeoutError(f"Grok CLI initialization timed out after {timeout:g}s")
+        raise provider_not_ready_error(
+            f"Grok CLI initialization timed out after {timeout:g}s",
+            provider="grok_cli",
+            follows_init_timeout=True,
+            init_timeout=timeout,
+            init_timeout_setting=setting,
+        )
 
     def _observe_status_buffer(self, output: str, *, at_rolling_capacity: bool) -> tuple[int, bool]:
         """Return the monotonic stream start for a rolling normalized buffer.

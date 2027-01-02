@@ -45,6 +45,7 @@ from cli_agent_orchestrator.providers.codex import (
     _toml_override,
     _toml_scalar,
 )
+from cli_agent_orchestrator.utils.start_failure import StartFailure, StartReason, start_failure_of
 
 FIXTURES_DIR = Path(__file__).parent / "fixtures"
 
@@ -1458,6 +1459,10 @@ class TestCodexConfigRejectionDiagnostic:
         assert "codexProfile" in message, "the CAO-side cause is not named"
         assert "timed out" not in message
         mock_wait_status.assert_not_called()
+        # Copilot 5116296663: codex did not start, and a client is told so
+        assert start_failure_of(excinfo.value) == StartFailure(
+            StartReason.PROVIDER_FAILED, provider="codex"
+        )
 
     @pytest.mark.asyncio
     @patch("cli_agent_orchestrator.providers.codex.asyncio.sleep", new_callable=AsyncMock)
@@ -1479,6 +1484,7 @@ class TestCodexConfigRejectionDiagnostic:
                 await provider.initialize()
 
         assert "cao_reviewer.config.toml" in str(excinfo.value)
+        assert start_failure_of(excinfo.value).reason is StartReason.PROVIDER_FAILED
 
     @pytest.mark.asyncio
     @patch("cli_agent_orchestrator.providers.codex.get_backend")
@@ -7876,9 +7882,18 @@ class TestOuterCapWithADialogUpFailsInitialization:
 
         provider = CodexProvider("test1234", "test-session", "window-0")
         with patch.object(provider, "_handle_trust_prompt", new=AsyncMock(return_value="blocked")):
-            with pytest.raises(TimeoutError, match="could not be dismissed"):
+            with pytest.raises(TimeoutError, match="could not be dismissed") as raised:
                 await provider.initialize()
         mock_wait_status.assert_not_called()
+        # Copilot 5116296663: a declared provider_not_ready, its cap the init timeout
+        assert type(raised.value) is TimeoutError
+        assert start_failure_of(raised.value).as_fields() == {
+            "reason": "provider_not_ready",
+            "provider": "codex",
+            "init_timeout_follows_setting": True,
+            "init_timeout_seconds": 60,
+            "init_timeout_setting": "server",
+        }
 
     @pytest.mark.asyncio
     @patch("cli_agent_orchestrator.providers.codex.asyncio.sleep", new_callable=AsyncMock)
@@ -7904,8 +7919,12 @@ class TestOuterCapWithADialogUpFailsInitialization:
 
         provider = CodexProvider("test1234", "test-session", "window-0")
         with patch.object(provider, "_handle_trust_prompt", new=AsyncMock(return_value="settled")):
-            with pytest.raises(TimeoutError, match="startup dialog on screen"):
+            with pytest.raises(TimeoutError, match="startup dialog on screen") as raised:
                 await provider.initialize()
+        # Copilot 5116296663: a declared provider_not_ready, not a bare TimeoutError
+        failure = start_failure_of(raised.value)
+        assert failure.reason is StartReason.PROVIDER_NOT_READY
+        assert (failure.provider, failure.init_timeout_follows_setting) == ("codex", True)
 
     @pytest.mark.asyncio
     @patch("cli_agent_orchestrator.providers.codex.asyncio.sleep", new_callable=AsyncMock)
@@ -8040,8 +8059,10 @@ class TestTransitionalIsAStartupOnlyState:
 
         provider = CodexProvider("test1234", "test-session", "window-0")
         with patch.object(provider, "_handle_trust_prompt", new=AsyncMock(return_value="settled")):
-            with pytest.raises(TimeoutError, match="startup dialog on screen"):
+            with pytest.raises(TimeoutError, match="startup dialog on screen") as raised:
                 await provider.initialize()
+        # the transitional frame's failure is declared too (Copilot 5116296663)
+        assert start_failure_of(raised.value).reason is StartReason.PROVIDER_NOT_READY
 
         # One initial read plus every re-read: the bound is the constant, not luck.
         assert (

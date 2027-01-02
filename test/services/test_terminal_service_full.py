@@ -3711,6 +3711,79 @@ class TestGetOutput:
 
         assert result == "full terminal output"
 
+    @patch("cli_agent_orchestrator.services.terminal_service.status_monitor")
+    @patch("cli_agent_orchestrator.backends.registry._backend")
+    @patch("cli_agent_orchestrator.services.terminal_service.get_terminal_metadata")
+    def test_get_output_screen_reads_backend_visible_only(
+        self, mock_get_metadata, mock_backend, mock_status_monitor
+    ):
+        """SCREEN reads the backend with visible_only=True, never the buffer."""
+        mock_get_metadata.return_value = {
+            "tmux_session": "cao-session",
+            "tmux_window": "developer-abcd",
+        }
+        mock_backend.get_screen.return_value = "line1\nline2\n\n\n"
+
+        result = get_output("test1234", OutputMode.SCREEN)
+
+        assert result == "line1\nline2"
+        mock_backend.get_screen.assert_called_once_with("cao-session", "developer-abcd")
+        mock_backend.get_history.assert_not_called()
+        mock_status_monitor.get_buffer.assert_not_called()
+
+    @patch("cli_agent_orchestrator.services.terminal_service.status_monitor")
+    @patch("cli_agent_orchestrator.backends.registry._backend")
+    @patch("cli_agent_orchestrator.services.terminal_service.get_terminal_metadata")
+    def test_get_output_screen_failed_read_raises(
+        self, mock_get_metadata, mock_backend, mock_status_monitor
+    ):
+        """Copilot on #2048: a screen the backend could not read is an error, not ""."""
+        from cli_agent_orchestrator.backends.base import TerminalBackendError
+
+        mock_get_metadata.return_value = {
+            "tmux_session": "cao-session",
+            "tmux_window": "developer-abcd",
+        }
+        mock_backend.get_screen.side_effect = TerminalBackendError("pane read failed")
+
+        with pytest.raises(TerminalBackendError):
+            get_output("test1234", OutputMode.SCREEN)
+        mock_status_monitor.get_buffer.assert_not_called()
+
+    @patch("cli_agent_orchestrator.services.terminal_service.status_monitor")
+    @patch("cli_agent_orchestrator.backends.registry._backend")
+    @patch("cli_agent_orchestrator.services.terminal_service.get_terminal_metadata")
+    def test_get_output_full_does_not_use_the_screen_read(
+        self, mock_get_metadata, mock_backend, mock_status_monitor
+    ):
+        """FULL keeps its buffer-then-get_history read; only SCREEN uses get_screen."""
+        mock_get_metadata.return_value = {
+            "tmux_session": "cao-session",
+            "tmux_window": "developer-abcd",
+        }
+        mock_status_monitor.get_buffer.return_value = ""
+        mock_backend.get_history.return_value = ""
+
+        assert get_output("test1234", OutputMode.FULL) == ""
+        mock_backend.get_screen.assert_not_called()
+
+    @patch("cli_agent_orchestrator.services.terminal_service.status_monitor")
+    @patch("cli_agent_orchestrator.backends.registry._backend")
+    @patch("cli_agent_orchestrator.services.terminal_service.get_terminal_metadata")
+    def test_get_output_screen_preserves_leading_and_inner_blanks(
+        self, mock_get_metadata, mock_backend, mock_status_monitor
+    ):
+        """SCREEN drops trailing blank lines but keeps leading/inner layout."""
+        mock_get_metadata.return_value = {
+            "tmux_session": "cao-session",
+            "tmux_window": "developer-abcd",
+        }
+        mock_backend.get_screen.return_value = "\nheader\n\nbody\n\n"
+
+        result = get_output("test1234", OutputMode.SCREEN)
+
+        assert result == "\nheader\n\nbody"
+
     @patch("cli_agent_orchestrator.services.terminal_service.provider_manager")
     @patch("cli_agent_orchestrator.services.terminal_service.status_monitor")
     @patch("cli_agent_orchestrator.backends.registry._backend")
