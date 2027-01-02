@@ -1,0 +1,8 @@
+[2K[1A[2K[1A[2K[1A[2K[1A[2K[1A[2K[1A[2K[1A[2K[1A[2K[G [32m⠠⠜[39m [1mWorking[22m
+
+ [48;2;21;21;21m                                                                                                                                                                                                                          [49m
+ [48;2;21;21;21m [2m→ [22m[7mP[27m[2mlan, search, build anything[22m                                                                                                                                                                                           [49m
+ [48;2;21;21;21m                                                                                                                                                                                                                          [49m
+
+  [2mGrok 4.7 256K High Fast[22m                                                                                                                                                                                   [35mRun Everything[39m
+  [2m/work[22m
