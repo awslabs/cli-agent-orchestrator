@@ -49,10 +49,12 @@ def measure_action(
     remote_reader: Callable[[ActionIntent], RemoteFacts] | None,
     *,
     local_base: str | None = None,
+    from_base: bool = False,
 ) -> Measurement:
     """Everything that could be read about ``intent``, and a reason for each fact that couldn't.
 
-    ``local_base`` names a local revision to compare with when GitHub's base can't be used.
+    ``local_base`` names a local revision to compare with when GitHub's base can't be used. With
+    ``from_base`` all commits that the base lacks count, also if GitHub's branch has them already.
     """
     if unsupported := _unsupported(intent):
         return Measurement((unsupported,), intent=intent)
@@ -96,7 +98,7 @@ def measure_action(
             note("base_unknown", "incomplete", "no base to compare with; use --local-base")
 
         known = [base] if base else []
-        tip = remote.destination.tip
+        tip = None if from_base else remote.destination.tip
         if tip and repo_reader.has_commit(tip):
             known.append(tip)
             if intent.kind == "push_branch":

@@ -7,12 +7,15 @@ import json
 import os
 import shlex
 import shutil
+import signal
 import sqlite3
 import stat
 import subprocess
 import sys
 import threading
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from test.cli.commands.test_act import OTHER_SECRET, SECRET, FakeGh, Repo
 from test.cli.commands.test_act import gh as gh  # noqa: F401 - a fixture
@@ -22,11 +25,12 @@ import pytest
 from click.testing import CliRunner
 from hypothesis import given
 from hypothesis import strategies as st
+from sqlalchemy import create_engine
 
 from cli_agent_orchestrator import constants
 from cli_agent_orchestrator.cli.main import cli
 from cli_agent_orchestrator.clients import database
-from cli_agent_orchestrator.services import event_store
+from cli_agent_orchestrator.services import event_store, secret_gate
 from cli_agent_orchestrator.services.actions import git_facts, programs
 from cli_agent_orchestrator.services.actions import rules as action_rules
 from cli_agent_orchestrator.services.actions import snapshot, store
@@ -618,6 +622,11 @@ def test_quoted_text_can_be_turned_back(text):
     assert shown.encode("latin-1", "backslashreplace").decode("unicode_escape") == text
 
 
+def test_quoted_text_shows_every_invisible_character_of_the_secret_gate():
+    for char in filter(secret_gate._INVISIBLE.match, map(chr, range(sys.maxunicode + 1))):
+        assert quoted(char).isascii(), hex(ord(char))
+
+
 def test_a_lookalike_of_a_secret_is_shown_with_its_place(act):
     output = act.run("status", act.new(body="set token = read_it_from_the_file()\n"))
     assert "Secret pattern bearer_token in body, line 1" in output
@@ -784,7 +793,8 @@ def test_a_copy_that_can_not_be_removed_is_said_and_removed_later(act, monkeypat
     with monkeypatch.context() as patch:
         patch.setattr(snapshot.shutil, "rmtree", lambda *args, **kwargs: None)
         for args in (["reject", action_id], ["status", action_id]):
-            assert f"tries again: the copy in {act.home}" in act.run(*args)
+            output = act.run(*args)
+            assert f"The copy in {act.home}" in output and "tries again" in output
     assert act.folders == [action_id]
     assert "tries again" not in act.run("status", action_id)
     assert act.folders == []
@@ -870,6 +880,24 @@ def test_a_table_that_can_not_be_made_is_an_error(act, monkeypatch):
     assert "nothing was saved: disk I/O error" in act.run(*act.arguments(), exit_code=1)
 
 
+def test_a_database_that_can_not_be_updated_saves_nothing(act, monkeypatch):
+    """The launch IDs need a unique index. Here another index has its name already."""
+    engine = create_engine(f"sqlite:///{constants.DATABASE_FILE}")
+    monkeypatch.setattr(database, "engine", engine)
+    database.init_db()
+    name = "ux_launch_records_launch_uid"
+    with closing_transaction(sqlite3.connect(constants.DATABASE_FILE)) as connection:
+        connection.execute(f"DROP INDEX {name}")
+        connection.execute(f"CREATE INDEX {name} ON launch_records (terminal_id)")
+    try:
+        output = act.run(*act.arguments(), exit_code=1)
+    finally:
+        engine.dispose()
+    assert "nothing was saved: CAO could not update its database" in output
+    assert f"index {name} already exists" in output
+    assert act.rows() == [] and act.folders == []
+
+
 def test_programs_are_absolute_and_not_from_the_repository(act, repo, tmp_path, monkeypatch):
     marker = tmp_path / "ran"
     inside, links, outside = repo.path / "tools", tmp_path / "links", tmp_path / "outside"
@@ -922,10 +950,14 @@ def test_a_row_that_can_not_be_read_leaves_the_copy_for_later(act, monkeypatch):
     def fail(*args):
         raise sqlite3.OperationalError("database is locked")
 
+    def save(action):
+        patch.setattr(store, "find_same", fail)
+        fail()
+
     act.new()
     act.run("reject", act.rows()[0]["id"])
     with monkeypatch.context() as patch:
-        patch.setattr(store, "save", fail)
+        patch.setattr(store, "save", save)
         patch.setattr(store, "is_waiting", fail)
         assert "not clear whether" in act.run(*act.arguments(), exit_code=1)
     assert len(act.folders) == 1
@@ -1128,9 +1160,23 @@ def test_a_sweep_removes_only_what_it_has_locked(act, tmp_path, monkeypatch):
         return names
 
     monkeypatch.setattr(os, "listdir", listdir)
-    snapshot.sweep(lambda _: False)
+    snapshot.sweep(lambda *_: False)
     assert (aside / "0000aaaa").is_dir()
     os.close(lock)
+
+
+def test_a_sweep_leaves_a_folder_that_took_the_place_of_the_checked_one(act, tmp_path):
+    copy, aside = act.home / "act" / "shop" / "actions" / "0000aaaa", tmp_path / "aside"
+    (copy / ".git").mkdir(parents=True)
+
+    def is_waiting(*_) -> bool:
+        if not aside.exists():
+            copy.rename(aside)
+            (copy / ".git").mkdir(parents=True)
+        return False
+
+    snapshot.sweep(is_waiting)
+    assert (copy / ".git").is_dir() and os.listdir(aside) == []
 
 
 @pytest.mark.parametrize("error", [sqlite3.OperationalError("disk I/O error"), OSError("late")])
@@ -1146,7 +1192,7 @@ def test_an_error_after_the_save_does_not_say_that_nothing_was_saved(
     def save(action):
         real(action)
         if not readable:
-            monkeypatch.setattr(store, "is_waiting", fail)
+            monkeypatch.setattr(store, "find_same", fail)
         raise error
 
     monkeypatch.setattr(store, "save", save)
@@ -1157,8 +1203,58 @@ def test_an_error_after_the_save_does_not_say_that_nothing_was_saved(
     assert said in output
 
 
+def test_the_id_of_another_proposal_is_not_taken_for_its_own(act, monkeypatch):
+    """Another command can save the same id right after CAO looked whether it is free."""
+    first = act.new()
+    before = act.rows(), act.events()
+    monkeypatch.setattr(snapshot.secrets, "token_hex", lambda _: first)
+    monkeypatch.setattr(store, "is_used", lambda _: False)
+    arguments = [*act.arguments(title="Another one"), "--workplace", "other"]
+    output = act.run(*arguments, exit_code=1)
+    assert "nothing was saved" in output.lower() and "Saved as" not in output
+    assert (act.rows(), act.events()) == before
+    # No copy is left there, and the first one still has its own.
+    assert os.listdir(act.home / "act" / "other" / "actions") == []
+    assert act.folders == [first]
+
+
+@contextmanager
+def seconds(limit: int) -> Iterator[None]:
+    """Fail if it takes longer, also while it waits for a lock."""
+    old = signal.signal(signal.SIGALRM, lambda *_: pytest.fail(f"took over {limit} seconds"))
+    signal.alarm(limit)
+    try:
+        yield
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, old)
+
+
+@pytest.mark.parametrize("state", ["asked", "ended"])
+@pytest.mark.parametrize("title", ["Fix the login", "Another one"])
+def test_a_new_proposal_never_gets_an_id_that_was_used(act, monkeypatch, state, title):
+    """Its copy would be kept for the old one, or CAO would wait for a lock that it holds itself."""
+    first, unused = act.new(), "0000beef"
+    if state == "ended":
+        act.run("reject", first)
+    else:
+        shutil.rmtree(act.home / "act" / "shop" / "actions" / first)
+    monkeypatch.setattr(
+        snapshot.secrets, "token_hex", lambda _, ids=iter([first, unused]): next(ids)
+    )
+    same = state == "asked" and title == "Fix the login"
+    with seconds(10):  # The saved one can't be measured without its copy: 3.
+        output = act.run(*act.arguments(title=title), exit_code=3 if same else 0)
+    if same:
+        assert f"is waiting already: {first}" in output and act.folders == []
+    else:
+        assert f"Saved as {unused}" in output and act.folders == [unused]
+    assert {row["id"] for row in act.rows()} == ({first} if same else {first, unused})
+
+
 def test_the_commands_have_the_full_ids(act, repo):
     output = act.run("status", act.new())
     base, head = repo.oid("main"), repo.oid("HEAD")
-    assert f"--attr-source={head} diff {base}...{head}\n" in output
-    assert f"--attr-source={head} log -c {base}..{head}\n" in output
+    options = " ".join(git_facts.diff_options())
+    assert f"--attr-source={head} diff {options} {base}...{head}\n" in output
+    assert f"--attr-source={head} log -c {options} {base}..{head}\n" in output

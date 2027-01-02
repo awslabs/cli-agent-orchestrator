@@ -335,9 +335,12 @@ def _proposals(failed: str, make: bool = False) -> Iterator[bool]:
     """Whether there is a place with proposals; ``make`` makes it. ``failed`` starts an error."""
     from sqlalchemy.exc import SQLAlchemyError
 
+    from cli_agent_orchestrator.clients.database import LaunchSchemaError
+
+    known = (sqlite3.Error, SQLAlchemyError, OSError, LaunchSchemaError, store.StoreError)
     try:
         yield store.prepare(make)
-    except (sqlite3.Error, SQLAlchemyError, OSError, store.StoreError) as error:
+    except known as error:
         cause = getattr(error, "orig", None) or getattr(error, "strerror", None) or error
         start = "" if isinstance(error, store.Unclear) else f"{failed}: "
         raise click.ClickException(start + printable(str(cause))) from None
@@ -407,8 +410,11 @@ def _text_lines(text: str | None) -> list[str]:
     return ["Text:", *marked, *ending]
 
 
-def _details(action: store.Action) -> list[str]:
-    """One proposal for a person: all that would become public."""
+def _details(action: store.Action, online: bool = False) -> tuple[list[str], bool]:
+    """One proposal for a person, all that would become public, and whether every fact was measured.
+
+    With ``online`` everything is about GitHub's base branch as it is now, not as it was saved.
+    """
     branches = f"{quoted(action.destination_ref)} → {quoted(action.base_ref)}"
     state = "waiting" if action.state == "asked" else action.outcome
     launch = "not known" if action.launch_id is None else f"launch {action.launch_id}"
@@ -416,52 +422,76 @@ def _details(action: store.Action) -> list[str]:
         f"Open a pull request in {quoted(action.repo)} · {branches}",
         f"Proposal {action.id} · {state} · workplace {action.workplace}",
         f"Asked by: {launch}, {_when(action.created_at)}",
-        f"Base: {action.base_oid}, where GitHub's {quoted(action.base_ref)} was then",
-        f"Head: {action.head_oid}",
     ]
+    then = f"Base: {action.base_oid}, where GitHub's {quoted(action.base_ref)} was then"
+    head = f"Head: {action.head_oid}"
     if action.state != "asked":
+        lines += [then, head]
         lines.append(f"Ended: {_when(action.ended_at or 0)}; its title and text were removed")
         lines += [f"Reason: {quoted(action.reason)}"] if action.reason else []
-        return lines + _copy_left(action)
-    lines.append(f"Waits until: {_when(action.expires_at)}")
-    result, commits = proposals.look_at(action)
+        return lines + _copy_left(action), True
+    result, commits = proposals.look_at(action, online)
+    remote, codes = result.remote, {reason.code for reason in result.reasons}
+    notes = [f"{reason.effect}: {reason.code} · {reason.detail}" for reason in result.reasons]
+    if online and remote.repository_id:
+        account = quoted(remote.login) if remote.login else "an unknown account"
+        lines.append(f"GitHub was asked just now, as {account}")
+        pull = {"open": "yes", "none": "no"}.get(remote.pull_request, "unknown")
+        lines.append(f"Branch on GitHub: {remote.destination.state} · open pull request: {pull}")
+    if online and remote.base.tip:
+        moved = remote.base.tip != action.base_oid
+        then = f"Base: {remote.base.tip}, where GitHub's {quoted(action.base_ref)} is now"
+        then += f"; it was {action.base_oid} when this was proposed" if moved else ""
+    lines += [then, head, f"Waits until: {_when(action.expires_at)}"]
     if not (result.history and result.intent):
-        lines.append("The commits can't be read, so their size and the secret scan are missing:")
-        lines += [f"  {reason.detail}" for reason in result.reasons]
+        what = "GitHub's state or the commits" if online else "The commits"
+        lines.append(f"{what} can't be read, so their size and the secret scan are missing:")
+        lines += [f"  {note}" for note in notes]
     else:
         facts = _facts(result.intent, result)
+        readable = not codes & {"objects_missing", "git_failed", "git_too_old"}
         listed = [f"  | {oid[:12]} {quoted(line)}" for oid, line in commits[:_SHOWN_COMMITS]]
         if (more := len(commits) - _SHOWN_COMMITS) > 0:
-            listed.append(f"  {more} more; the history command below shows all")
+            listed.append(f"  {more} more" + ("; the history command below shows all" * readable))
         *size, scan = _measured(facts)
         lines += [*size, *listed, scan, *_found(facts)]
-        lines += [f"{reason.effect}: {reason.code} · {reason.detail}" for reason in result.reasons]
+        lines += notes
         # As the measurement reads them: no settings but the attributes in the commit itself.
-        base, head = action.base_oid, action.head_oid
+        base, head = result.base_oid, action.head_oid
         git = shlex.quote(find_program("git"))
         folder = shlex.quote(str(snapshot.snapshot_path(action.workplace, action.id)))
         run = f"env -i GIT_CONFIG_NOSYSTEM=1 GIT_ATTR_NOSYSTEM=1 {git} --no-pager -C {folder}"
-        lines.append(f"Changes: {run} --attr-source={head} diff {base}...{head}")
-        lines.append(f"History: {run} --attr-source={head} log -c {base}..{head}")
+        options = " ".join(git_facts.diff_options())
+        if readable and result.diff:
+            lines.append(f"Changes: {run} --attr-source={head} diff {options} {base}...{head}")
+        if readable:
+            lines.append(f"History: {run} --attr-source={head} log -c {options} {base}..{head}")
     lines.append(f"Title: {quoted(action.title or '')}")
     lines += _text_lines(action.body)
     lines.append("A backslash is shown as two, a control or invisible character as an escape.")
-    return [*lines, "Nothing was sent"]
+    return [*lines, "Nothing was sent"], result.complete
 
 
 def _copy_left(action: store.Action) -> list[str]:
     """A line if an ended proposal still has its copy."""
     folder = snapshot.snapshot_path(action.workplace, action.id)
-    left = f"Still there, the next command tries again: the copy in {quoted(str(folder))}"
-    return [left] if os.path.lexists(folder) else []
+    why = snapshot.why_left(action.workplace, action.id)
+    return [f"The copy in {quoted(str(folder))} is still there: {why}"] if why else []
 
 
 @act.command()
 @click.argument("action_id", metavar="[ID]", required=False)
-def status(action_id: str | None) -> None:
-    """List the proposals that wait for a person, or show one in full. GitHub isn't asked."""
+@click.option("--online", is_flag=True, help="Compare with GitHub as it is now. Needs an ID.")
+def status(action_id: str | None, online: bool) -> None:
+    """List the proposals that wait for a person, or show one in full.
+
+    GitHub is asked only with --online. CAO then fetches the base branch into its own copy if it
+    moved. Exit code 3: with --online, something is unknown.
+    """
     _require_enabled()
-    lines = []
+    if online and not action_id:
+        raise click.UsageError("--online needs the ID of a proposal")
+    lines, measured = [], True
     with _proposals("the proposals can't be read") as ready:
         if ready:
             store.expire()
@@ -472,8 +502,11 @@ def status(action_id: str | None) -> None:
         for action in store.waiting() if ready and not found else []:
             where = f"{quoted(action.repo)} · {quoted(action.destination_ref)}"
             lines.append(f"{action.id}  {action.kind}  {where} · until {_when(action.expires_at)}")
-        lines += _details(found) if found else []
+        if found:
+            lines, measured = _details(found, online)
     click.echo("\n".join(lines or ["Nothing waits for a person"]))
+    if online and not measured:
+        raise click.exceptions.Exit(3)
 
 
 @act.command()

@@ -98,6 +98,8 @@ class RemoteFacts:
     reasons: tuple[Reason, ...] = ()
     repository_id: str | None = None
     """GitHub's own id of the repository. A name can be given to another one."""
+    login: str | None = None
+    """The account that asked, if the caller wanted to know."""
 
 
 @dataclass(frozen=True)

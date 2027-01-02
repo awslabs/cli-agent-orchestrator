@@ -24,7 +24,9 @@ from cli_agent_orchestrator.services.actions.models import (
 from cli_agent_orchestrator.services.actions.programs import find_program
 from cli_agent_orchestrator.services.actions.rules import Rules, load_rules
 from cli_agent_orchestrator.services.actions.text import printable
+from cli_agent_orchestrator.services.actions.transport import fetch_branch
 
+_MOVED = "GitHub's base branch moved while CAO read it; try again"
 # What an intent and a row call by the same name.
 _SHARED = ("workplace", "kind", "base_ref", "destination_ref", "title", "body")
 
@@ -94,7 +96,7 @@ def propose(intent: ActionIntent, directory: str) -> Proposal:
         git, gh = find_program("git"), find_program("gh")
         with LocalRepository(directory, git) as clone:
             intent = replace(intent, head=clone.resolve_head(intent.head))
-            with snapshot.create_snapshot(clone, intent.workplace) as action_id:
+            with snapshot.create_snapshot(clone, intent.workplace, store.is_used) as action_id:
                 folder = snapshot.snapshot_path(intent.workplace, action_id)
                 with LocalRepository(str(folder), git) as repository:
                     result = measure_action(intent, repository, lambda it: read_target(it, gh))
@@ -122,7 +124,7 @@ def propose(intent: ActionIntent, directory: str) -> Proposal:
         return answer(Measurement((error.reason,), intent=intent))
     except (sqlite3.Error, OSError):
         # The row may be there all the same. Then the proposal is saved.
-        if saving is None or not store.was_saved(action_id):
+        if saving is None or not store.was_saved(wanted):
             raise
         return saving
     finally:
@@ -132,27 +134,90 @@ def propose(intent: ActionIntent, directory: str) -> Proposal:
             snapshot.sweep(store.is_waiting)
 
 
-def look_at(action: store.Action) -> tuple[Measurement, list[tuple[str, str]]]:
+def _read_now(action: store.Action, intent: ActionIntent, gh: str) -> RemoteFacts:
+    """GitHub as it is now, if the name still belongs to the repository that was saved."""
+    now = read_target(intent, gh, account=True)
+    if now.repository_id is None:
+        raise Unmeasured(now.reasons[0].code, now.reasons[0].detail)
+    if now.repository_id != action.repo_id:
+        detail = f"{action.repo} is another repository now than when this was proposed"
+        raise Unmeasured("repository_mismatch", detail)
+    return now
+
+
+def _get_base(action: store.Action, tip: str | None, repository: LocalRepository, gh: str) -> bool:
+    """Whether the commit ``tip`` of the base branch had to be fetched into the copy."""
+    if tip is None:
+        raise Unmeasured("base_absent", "the base branch is not on GitHub any more")
+    # Without the saved base the clone is gone, and with it the history of any newer one.
+    known = action.base_oid if repository.has_commit(action.base_oid) else None
+    if known and repository.has_commit(tip):
+        return False
+    if fetch_branch(repository, action.repo, action.base_ref, gh, known) != tip:
+        raise Unmeasured("base_moved", _MOVED)
+    return True
+
+
+def look_at(
+    action: store.Action, online: bool = False
+) -> tuple[Measurement, list[tuple[str, str]]]:
     """Measure a waiting proposal again from its copy, and list its commits: id and first line.
 
-    GitHub isn't asked: its state is the one that was read for the proposal. If the copy, or the
-    history that it borrows, can't be read, the measurement has only what was saved, and the reason.
+    ``online`` reads GitHub and compares with its base branch as it is now. Without it, the state of
+    GitHub is the one that was read for the proposal. If the copy, or the history that it borrows,
+    can't be read, the measurement has only what was saved, and the reason. With ``online`` it never
+    has a saved state of GitHub: what this run didn't read there is unknown.
     """
     shared = {name: getattr(action, name) for name in _SHARED}
     repo, head = action.repo, action.head_oid
     intent = ActionIntent(host=GITHUB_HOST, base_repo=repo, push_repo=repo, head=head, **shared)
     base = RemoteRef("present", action.base_oid)
     then = RemoteFacts(base, RemoteRef("absent"), "none", repository_id=action.repo_id)
-    detail = f"the copy of {action.id} needs the clone that it came from. Reject it, propose again"
+    detail = f"the copy of {action.id} is not there. Reject the proposal, and propose again"
+    if not online:
+        detail = f"the copy of {action.id} needs the clone that it came from. Reject it and propose"
+        detail += f" again, or run: cao act status {action.id} --online"
+    known = RemoteFacts() if online else then
     try:
-        folder = snapshot.checked_path(action.workplace, action.id)
-        with LocalRepository(str(folder), find_program("git")) as repository:
-            if not repository.has_commit(action.base_oid):
+        with (
+            snapshot.open_copy(action.workplace, action.id) as (folder, check),
+            LocalRepository(str(folder), find_program("git")) as repository,
+        ):
+
+            def read(it: ActionIntent) -> RemoteFacts:
+                nonlocal known
+                gh = find_program("gh")
+                known = _read_now(action, it, gh)
+                check()
+                if _get_base(action, known.base.tip, repository, gh):
+                    check()
+                    # The address has only the name, and a fetch can take a while.
+                    tip, known = known.base.tip, _read_now(action, it, gh)
+                    if known.base.tip != tip:
+                        raise Unmeasured("base_moved", _MOVED)
+                return known
+
+            if online:
+                result = measure_action(intent, repository, read, from_base=True)
+                result = _for_the_proposer(intent, result)
+            elif repository.has_commit(action.base_oid):
+                result = measure_action(intent, repository, lambda _: then)
+            else:
                 raise FileNotFoundError
-            result = measure_action(intent, repository, lambda _: then)
-            return result, repository.outgoing_commits(head, action.base_oid)
+            if not (result.history and result.base_oid):
+                return result, []
+            try:
+                return result, repository.outgoing_commits(head, result.base_oid)
+            except Unmeasured as error:
+                return replace(result, reasons=(*result.reasons, error.reason)), []
     except FileNotFoundError:
         reason = Reason("objects_missing", "incomplete", detail)
+    except PermissionError:
+        reason = Reason("objects_missing", "incomplete", f"the copy of {action.id} can't be read")
     except Unmeasured as error:
         reason = error.reason
-    return Measurement((reason,), then, head, action.base_oid, "github", intent=intent), []
+        if reason.code == "repository_mismatch":  # Then nothing that was read is about this one.
+            known = RemoteFacts()
+        if reason.code == "base_moved":  # Nobody knows where it is now.
+            known = replace(known, base=RemoteRef())
+    return Measurement((reason,), known, head, known.base.tip, "github", intent=intent), []
