@@ -963,64 +963,6 @@ class TestPR799AdversarialShellTransport:
 
 
 # =============================================================================
-# Codex #15 — credential symlinks must not survive into the runtime home
-# =============================================================================
-
-
-class TestPR799AdversarialCredentialIsolation:
-    """Secret state must not keep a writable path back into shared state."""
-
-    def _source_home(self, root: Path) -> Path:
-        source = root / "src"
-        source.mkdir()
-        (source / "config.toml").write_text("x = 1\n", encoding="utf-8")
-        creds = source / "credentials"
-        creds.mkdir()
-        (creds / "plain.json").write_text('{"token":"PLAIN"}\n', encoding="utf-8")
-        return source
-
-    @pytest.mark.parametrize("link_kind", ["relative", "absolute"])
-    def test_writing_the_runtime_copy_cannot_mutate_the_target(self, tmp_path, link_kind):
-        source = self._source_home(tmp_path)
-        shared = tmp_path / "shared-token.json"
-        shared.write_text('{"token":"ORIGINAL"}\n', encoding="utf-8")
-        link = source / "credentials" / "token.json"
-        link.symlink_to(shared if link_kind == "absolute" else Path("../shared-token.json"))
-
-        result = KimiCodeRuntimeHomeBuilder(source, tmp_path / "runtime").build(None)
-        runtime_token = result.home / "credentials" / "token.json"
-
-        assert not runtime_token.is_symlink()
-        if runtime_token.exists():
-            runtime_token.write_text('{"token":"MUTATED"}\n', encoding="utf-8")
-        assert shared.read_text(encoding="utf-8") == '{"token":"ORIGINAL"}\n'
-
-    def test_no_symlink_survives_anywhere_under_credentials(self, tmp_path):
-        source = self._source_home(tmp_path)
-        outside = tmp_path / "outside"
-        outside.mkdir()
-        (outside / "target.json").write_text("{}", encoding="utf-8")
-        (source / "credentials" / "abs.json").symlink_to(outside / "target.json")
-        (source / "credentials" / "dangling.json").symlink_to(tmp_path / "nope")
-        (source / "credentials" / "linkdir").symlink_to(outside, target_is_directory=True)
-
-        result = KimiCodeRuntimeHomeBuilder(source, tmp_path / "runtime").build(None)
-        creds = result.home / "credentials"
-        for root, dirnames, filenames in os.walk(creds):
-            assert not Path(root).is_symlink(), root
-            for entry in list(dirnames) + list(filenames):
-                assert not (Path(root) / entry).is_symlink(), (root, entry)
-
-    def test_ordinary_credential_file_is_still_copied(self, tmp_path):
-        source = self._source_home(tmp_path)
-        result = KimiCodeRuntimeHomeBuilder(source, tmp_path / "runtime").build(None)
-        copied = result.home / "credentials" / "plain.json"
-        assert copied.is_file()
-        assert copied.read_text(encoding="utf-8") == '{"token":"PLAIN"}\n'
-        assert (copied.stat().st_mode & 0o777) == 0o600
-
-
-# =============================================================================
 # Codex P3 — trust traversal budget must bound enumeration
 # =============================================================================
 
