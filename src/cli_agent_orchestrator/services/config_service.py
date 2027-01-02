@@ -747,6 +747,18 @@ def _set_value(path: str, value: Any) -> Any:
     """
     from cli_agent_orchestrator.services import settings_service
 
+    # The setters below walk their argument, so one path would be saved one character at a time.
+    if path in ("agents.extra_dirs", "agents.disabled_dirs", "skills.extra_dirs") and not (
+        isinstance(value, list) and all(isinstance(item, str) for item in value)
+    ):
+        raise ValueError(f"{path} must be a JSON list of paths")
+    # These are stored as given: a bad shape would only fail, or be ignored, when read back.
+    if path == "agents.dirs" and not (
+        isinstance(value, dict) and all(isinstance(item, str) for item in value.values())
+    ):
+        raise ValueError("agents.dirs must be a JSON object of provider to path")
+    if path.startswith("agents.dirs.") and not isinstance(value, str):
+        raise ValueError(f"{path} must be a path")
     if path == "agents.extra_dirs":
         return settings_service.set_extra_agent_dirs(value)
     if path == "agents.disabled_dirs":

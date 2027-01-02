@@ -78,6 +78,13 @@ Its public surface:
 - `get_inputs() -> dict` — the run's resolved inputs (see Parameterized workflows). Returns
   `{}` when nothing was declared; never raises on absence.
 - `emit_output(value)` — print the run-level `CAO_WORKFLOW_OUTPUT:` sentinel (the run's return).
+- `gate(name, *, summary=None, artifacts=None)` — stop the run until a person approves. The script
+  exits, the run is `awaiting_approval`, and a resume after the approval goes on from there. When
+  a run is `awaiting_approval`, tell the user its run id and that it waits at a gate, then **stop**.
+  No CAO command or tool names the gate yet. The
+  [guide](https://github.com/awslabs/cli-agent-orchestrator/blob/main/docs/workflow-scripts-authoring-guide.md#stopping-for-a-person-with-gate)
+  shows the user how to read it and approve it. Never do that yourself, and resume only after the
+  user says it is approved.
 - `ShimError` (and `ShimIdentityError`, `ShimTransportError`, `ShimHTTPError`) — the failure
   hierarchy `step` and `run_step` raise. Failures surface **unchanged** — the shim never
   retries. A structured HTTP error with a non-empty string `detail.kind` prints as
@@ -303,6 +310,7 @@ different client-side ceilings:
 
 - **`cao workflow run` (CLI)** submits the run, prints the run id, then follows it by
   polling until it finishes. It exits 0 on `completed` and 1 on `failed` or `cancelled`.
+  It also exits 0 on `awaiting_approval`: the run stopped at a `gate()` and is not finished.
   No single request has to last the whole run. **Ctrl-C detaches and never cancels**: the
   run keeps going server-side, and `cao workflow wait <id>` picks it up again.
   - `--detach` submits, prints the id, and exits 0 without following.

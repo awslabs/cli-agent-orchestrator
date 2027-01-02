@@ -313,6 +313,49 @@ class TestConfigSet:
         terminal_result = runner.invoke(config, ["set", "terminal.backend", "herdr"])
         assert terminal_result.stderr == ""
 
+    @pytest.mark.parametrize("raw", ["/tmp/team", "5", "[1]"])
+    @pytest.mark.parametrize(
+        "key", ["agents.extra_dirs", "agents.disabled_dirs", "skills.extra_dirs"]
+    )
+    def test_set_directory_list_refuses_anything_but_a_list_of_paths(
+        self, runner, _isolated_settings, key, raw
+    ):
+        for seeded in ("agents.extra_dirs", "agents.disabled_dirs"):
+            assert runner.invoke(config, ["set", seeded, '["/tmp/kept"]']).exit_code == 0
+        before = _isolated_settings["settings"].read_text()
+
+        result = runner.invoke(config, ["set", key, raw])
+
+        assert result.exit_code == 1
+        assert f"{key} must be a JSON list of paths" in result.output
+        assert _isolated_settings["settings"].read_text() == before
+
+    @pytest.mark.parametrize(
+        "key, raw, message",
+        [
+            ("agents.dirs", "/tmp/team", "must be a JSON object of provider to path"),
+            ("agents.dirs", "5", "must be a JSON object of provider to path"),
+            ("agents.dirs", '["/tmp/team"]', "must be a JSON object of provider to path"),
+            ("agents.dirs", '{"kiro_cli": 5}', "must be a JSON object of provider to path"),
+            ("agents.dirs.kiro_cli", "5", "must be a path"),
+        ],
+    )
+    def test_set_agent_dirs_refuses_a_value_that_is_not_a_path(
+        self, runner, _isolated_settings, key, raw, message
+    ):
+        result = runner.invoke(config, ["set", key, raw])
+
+        assert result.exit_code == 1
+        assert f"{key} {message}" in result.output
+        assert not _isolated_settings["settings"].exists()
+
+    def test_set_agent_dirs_accepts_an_object_of_paths(self, runner, _isolated_settings):
+        assert (
+            runner.invoke(config, ["set", "agents.dirs", '{"kiro_cli": "/tmp/team"}']).exit_code
+            == 0
+        )
+        assert ConfigService.get("agents.dirs")["kiro_cli"] == "/tmp/team"
+
 
 class TestConfigList:
     def test_list_includes_known_keys(self, runner, _isolated_settings):

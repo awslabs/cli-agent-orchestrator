@@ -1,9 +1,10 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react'
 import { ArrowLeft, Monitor } from 'lucide-react'
 import { api, type ApiError, type Terminal } from '../../api'
 import { usePoller } from '../../hooks/usePoller'
 import { keyboardOpen, useVisualViewport } from '../../hooks/useVisualViewport'
 import { StatusBadge } from '../StatusBadge'
+import { TeamGraph, teamSize, useLineage } from '../team/TeamGraph'
 import { TerminalView } from '../TerminalView'
 import { LatestOutput } from './LatestOutput'
 import { MessageBar } from './MessageBar'
@@ -12,19 +13,45 @@ import { MessageBar } from './MessageBar'
 // and its status, its latest output as plain text, and a message or answer bar.
 // The screen is sized to the visual viewport, so when the soft keyboard opens
 // the screen shrinks with it: the bar sits on the keyboard and the last output
-// lines stay visible above the bar.
+// lines stay visible above the bar. The Team tab draws who started the agent
+// and whom it started (#1667).
+
+export type AgentView = 'output' | 'team'
+const VIEWS: readonly AgentView[] = ['output', 'team']
 
 interface AgentDetailProps {
   terminalId: string
   onBack: () => void
+  /** Opens another agent's screen from the Team graph, on its Team tab. */
+  onOpenAgent?: (terminalId: string) => void
+  /** The tab to open on. Following the graph from agent to agent stays on Team. */
+  initialView?: AgentView
 }
 
-export function AgentDetail({ terminalId, onBack }: AgentDetailProps) {
+export function AgentDetail({ terminalId, onBack, onOpenAgent, initialView = 'output' }: AgentDetailProps) {
   const viewport = useVisualViewport()
   const [terminal, setTerminal] = useState<Terminal | null>(null)
   const [gone, setGone] = useState(false)
   const [sentCount, setSentCount] = useState(0)
   const [live, setLive] = useState(false)
+  const [view, setView] = useState<AgentView>(initialView)
+  const team = useLineage(terminalId, view === 'team' && !gone)
+  const size = teamSize(team.lineage)
+  const uid = useId()
+  const tabRefs = useRef<Partial<Record<AgentView, HTMLButtonElement | null>>>({})
+  // Arrow keys, Home and End move between the tabs, as in the step console.
+  const onTabKey = (event: KeyboardEvent) => {
+    const index = VIEWS.indexOf(view)
+    let next: number | null = null
+    if (event.key === 'ArrowRight') next = (index + 1) % VIEWS.length
+    else if (event.key === 'ArrowLeft') next = (index - 1 + VIEWS.length) % VIEWS.length
+    else if (event.key === 'Home') next = 0
+    else if (event.key === 'End') next = VIEWS.length - 1
+    if (next === null) return
+    event.preventDefault()
+    setView(VIEWS[next])
+    tabRefs.current[VIEWS[next]]?.focus()
+  }
 
   const poller = usePoller(async () => {
     try {
@@ -94,11 +121,33 @@ export function AgentDetail({ terminalId, onBack }: AgentDetailProps) {
         </div>
       ) : (
         <>
-          <LatestOutput terminalId={terminalId} busy={status === 'processing'} refreshToken={sentCount} compact={compact} />
-          <MessageBar terminalId={terminalId} waiting={status === 'waiting_user_answer'}
-            statusGeneration={terminal?.status_generation} statusReadAt={poller.lastUpdated}
-            statusReadStartedAt={poller.lastStarted} onSent={onSent} onWaiting={() => poller.refresh()}
-            onOpenLiveTerminal={() => setLive(true)} />
+          {!compact && (
+            <div role="tablist" aria-label="Agent view" className="flex shrink-0 gap-1 border-b border-gray-800 px-2 py-2">
+              {VIEWS.map(key => (
+                <button key={key} ref={el => { tabRefs.current[key] = el }} type="button" role="tab"
+                  id={`${uid}-tab-${key}`} aria-selected={view === key} aria-controls={`${uid}-panel`}
+                  tabIndex={view === key ? 0 : -1} onClick={() => setView(key)} onKeyDown={onTabKey}
+                  className={`min-h-9 flex-1 rounded-lg text-sm ${view === key ? 'bg-gray-800 text-white' : 'text-gray-400 active:bg-gray-800'}`}>
+                  {key === 'output' ? 'Output' : size > 0 ? `Team · ${size}` : 'Team'}
+                </button>
+              ))}
+            </div>
+          )}
+          <div className="flex min-h-0 flex-1 flex-col" {...(compact ? {} : {
+            role: 'tabpanel', id: `${uid}-panel`, 'aria-labelledby': `${uid}-tab-${view}`,
+          })}>
+            {view === 'team' && !compact ? (
+              <TeamGraph state={team} onOpenAgent={onOpenAgent} />
+            ) : (
+              <>
+                <LatestOutput terminalId={terminalId} busy={status === 'processing'} refreshToken={sentCount} compact={compact} />
+                <MessageBar terminalId={terminalId} waiting={status === 'waiting_user_answer'}
+                  statusGeneration={terminal?.status_generation} statusReadAt={poller.lastUpdated}
+                  statusReadStartedAt={poller.lastStarted} onSent={onSent} onWaiting={() => poller.refresh()}
+                  onOpenLiveTerminal={() => setLive(true)} />
+              </>
+            )}
+          </div>
         </>
       )}
 

@@ -56,6 +56,7 @@ const STATE_VIEWS: Record<string, { cue: DerivedStepState; text: string }> = {
   replay_authorized: { cue: 'skipped', text: 'Replay authorized' },
   retried: { cue: 'retried', text: 'Retried' },
   cancelled: { cue: 'cancelled', text: 'Cancelled' },
+  awaiting_approval: { cue: 'pending', text: 'Awaiting approval' }, // a run state only
 }
 
 /** How a step state reads in the flow. An unknown state shows as its raw text. */

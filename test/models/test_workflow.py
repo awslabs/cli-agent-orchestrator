@@ -546,7 +546,14 @@ class TestBolt3AdditiveModelChanges:
         assert RunState.COMPLETED.value == "completed"
         assert RunState.FAILED.value == "failed"
         assert RunState.CANCELLED.value == "cancelled"
-        assert {s.value for s in RunState} == {"running", "completed", "failed", "cancelled"}
+        # Issue #641 adds AWAITING_APPROVAL the same way.
+        assert {s.value for s in RunState} == {
+            "running",
+            "completed",
+            "failed",
+            "cancelled",
+            "awaiting_approval",
+        }
 
 
 _FIRST_ID_RE = re.compile(r"\bid:\s*([A-Za-z0-9_.-]+)")

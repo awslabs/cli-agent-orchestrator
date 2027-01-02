@@ -65,12 +65,18 @@ class RunState(str, Enum):
     seam can name a run state without pulling the jsonschema/yaml grammar module.
     Bolt 3 adds ``CANCELLED`` (B3-BR-12) so a user-cancelled run is distinguishable
     from an engine-``FAILED`` run. Additive enum change — no existing value altered.
+
+    ``AWAITING_APPROVAL`` (issue #641): a script run stopped at a ``gate()`` for a
+    person. Its process has EXITED, so waiters stop as they do for the three states
+    above, but the run is not finished: it can be resumed or cancelled. A CAO older
+    than this member raises ``ValueError`` on ``RunState(row.state)`` for such a row.
     """
 
     RUNNING = "running"
     COMPLETED = "completed"
     FAILED = "failed"
     CANCELLED = "cancelled"
+    AWAITING_APPROVAL = "awaiting_approval"
 
 
 # ---------------------------------------------------------------------------

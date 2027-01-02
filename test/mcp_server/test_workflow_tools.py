@@ -551,6 +551,16 @@ class TestWorkflowWait:
         assert "output" not in out
         assert "kind" in out
 
+    def test_wait_returns_when_the_run_stops_at_a_gate(self):
+        """Issue #641: an agent must not poll for as long as a person takes."""
+        body = {"run_id": "run1", "state": "awaiting_approval", "steps": [], "kind": None}
+        with patch(
+            "cli_agent_orchestrator.mcp_server.server.requests.get",
+            side_effect=[_resp(200, body), _resp(200, body)],
+        ):
+            out = asyncio.run(workflow_wait("run1"))
+        assert (out["ok"], out["state"]) == (True, "awaiting_approval")
+
     def test_poll_uses_async_timeout_not_long(self):
         """T9 (TR-1): the poll GET uses _mcp_timeout(), never the long blocking one."""
         terminal = _resp(200, {"run_id": "run1", "state": "completed", "steps": []})

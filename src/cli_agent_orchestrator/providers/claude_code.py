@@ -32,6 +32,7 @@ from cli_agent_orchestrator.models.provider_context import (
 from cli_agent_orchestrator.models.terminal import TerminalStatus
 from cli_agent_orchestrator.providers.base import BaseProvider, ComposerPasteToken
 from cli_agent_orchestrator.services.settings_service import get_server_settings
+from cli_agent_orchestrator.telemetry import launch as telemetry_launch
 from cli_agent_orchestrator.utils import agent_profiles
 from cli_agent_orchestrator.utils.mcp_resolution import (
     forward_local_token_ref,
@@ -944,6 +945,7 @@ class ClaudeCodeProvider(BaseProvider):
         self._ephemeral = ephemeral is True
         # `cao launch --workplace` (#1648): the workplace whose Stop hook this launch gets.
         self._stop_hook_workplace = stop_hook_workplace
+        self._telemetry_settings: Optional[str] = None
         # When set, the launched claude process resumes this Claude Code
         # session id (--resume <sid>) instead of starting a fresh
         # conversation. Used to re-open a supervisor conversation inside a
@@ -1105,7 +1107,10 @@ class ClaudeCodeProvider(BaseProvider):
             command_parts.extend(["--session-id", self._session_id])
 
         # For every profile branch, and for this process only: no settings file is written.
-        if self._stop_hook_workplace:
+        # Except with telemetry on (#2197): then CAO's private file, which also has the Stop hook.
+        if self._telemetry_settings:
+            command_parts.extend(["--settings", self._telemetry_settings])
+        elif self._stop_hook_workplace:
             command_parts.extend(["--settings", stop_hook_settings(self._stop_hook_workplace)])
 
         # Route based on profile state
@@ -2017,6 +2022,18 @@ class ClaudeCodeProvider(BaseProvider):
 
             await asyncio.sleep(1.0)
 
+    async def _prepare_telemetry(self, profile: Optional["AgentProfile"]) -> Optional[str]:
+        """This launch's private settings file, or None. Telemetry never fails a launch."""
+        hook, pane = self._stop_hook_workplace, (self.session_name, self.window_name)
+        return await telemetry_launch.prepare_claude(
+            self.terminal_id,
+            self._agent_profile,
+            lambda: get_backend().get_pane_shell(*pane),
+            lambda: get_backend().get_pane_working_directory(*pane),
+            contained=profile is not None and profile.container is not None,
+            base_settings=stop_hook_settings(hook) if hook else None,
+        )
+
     async def initialize(self) -> bool:
         """Initialize Claude Code provider by starting claude command."""
         from cli_agent_orchestrator.services.status_monitor import status_monitor
@@ -2040,6 +2057,7 @@ class ClaudeCodeProvider(BaseProvider):
         if get_backend().foreground_shows_start:
             self._launch_shell = await asyncio.to_thread(self._read_pane_command)
 
+        self._telemetry_settings = await self._prepare_telemetry(profile)
         # Build properly escaped command string
         command = self._build_claude_command(profile)
         await self._check_context_launch(command, init_timeout)
@@ -2062,9 +2080,15 @@ class ClaudeCodeProvider(BaseProvider):
         # thread (see _handle_startup_prompts' own docstring, #451) so this
         # single subprocess exec can't add to the same event-loop-blocking
         # pileup under concurrent session creation.
+        # Keep the telemetry shell step out of the context and permission checks.
+        launch_command = command
+        if self._telemetry_settings:
+            unset, separator, invocation = command.partition("; ")
+            telemetry_check = telemetry_launch.check_line(self.terminal_id)
+            launch_command = f"{unset}{separator}{telemetry_check}{invocation}"
         status_monitor.notify_input_sent(self.terminal_id)
         await asyncio.to_thread(
-            get_backend().send_keys, self.session_name, self.window_name, command
+            get_backend().send_keys, self.session_name, self.window_name, launch_command
         )
 
         # Handle startup prompts (bypass permissions + workspace trust).
@@ -2129,6 +2153,8 @@ class ClaudeCodeProvider(BaseProvider):
         await self.wait_until_input_ready()
 
         await asyncio.to_thread(self._share_launch_shell_with_input_guard)
+        if self._telemetry_settings:
+            await telemetry_launch.settle(self.terminal_id, self._agent_profile)
 
         self._initialized = True
         return True

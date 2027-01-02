@@ -593,6 +593,12 @@ See [Skills](skills.md) for discovery, installation, and catalog behavior.
   `CAO could not save this launch in its database, so it did not start the agent:`
   and the database error, after the usual `Failed to create session:` or
   `Failed to create terminal:`.
+- `GET /terminals/{terminal_id}` and the three `PATCH` routes carry `telemetry`, what
+  arrived of the CLI's own telemetry: `{state, reason, records, gaps, gaps_unknown}`.
+  `state` is always there, the other keys only when they apply. `gaps` is a list of
+  `[first, last]` pairs of missing record numbers. The field is absent when telemetry
+  is off now or was off when the terminal started. For the states, see
+  [See what arrived](telemetry.md#see-what-arrived).
 - Terminal responses carry `delegate_tools`, the terminal's recorded delegation
   ceiling. `POST /sessions/{session_name}/terminals` requires `caller_id` (403
   without it) and checks the requested `allowed_tools` (client string or profile
@@ -857,6 +863,16 @@ node may belong to a newer agent now.
 that exists. A client that acts on a whole branch should refuse a truncated
 result rather than act on part of it. In-process callers use
 `lineage_service.walk_lineage`, which returns the same JSON.
+
+`truncated` `false` does not prove that a branch is whole, for two reasons.
+Retention still removes an ended launch's edge once it is past
+`data_foundation.spawn_edges.retention_days` and no kept edge names it as the
+parent, so old ended launches drop out of a walk down. It keeps every edge
+between a live launch and its root, so a live descendant is still reached.
+And a walk down finds a launch only through that launch's own edge, so it
+cannot reach a launch with no edge, or anything below it: one recorded before
+`spawn_edges` existed, one whose edge insert failed, or one whose edge was
+pruned before this rule shipped.
 
 The walk reads one level at a time, so it is not one snapshot. A launch that
 starts or ends during the call may or may not be in the result. A client that
@@ -1232,14 +1248,15 @@ The spec-route scope checks apply when authentication is enabled.
   input 400; a path outside that directory or not `.md` 403; no such file 404; too large
   413 (refused, never truncated).
 - `POST /workflows/runs/{run_id}/cancel` cooperatively cancels a run;
-  `POST /workflows/runs/{run_id}/resume` re-drives a crashed/failed one. Resume answers `501`
+  `POST /workflows/runs/{run_id}/resume` re-drives a crashed/failed one, or one that waits at a
+  gate. Resume answers `501`
   when the run's journaled spec sets a loop field, which a run journaled before that refusal
   existed can do.
   Cancel answers `409` once the run has ended, even while the server is still cleaning up
   after it (`… is already finishing; cannot cancel`). For a script run, the first of these
   decides its final state: the cancel, the script's exit, a failed start or its time limit.
   A cancel that arrives after the script process has exited gets `409`, even while the run
-  still reads as running.
+  still reads as running. A run that waits at a gate (`awaiting_approval`) can be cancelled.
 - `POST /workflows/runs/{run_id}/steps/{step_id}:replay` re-executes **one** recorded step
   live, resolving its prompt from that run's journal (spec snapshot, resolved inputs,
   predecessor outputs). Optional body `{prompt_override}` replaces the prompt *template*
@@ -1288,7 +1305,7 @@ The spec-route scope checks apply when authentication is enabled.
   Output excerpts appear only when `workflow_journal_capture_output` is on;
   `capture_enabled` in the body declares which posture produced the bundle.
 - `DELETE /workflows/runs/{run_id}` removes a run and all its retained data (run row,
-  steps, events, seq high-water) in one cascade. Requires a write or admin scope.
+  steps, events, gates, seq high-water) in one cascade. Requires a write or admin scope.
   A **running** run returns 409 — cancel it first; an already-absent run returns 204.
 - `GET /terminals/{id}/output/range?start=&length=` reads a byte-exact window of a
   terminal's append-only log, for correlating a step with the terminal output it

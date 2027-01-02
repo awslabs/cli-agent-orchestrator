@@ -183,11 +183,19 @@ async def test_create_launches_with_foreign_context_settings(
         ({}, None, None),
     ],
 )
+@pytest.mark.parametrize("telemetry_enabled", [False, True], ids=["telemetry-off", "telemetry-on"])
 async def test_claude_launch_checks_requested_controls_in_the_pane(
-    config, output, error, monkeypatch
+    config, output, error, telemetry_enabled, monkeypatch
 ):
     profile = _profile(claudeConfig=config, permissionMode="default")
     provider = claude_code.ClaudeCodeProvider("tid", "session", "pane", "worker")
+    telemetry_settings = "/scratch/telemetry settings.json"
+    monkeypatch.setattr(
+        provider,
+        "_prepare_telemetry",
+        AsyncMock(return_value=telemetry_settings if telemetry_enabled else None),
+    )
+    monkeypatch.setattr(claude_code.telemetry_launch, "settle", AsyncMock())
     monkeypatch.setattr(provider, "_load_profile", lambda: profile)
     monkeypatch.setattr(provider, "_handle_startup_prompts", AsyncMock())
     monkeypatch.setattr(provider, "wait_until_input_ready", AsyncMock())
@@ -204,7 +212,9 @@ async def test_claude_launch_checks_requested_controls_in_the_pane(
     else:
         assert await provider.initialize()
         assert backend.send_keys.call_count == (2 if config else 1)
-        assert "--permission-mode default" in backend.send_keys.call_args.args[2]
+        command = backend.send_keys.call_args.args[2]
+        assert "--permission-mode default" in command
+        assert (f"--settings {shlex.quote(telemetry_settings)}" in command) is telemetry_enabled
     if config:
         assert "claude --version" in backend.send_keys.call_args_list[0].args[2]
     else:

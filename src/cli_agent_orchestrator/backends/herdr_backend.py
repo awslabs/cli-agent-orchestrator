@@ -933,6 +933,24 @@ class HerdrBackend(TerminalBackend):
             return None
         return (inner or name) if below == ([inner] if inner else []) else None
 
+    def get_pane_shell(self, session_name: str, window_name: str) -> Optional[str]:
+        """Read the shell identity before launch, including older process-info layouts."""
+        pane_id = self._resolve_pane_id_from_window(session_name, window_name)
+        result = self._run_herdr(["pane", "process-info", "--pane", pane_id])
+        data = self._parse_herdr_json(result.stdout)
+        info = data.get("process_info") or data.get("pane", data)
+        processes = info.get("foreground_processes") or []
+        shell_pid = info.get("shell_pid")
+        if shell_pid is None:
+            return cast(Optional[str], (processes or [{}])[0].get("name"))
+        return cast(
+            Optional[str],
+            next(
+                (process.get("name") for process in processes if process.get("pid") == shell_pid),
+                None,
+            ),
+        )
+
     # --- Attach ---
 
     def attach_session(self, session_name: str) -> None:

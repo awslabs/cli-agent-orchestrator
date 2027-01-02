@@ -13,7 +13,7 @@ from cli_agent_orchestrator.services import workflow_journal
 
 
 @given(
-    state=st.sampled_from(["completed", "failed", "cancelled"]),
+    state=st.sampled_from(["completed", "failed", "cancelled", "awaiting_approval"]),
     finished_at=st.datetimes(timezones=st.just(timezone.utc)).map(datetime.isoformat),
     backstop_at=st.datetimes(timezones=st.just(timezone.utc)).map(datetime.isoformat),
 )

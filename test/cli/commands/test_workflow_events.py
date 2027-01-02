@@ -287,6 +287,25 @@ def test_stream_ends_without_terminal_does_final_status_check(runner, monkeypatc
     assert "completed" in result.output
 
 
+@pytest.mark.parametrize("in_stream", [True, False])
+def test_a_stop_at_a_gate_ends_the_follow_with_exit_0(runner, in_stream):
+    """Issue #641: read from a run frame, or from the final status check without one."""
+    frames = [_event_frame(1, "step.completed", "s1", "completed")]
+    if in_stream:
+        frames.append(_event_frame(2, "run.updated", None, "awaiting_approval"))
+    with (
+        patch(
+            "cli_agent_orchestrator.cli.commands.workflow.api_http.get",
+            side_effect=[_stream_resp(*frames), _snap_resp("awaiting_approval")],
+        ) as get,
+        _HUMAN,
+    ):
+        result = runner.invoke(workflow, ["events", "run1"])
+    assert result.exit_code == 0
+    assert "State: awaiting_approval" in result.output
+    assert get.call_count == (1 if in_stream else 2)
+
+
 def test_stream_ends_non_terminal_reports_stream_ended_exit_0(runner):
     """F-1: stream ends, and the final status shows the run is NOT terminal — report
     the stream ended and exit 0 (a lost stream is never a false failure)."""

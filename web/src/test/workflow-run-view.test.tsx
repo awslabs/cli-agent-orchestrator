@@ -746,6 +746,14 @@ describe('RunResultPanel shows the last step\'s output', () => {
     expect(await screen.findByText(/Final state:/)).toHaveTextContent('Final state: completed')
   })
 
+  it('does not call a run that waits at a gate finished', async () => {
+    const waiting = { ...result, state: 'awaiting_approval', finished_at: '2026-12-30T00:00:00Z' }
+    stubFetch(url => (url.endsWith('/workflows/runs/run-1/result') ? { status: 200, body: waiting } : undefined))
+    render(<RunResultPanel runId="run-1" terminal state="awaiting_approval" />)
+    const line = (await screen.findByText('awaiting_approval')).closest('p')
+    expect(line).toHaveTextContent(/^State: awaiting_approval$/)
+  })
+
   it('RunDetail passes the last step that has an answer when the run halted', async () => {
     const halted = { ...result, state: 'failed' }
     stubFetch(url => (url.endsWith('/workflows/runs/run-1/result') ? { status: 200, body: halted } : undefined))

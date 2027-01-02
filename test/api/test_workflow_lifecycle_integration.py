@@ -152,6 +152,12 @@ _YAML_ENGINE_ERROR_SPEC = WorkflowSpec(
 _SCRIPT_LONG = "import time\ntime.sleep(30)\nprint('CAO_WORKFLOW_OUTPUT: {\"done\": true}')\n"
 # A fast script that completes on its own (bounded), for the happy-path composed flow.
 _SCRIPT_FAST = "import time\ntime.sleep(0.2)\nprint('CAO_WORKFLOW_OUTPUT: {\"done\": true}')\n"
+# What gate() does at a gate that nobody has approved.
+_SCRIPT_GATE = (
+    "import sys\n"
+    """print('CAO_WORKFLOW_GATE:::{"gate": "g", "summary": null, "artifacts": []}')\n"""
+    "sys.exit(75)\n"
+)
 
 
 # ---------------------------------------------------------------------------
@@ -458,12 +464,16 @@ def test_cancel_during_the_finalize_write_is_refused(portal_client, monkeypatch,
     assert resume.status_code == 409, resume.text
 
 
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [(_SCRIPT_FAST, "completed"), (_SCRIPT_GATE, "awaiting_approval")],
+)
 def test_script_inspection_reads_the_terminal_journal_before_the_live_record_settles(
-    portal_client, monkeypatch, tmp_path
+    portal_client, monkeypatch, tmp_path, source, expected
 ):
     from cli_agent_orchestrator.services import script_runner
 
-    _write_script_spec(monkeypatch, tmp_path, _SCRIPT_FAST, "scr-committed")
+    _write_script_spec(monkeypatch, tmp_path, source, "scr-committed")
     written, release = threading.Event(), threading.Event()
     real_journal = script_runner._journal_run_state
 
@@ -479,8 +489,8 @@ def test_script_inspection_reads_the_terminal_journal_before_the_live_record_set
         _submit(portal_client, "scr-committed", run_id)
         assert written.wait(30), "the script run never committed its terminal state"
         assert workflow_service.run_registry[run_id].state.value == "running"
-        assert portal_client.get(f"{path}/result").json()["state"] == "completed"
-        assert portal_client.get(path).json()["state"] == "completed"
+        assert portal_client.get(f"{path}/result").json()["state"] == expected
+        assert portal_client.get(path).json()["state"] == expected
     finally:
         release.set()
 

@@ -22,7 +22,15 @@
   Its rolling buffer can reset on input or truncate older bytes; the live terminal
   remains available separately (`src/cli_agent_orchestrator/services/terminal_service.py:7188`,
   `src/cli_agent_orchestrator/services/terminal_service.py:7420`,
-  `web/src/components/mobile/AgentDetail.tsx:82`).
+  `web/src/components/mobile/AgentDetail.tsx:109`).
+- The agent screen has an **Output** tab and a **Team** tab. Team draws the agent's
+  lineage from `GET /terminals/{terminal_id}/lineage` (issue #1667) as a graph: who
+  started it above, whom it started below, each edge labeled with how the child was
+  started. A live agent opens its own screen. An ended agent is dashed and does not
+  open, because its terminal id may belong to a newer agent. The tab reads the
+  route once for its count, then every 5 s only while it is open
+  (`web/src/components/team/TeamGraph.tsx`, layout in `web/src/components/team/teamLayout.ts`).
+  Per-agent status is not on the nodes; the route returns only live or ended.
 - In the live terminal, a one-finger vertical swipe sends line-sized wheel events
   through xterm, so tmux mouse mode can scroll its history. Taps still focus the
   keyboard; desktop wheel input and terminal resizing are unchanged.
@@ -106,6 +114,10 @@
   and in the phone agent detail view to see its `ephemeral` marker.
 - Open an agent from Home on a phone, or navigate to `#/agent/<terminal-id>`.
   Tabs have their own hash routes.
+- On an agent screen, tap **Team · N**. Expect the agent highlighted, its parents
+  above and its children below. Tap a live child: its own screen opens, and Back
+  returns. Tests: `web/src/test/team-layout.test.ts`, `web/src/test/team-graph.test.tsx`,
+  `web/src/test/agent-detail.test.tsx`.
 - On a phone, open an agent and tap **Live terminal**. Write in the bar and tap
   Send; Return makes a new line. Tap the terminal itself to type straight into
   it; the bar then reads **Typing straight into the terminal**. While the agent

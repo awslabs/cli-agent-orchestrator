@@ -37,7 +37,7 @@ import sqlite3
 import sys
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any, Callable, Dict, List, Mapping, Optional, Set, Tuple, cast
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Set, Tuple, cast
 
 from cli_agent_orchestrator.backends.base import TerminalCleanupOutcome
 from cli_agent_orchestrator.backends.registry import get_backend
@@ -60,6 +60,7 @@ from cli_agent_orchestrator.security import run_tokens
 from cli_agent_orchestrator.security.auth import is_auth_enabled
 from cli_agent_orchestrator.services import (
     approval_gate,
+    gate_store,
     launch_guard,
     manifest_freeze,
     terminal_service,
@@ -92,6 +93,12 @@ _SENTINEL_PREFIX = "CAO_WORKFLOW_OUTPUT:"
 _SENTINEL_BYTES = _SENTINEL_PREFIX.encode()
 # Every line boundary of ``str.splitlines``, which ``_scan_sentinel`` uses.
 _LINE_BREAKS = tuple(c.encode() for c in "\n\r\v\f\x1c\x1d\x1e\x85\u2028\u2029")
+
+# What ``cao_workflow.gate()`` prints, the code it then exits with, and the env key that tells
+# a resumed script which gates are approved (issue #641). The shim has its own copies.
+_GATE_PREFIX = "CAO_WORKFLOW_GATE:"
+_GATE_EXIT_CODE = 75
+_APPROVED_GATES_VAR = "CAO_WORKFLOW_APPROVED_GATES"
 
 # Terminal step states — a step in one of these is NOT in-flight and its terminal
 # has already been released, so the orphan sweep skips it (A5, BR-14).
@@ -345,6 +352,10 @@ class _RingBuffer:
             tail = redactable_tail(bytes(self._buf), len(self._buf) - self._cap, dropped=dropped)
             shown = "showing tail only" if tail else _NOTHING_KEPT
             return f"[... output truncated: exceeded {self._cap} bytes; {shown} ...]\n{tail}"
+        return self.raw_text()
+
+    def raw_text(self) -> str:
+        """Everything retained, uncut. It can start inside a credential: never show it."""
         return self._buf.decode("utf-8", errors="replace")
 
 
@@ -409,6 +420,43 @@ def _read_output(stdout_ring: _RingBuffer) -> Tuple[Optional[Any], List[str]]:
     return output, warnings
 
 
+def _record_gate(record: ScriptRunRecord, rc: int, stdout_ring: _RingBuffer) -> bool:
+    """Store the gate the script stopped at, if any (issue #641). ``rc`` is 0 or the gate's code.
+
+    The script stopped at a gate only if its exit code and ONE gate line both say so. Raises
+    when they disagree, on a malformed line and on a store fault, so that the caller settles
+    neither COMPLETED nor AWAITING_APPROVAL. Reads the uncut tail, because ``text()`` can drop
+    the gate line to protect a credential printed before it.
+
+    A gate line names this run and generation, or neither if ``gate()`` ran in a process that the
+    script started without its environment. Any other line with the prefix is only text that the
+    script printed, for example the output of an agent. The cost of the second form: printed text
+    with a line that starts with the prefix and ``::`` fails a run that would have completed.
+    """
+    prefixes = (f"{_GATE_PREFIX}{record.run_id}:{record.generation}:", f"{_GATE_PREFIX}::")
+    lines = [x for x in stdout_ring.raw_text().splitlines() if x.startswith(prefixes)]
+    if rc == 0 and not lines:
+        return False
+    if not lines:
+        raise ValueError(f"{rc} is the exit code of gate(), but no gate line was found")
+    if rc == 0 or len(lines) > 1:
+        raise ValueError("the script went on after a gate that is not approved")
+    payload = json.loads(lines[-1].split(":", 3)[3])
+    name, summary, artifacts = payload["gate"], payload["summary"], payload["artifacts"]
+    _validate_key_part(name, "gate name")
+    if not isinstance(summary, (str, type(None))):
+        raise ValueError("the gate summary must be a string")
+    if not isinstance(artifacts, list) or not all(isinstance(a, str) for a in artifacts):
+        raise ValueError("the gate artifacts must be a list of strings")
+    gate_store.record_reached(
+        record.run_id,
+        name,
+        redact_secrets(summary)[0] if summary else summary,
+        [redact_secrets(a)[0] for a in artifacts],
+    )
+    return True
+
+
 # ---------------------------------------------------------------------------
 # Env construction (INV-2) — constructed allowlist, nothing inherited-and-extended
 # ---------------------------------------------------------------------------
@@ -418,6 +466,7 @@ def build_env(
     inputs: Optional[Dict[str, Any]] = None,
     *,
     resume: bool = False,
+    approved_gates: Sequence[str] = (),
 ) -> Dict[str, str]:
     """Build the exact 6-key constructed spawn env (INV-2, NFR-SEC-2, BR-26, BR-A5).
 
@@ -445,6 +494,8 @@ def build_env(
     defaults to ``{}`` so the two-arg legacy call site (no inputs) still yields
     ``"{}"``. NO cap check here — the 32KiB cap is enforced at the run route
     BEFORE any journal write (ADR-5), not on this delivery seam.
+
+    ``approved_gates`` adds its key only when a person approved a gate (issue #641).
     """
     inputs = inputs or {}
     env = {
@@ -457,6 +508,8 @@ def build_env(
     }
     if resume:
         env["CAO_WORKFLOW_RESUME"] = "1"
+    if approved_gates:
+        env[_APPROVED_GATES_VAR] = json.dumps(approved_gates)
     return env
 
 
@@ -1675,7 +1728,34 @@ async def _spawn_and_reap(
         return await _finalize(record, state=RunState.CANCELLED, kind="cancelled")
 
     rc = process.returncode
-    if rc == 0:
+    if rc in (0, _GATE_EXIT_CODE):
+        # The gate is stored before the run settles ``awaiting_approval``, so there is
+        # always something to approve. If that fails, the run fails and can be resumed.
+        gate_error: Optional[str] = None
+        try:
+            at_gate = await asyncio.to_thread(_record_gate, record, rc, stdout_ring)
+        except Exception as exc:  # noqa: BLE001 — a bad gate settles the run, never raises
+            logger.warning(
+                "script run '%s' could not record its gate: %s", record.run_id, type(exc).__name__
+            )
+            stderr_tail = await asyncio.to_thread(stderr_ring.text)
+            at_gate, gate_error = (
+                True,
+                f"{stderr_tail}\n[gate error: {exc}]".strip(),
+            )
+        if at_gate:
+            # Fence the processes the script left running (INV-6), so that none of them can
+            # start a step while the run waits. Before the sweep, as in a cancel.
+            record.generation = _bump(record.generation)
+            await _persist_generation_best_effort(record)
+            await _reconcile_orphans(record.run_id)
+            return await _finalize(
+                record,
+                state=RunState.FAILED if gate_error else RunState.AWAITING_APPROVAL,
+                kind="error" if gate_error else None,
+                warnings=drain_warnings,
+                error=gate_error,
+            )
         output, warnings = await asyncio.to_thread(_read_output, stdout_ring)
         return await _finalize(
             record,
@@ -1721,7 +1801,7 @@ async def _drive_frozen(
 async def _persist_generation_best_effort(record: ScriptRunRecord) -> None:
     """Persist a bumped generation while settling a run (best-effort, INV-4/INV-6).
 
-    Used by timeout and admission-cancel finalization. A persist failure degrades
+    Used by timeout, gate and admission-cancel finalization. A persist failure degrades
     the generation fence, so it is logged and swallowed rather than preventing
     the run from settling.
     """
@@ -1985,7 +2065,7 @@ async def resume_script_run(
     decisions: Optional[Mapping[str, str]] = None,
     caller_id: Optional[str] = None,
 ) -> WorkflowRunResult:
-    """Resume a crashed/failed/cancelled script run from its journal (A2, S2).
+    """Resume a crashed/failed/cancelled/gated script run from its journal (A2, S2).
 
     Admission is DELEGATED entirely to U3 (Q8=A, BR-27): U4 open-codes no inline
     liveness/terminal-state/corrupt check. The two-gate admission
@@ -2146,6 +2226,9 @@ async def resume_script_run(
         # possibly-healthy run on behalf of a resume that was itself rejected.
         launch_guard.ensure_root_unchanged(snapshot)
 
+        # Without an approval the list is empty and the script stops at its gate again.
+        approved_gates = await asyncio.to_thread(gate_store.approved_gates, run_id)
+
         # --- The human's recovery decisions (issue #583, FR-7). NOT a gate: admission
         # is over, this resume holds the drive claim, and nothing has been spawned yet.
         # That position is the requirement — see the docstring. A ValueError here
@@ -2251,7 +2334,13 @@ async def resume_script_run(
         ) as e:  # noqa: BLE001 — journal reopen write is best-effort; live floor serves (INV-4)
             logger.warning("journal: resume reopen state write for '%s' failed: %s", run_id, e)
 
-        env = _build_env(run_id, record.generation, journaled_inputs, resume=True)
+        env = _build_env(
+            run_id,
+            record.generation,
+            journaled_inputs,
+            resume=True,
+            approved_gates=approved_gates,
+        )
         snapshot_path = _materialize_snapshot(run_id, source)
         if working_directory is None:
             result = await _drive_process(record, snapshot_path, env)

@@ -135,6 +135,10 @@
 /scripts/bump_version.py @awslabs/multiq
 /scripts/assert_release_version.py @awslabs/multiq
 /scripts/release_commit.py @awslabs/multiq
+/scripts/verify_release_bundle.py @awslabs/multiq
+/scripts/push_repin.py @awslabs/multiq
+/scripts/with_deploy_key.sh @awslabs/multiq
+/scripts/github_known_hosts @awslabs/multiq
 /scripts/assert_wheel_matrix.py @awslabs/multiq
 /scripts/assert_mcp_app_views.py @awslabs/multiq
 /scripts/build_tui.py @awslabs/multiq
